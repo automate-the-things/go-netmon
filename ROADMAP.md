@@ -29,7 +29,6 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 
 ## Next
 
-- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#15](../../issues/15) — planned
 - **devices** — registering an already-registered device is not an HTTP 500
 - **devices** — device delete stops the poller first and reports failure
 - **devices** — device Enabled is settable from the UI
@@ -43,6 +42,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 
 ## Later
 
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#15](../../issues/15) — planned
 - **fips** — FIPS profile allows SNMPv3 with SHA and AES only, and `authPriv` works in FIPS mode — [#4](../../issues/4)
 - **docs** — docs carry an index and verified status banners
 - **qrdb-storage** — the store moves onto go-qrdb as a client
