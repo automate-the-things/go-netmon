@@ -42,6 +42,7 @@ The system overview is [architecture/system-architecture.md](architecture/system
 | testing | in progress | Unit tests need no Docker. The integration suite builds every helper image it uses instead of pulling it, and runs the same Prometheus major version as production. Nothing in the test suites touches a production device; the e2e suite is removed. | none |
 | docs | in progress | Every page carries a status banner and a `Last verified:` stamp, and the docs index lists every page. SPEC.md and ROADMAP.md agree. | none |
 | qrdb-storage | planned | Moves the store onto go-qrdb as a client, with tenant DEKs and a barrier seal. Shelved. | none |
+| sbom | planned | Every release publishes a CycloneDX JSON SBOM for each artifact it ships (its Go module and binaries), attached to the GitHub release and signed. Every pull request runs a licence check of all resolved dependencies against `docs/licence-allowlist`; a licence off the list fails the PR (owner rulings 2121, 2122; handbook `software/conventions/sbom-and-licences.md`). | [#15](../../issues/15) |
 
 ## Interfaces
 

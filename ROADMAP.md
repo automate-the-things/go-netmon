@@ -29,6 +29,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 
 ## Next
 
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#15](../../issues/15) — planned
 - **devices** — registering an already-registered device is not an HTTP 500
 - **devices** — device delete stops the poller first and reports failure
 - **devices** — device Enabled is settable from the UI
