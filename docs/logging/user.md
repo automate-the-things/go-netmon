@@ -1,0 +1,53 @@
+# Logging
+
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+The poller and the web UI read the `logging` section of `config.yaml` at start.
+Restart a service to apply a change.
+
+## Configure
+
+```yaml
+logging:
+  level: "info"    # debug | info | warn | error
+  format: "json"   # json | text
+  output: "stdout" # stdout | file
+  file: ""         # required when output is "file"
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `level` | `info` | Lowest severity kept |
+| `format` | `json` | `json` for a log collector, `text` for a terminal |
+| `output` | `stdout` | `stdout`, or `file` to append to the path in `file` |
+| `file` | none | Log file path. Required when `output` is `file`. A new file is created with mode 0640 |
+
+With a value that is not listed, or with `output: file` and no `file`, the
+configuration does not load:
+
+- The poller stops with an error.
+- The web UI prints `Warning: failed to load config, using defaults` and runs with
+  the defaults, not with the rest of the file.
+
+A log file that cannot be opened stops either service.
+
+## Find out why a device or a graph has no data
+
+Set `level: "debug"` and restart the service.
+
+| Service | What `debug` adds |
+|---|---|
+| Poller | How each OID is classified (scalar, table, organizational node), the scalar requests sent, the number of results for each, and dropped results |
+| Web UI, API | The queries sent to Prometheus, how label values are resolved, and the size and first entry of each result |
+| Web UI, live stream | Each streaming round, up to three sample metrics per query, client connections and dropped frames |
+
+The poller writes a line per OID per poll at this level. Return to `info` when
+you are done.
+
+## Output that ignores these settings
+
+Startup, shutdown and some component messages are plain text on standard error at
+every level, whatever `format` and `output` say. Examples are the exporter's flush
+messages and the web UI's `DEBUG GetMIB` lines. To keep them, capture the
+service's standard error as well as the log file.

@@ -36,9 +36,10 @@ minor releases; read [CHANGELOG.md](CHANGELOG.md) before upgrading.
 
 Download `go-netmon_<version>_linux_amd64.tar.gz` or
 `go-netmon_<version>_linux_arm64.tar.gz` from
-[GitHub Releases](https://github.com/jeremyhahn/go-netmon/releases). Each has a
+[GitHub Releases](https://github.com/jeremyhahn/go-netmon/releases). Each holds
+the five binaries, an example configuration and the systemd units. Each has a
 `_fips` variant (`go-netmon_<version>_linux_amd64_fips.tar.gz`) built for FIPS
-140-3 mode; see [docs/fips.md](docs/fips.md). To fetch the latest release and
+140-3 mode; see [docs/fips/engineering.md](docs/fips/engineering.md). To fetch the latest release and
 verify it before extracting it:
 
 ```sh
@@ -50,6 +51,8 @@ curl -LO "${base}/SHA256SUMS"
 sha256sum --ignore-missing -c SHA256SUMS
 gh attestation verify "go-netmon_${tag#v}_linux_amd64.tar.gz" --repo jeremyhahn/go-netmon
 ```
+
+A release also carries a CycloneDX SBOM, `go-netmon_<version>_sbom.cdx.json`.
 
 ### Container images
 
@@ -87,17 +90,37 @@ make build-all   # all five binaries into ./bin
 
 ## Quickstart
 
-The quickest way to try go-netmon is the Docker Compose stack in this
-repository: the poller, the web UI, Prometheus and Grafana.
+The Docker Compose stack runs the poller, the web UI, Prometheus and Grafana. It
+needs Docker with the Compose plugin.
 
-```sh
-cp config.example.yaml config.yaml   # add your devices and SNMP credentials
-make run                             # build and start the stack
-```
+1. Create the configuration, and set the API port the stack publishes:
 
-Open the web UI at <http://localhost:8082>, add devices in the Devices tab,
-import MIBs and assign them to devices. `make status`, `make logs` and
-`make stop` manage the stack.
+   ```sh
+   cp config.example.yaml config.yaml
+   ```
+
+   In `config.yaml`, change `api.listen_address` from `":8080"` to `":9080"`, and
+   replace the sample devices with your own.
+
+2. Build and start the stack:
+
+   ```sh
+   make run
+   ```
+
+3. Open the web UI at <http://localhost:8082>. Add devices in the Devices tab,
+   import MIBs and assign them to devices.
+
+| Service | Address |
+|---|---|
+| Web UI | <http://localhost:8082> |
+| Prometheus | <http://localhost:9091> |
+| Grafana | <http://localhost:3000>, user `admin`, password `admin` |
+| Poller API | <http://localhost:9080> |
+| Poller metrics | <http://localhost:9100/metrics> |
+
+`make status`, `make logs` and `make stop` manage the stack. `make run` also
+removes every unused Docker network on the host.
 
 To run the poller without Docker, point `prometheus.remote_write_url` in
 `config.yaml` at a Prometheus started with `--web.enable-remote-write-receiver`,
@@ -110,15 +133,34 @@ CONFIG_PATH=./config.yaml go-netmon -api-listen 127.0.0.1:9080 -metrics-listen 1
 For a permanent installation as systemd services, see
 [docs/deployment/user.md](docs/deployment/user.md).
 
+## Configuration
+
+The poller and the web UI read one YAML file. `CONFIG_PATH` names it.
+[config.example.yaml](config.example.yaml) shows the common settings. A listen
+address or service URL is taken from the first of these that sets it:
+
+1. the command-line flag;
+2. the environment variable;
+3. the file;
+4. the default.
+
+| Setting | Flag | Environment variable | Default |
+|---|---|---|---|
+| Poller API address | `go-netmon -api-listen` | `NETMON_API_LISTEN_ADDRESS` | `0.0.0.0:8080` |
+| Poller metrics address | `go-netmon -metrics-listen` | `NETMON_METRICS_LISTEN_ADDRESS` | `0.0.0.0:9100` |
+| Web UI address | `webui -listen` | `NETMON_WEBUI_LISTEN_ADDRESS` | `:8080` |
+| Prometheus the web UI queries | `webui -prometheus` | `NETMON_WEBUI_PROMETHEUS_URL` | `http://localhost:9091` |
+| Poller the web UI manages | `webui -poller` | `NETMON_WEBUI_POLLER_URL` | `http://localhost:9080` |
+
 ## Binaries
 
 | Binary | Source | Purpose |
 |---|---|---|
 | `go-netmon` | [cmd/go-netmon](cmd/go-netmon) | SNMP poller, control API and Prometheus exporter |
 | `webui` | [cmd/webui](cmd/webui) | web UI and management API |
-| `netmon` | [cmd/netmon](cmd/netmon) | command-line client of the management API ([docs/cli.md](docs/cli.md)) |
-| `netmon-backup` | [cmd/netmon-backup](cmd/netmon-backup) | backs up, verifies and restores a deployment ([docs/operations/backup-restore.md](docs/operations/backup-restore.md)) |
-| `mib-importer` | [cmd/mib-importer](cmd/mib-importer) | downloads and imports MIB files ([docs/mib-importer.md](docs/mib-importer.md)) |
+| `netmon` | [cmd/netmon](cmd/netmon) | command-line client of the management API ([docs/cli/cli.md](docs/cli/cli.md)) |
+| `netmon-backup` | [cmd/netmon-backup](cmd/netmon-backup) | backs up, verifies and restores a deployment ([docs/backup-restore/](docs/backup-restore/user.md)) |
+| `mib-importer` | [cmd/mib-importer](cmd/mib-importer) | downloads and imports MIB files ([docs/mibs/cli.md](docs/mibs/cli.md)) |
 
 `netmon version` prints the version a build was made from.
 
@@ -126,8 +168,10 @@ For a permanent installation as systemd services, see
 
 - [docs/README.md](docs/README.md): index of all documentation
 - [docs/SPEC.md](docs/SPEC.md): features and their status
-- [docs/webui.md](docs/webui.md): the web UI and its API
-- [docs/operations/security-posture.md](docs/operations/security-posture.md): what is and is not defended
+- [docs/deployment/user.md](docs/deployment/user.md): install and upgrade as services
+- [docs/config-export-import/user.md](docs/config-export-import/user.md): move a configuration between instances
+- [docs/web-ui/user.md](docs/web-ui/user.md): the web UI and its API
+- [docs/deployment/architecture.md](docs/deployment/architecture.md#6-security-posture): what is and is not defended
 - [ROADMAP.md](ROADMAP.md): planned work
 
 ## Contributing

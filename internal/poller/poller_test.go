@@ -182,7 +182,7 @@ func TestNew(t *testing.T) {
 // TestPoller_Start_NoEnabledDevices verifies that starting with no enabled
 // devices succeeds rather than erroring: devices can be registered later
 // via the poller control API or WebUI config sync (see AddDevice and
-// docs/CONFIG_SYNC.md), so Start must accept an empty/fully-disabled
+// docs/startup-sync/engineering.md), so Start must accept an empty/fully-disabled
 // device list and simply wait for devices to be added.
 func TestPoller_Start_NoEnabledDevices(t *testing.T) {
 	cfg := getTestConfig(t)

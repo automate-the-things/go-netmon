@@ -30,6 +30,6 @@ they land under:
   that affects users or a change to supported platforms does get one.
 
 The release targets (`make release-alpha`, `make release-candidate`,
-`make release`; [docs/operations/releasing.md](../docs/operations/releasing.md))
+`make release`; [docs/release/engineering.md](../docs/release/engineering.md))
 fold every fragment into the version's section on the release branch, grouped
 by heading, and delete them. This README is not a fragment.
