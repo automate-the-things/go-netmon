@@ -10,17 +10,18 @@ are in [engineering.md](engineering.md).
 ## Data flow
 
 ```
-poll results -> converter -> buffer -> queue -> one sender goroutine -> remote write
-MIB store    -> index     -> catalog emitter (timer) ------------------> remote write
+poll results -> converter -> buffer ----------> queue -> one sender goroutine -> remote write
+MIB store    -> index     -> catalog emitter -> queue
 collector state -> /metrics endpoint, scraped by Prometheus
 ```
 
 - The converter (`internal/metrics/table_index_cache.go:897`) names and labels
   every sample of a poll against one immutable MIB index.
 - The exporter buffers samples and hands them to a queue. One goroutine writes
-  the queue in order (`internal/metrics/sender.go:411`).
+  the queue in order (`internal/metrics/sender.go:440`).
 - The catalog emitter runs on its own timer
-  (`internal/metrics/catalog_emitter.go:162`).
+  (`internal/metrics/catalog_emitter.go:162`). It puts the catalog in the same
+  queue and waits for the sender's answer.
 - Metrics about the collector itself are scraped, not remote-written.
 
 ## Delivery
@@ -28,22 +29,27 @@ collector state -> /metrics endpoint, scraped by Prometheus
 | Property | Value | Source |
 |---|---|---|
 | Hand-over to the queue | at `prometheus.batch_size` samples (default 1000), or every `prometheus.flush_interval` (default 10 s) | `internal/config/config.go:109` |
-| Request bound | `batch_size` series and 4 MiB encoded; a larger batch is split | `prometheus.go:431` |
-| Memory bound | 10 batches, at least 100000 samples | `prometheus.go:26` |
-| Age horizon | 6 flush intervals, at least 1 minute | `sender.go:52` |
-| Send timeout | 30 s per batch | `sender.go:48` |
-| Retried | transport errors, 429 and 5xx | `sender.go:23` |
-| Not retried | any other response; the unsent rest of the batch is dropped as `rejected` | `sender.go:23` |
+| Request bound | `batch_size` series and 4 MiB encoded; a larger batch is split | `prometheus.go:438` |
+| Memory bound | 10 batches, at least 100000 samples | `prometheus.go:27` |
+| Age horizon | 6 flush intervals, at least 1 minute | `sender.go:53` |
+| Send timeout | 30 s per batch, and per catalog | `sender.go:49` |
+| Retried | transport errors, 429 and 5xx | `sender.go:24` |
+| Not retried | any other response; the unsent rest of the batch is dropped as `rejected` | `sender.go:24` |
 
-Before a send, `partition` (`sender.go:312`) removes the samples the endpoint
+Before a send, `partition` (`sender.go:341`) removes the samples the endpoint
 would refuse: older than the newest accepted sample of their series, or a
 different value at an instant already taken. They are dropped as `superseded`
 and the rest of the batch is sent. Samples out of order inside the batch are
 sorted, not dropped.
 
+A catalog passes the same check against heads of its own, so its series do not
+use up the bound telemetry is checked within. Its refused rows are left out and
+counted in `gonetmon_export_out_of_order_total`, but not as `superseded`: that
+counter holds telemetry only.
+
 The check knows only what this process has sent. It starts empty at every
-process start, and is cleared when it reaches 50000 series
-(`sender.go:309`). Until a series is sent again, a sample older than the
+process start, and each set of heads is cleared when it reaches 50000 series
+(`sender.go:338`). Until a series is sent again, a sample older than the
 endpoint's head is not detected, and the endpoint can refuse its whole request.
 
 ### Export ordering
@@ -66,21 +72,28 @@ expected result per version, and an unlisted version fails the test.
 The exporter avoids both. It sorts each batch by series and time before it splits
 the batch into requests, and `partition` removes the samples the endpoint has
 already moved past, so one stale sample does not cost the request. With one sender,
-two requests with device samples are never in flight together.
+two requests are never in flight together.
 
 The counters are in [engineering.md](engineering.md#ordering-counters).
 
 ### Writers
 
-The sender goroutine is the only writer of device samples. `SendCatalog`
-(`prometheus.go:844`) is a second writer: the catalog emitter calls it from its
-own goroutine. It writes only the two catalog families, so the two writers never
-share a series. This is tracked in
-[#2](https://github.com/jeremyhahn/go-netmon/issues/2).
+The sender goroutine is the only writer to the endpoint. `SendCatalog`
+(`prometheus.go:851`) puts the catalog in the sender's queue and waits. It
+returns nil only when the endpoint took every row.
 
-A catalog write does not use the buffer or the queue. A refused catalog write
-therefore cannot delay or drop a device sample. It is not counted in
-`gonetmon_exports_total`, and it does not pass the ordering check.
+- A catalog never shares a request with device samples.
+- It is outside the queue's memory and age bounds. To bound it, the queue holds
+  one catalog at a time; a second is refused with `CatalogBusyError`.
+- A refused catalog is discarded, not retried, and drops no device sample. When
+  a batch ahead of it is refused and queued again, the catalog is discarded with
+  that batch's error.
+- While a catalog is being sent, the device samples behind it wait, for at most
+  the send timeout.
+- A catalog is not counted in `gonetmon_exports_total`,
+  `gonetmon_export_dropped_samples_total` or `gonetmon_export_buffered_samples`,
+  and it does not change the result of `Flush` or `Close`.
+  `gonetmon_catalog_emissions_total` records its outcome.
 
 ## The metric catalog
 
@@ -159,7 +172,8 @@ the name is on the series.
   emitters would write the same series.
 - The emitter writes at start and then every 2 minutes
   (`catalog_emitter.go:40`), inside Prometheus's 5-minute lookback. The first
-  failed request ends that emission.
+  failed request ends that emission. An emission that left out rows counts as
+  failed, although the other rows were delivered.
 
 The exporter also records which names reached Prometheus in the last 24 hours
 (`internal/metrics/catalog_registry.go:10`). That set feeds the coverage gauges
