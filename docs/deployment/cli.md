@@ -133,13 +133,14 @@ services; its own verbs are documented in [../cli/cli.md](../cli/cli.md).
 
 ## 5. Uninstalling
 
-There is no `make uninstall`.
+There is no `make uninstall`. Run these on the appliance as root:
 
 ```sh
 systemctl disable --now go-netmon go-netmon-webui prometheus
 rm /etc/systemd/system/{go-netmon,go-netmon-webui,prometheus}.service
 systemctl daemon-reload
 rm /usr/local/bin/{go-netmon,go-netmon-webui,netmon,netmon-backup,mib-importer,prometheus}
+rm -r /usr/local/share/go-netmon
 # Data and configuration are left in place. To remove them, after a backup:
 #   rm -rf /var/lib/go-netmon /var/lib/prometheus /etc/go-netmon
 #   userdel go-netmon && userdel prometheus

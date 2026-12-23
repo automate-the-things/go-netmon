@@ -43,7 +43,9 @@ The scripts hold these properties. A change that breaks one is a defect.
 
 ## 3. Paths and accounts
 
-Created by `deploy/install.sh`, all overridable by environment variable:
+Created by `deploy/install.sh`. An environment variable overrides each one when
+you run `install.sh` directly. `deploy.sh` does not pass them on, and the unit
+files name the default paths and accounts, so change the units to match:
 
 | Variable | Default | Owner | Mode |
 |---|---|---|---|
@@ -75,8 +77,9 @@ Two paths default to container mount points. `go-netmon.service` sets both:
 
 Pebble admits one writer per directory. Three stores, three owners:
 
-- `poller/mib-storage` — the **poller** writes it. The web UI is pointed at the
-  same tree by `-mib-storage` but only reads MIB *files* from it.
+- `poller/mib-storage` — the **poller** writes it. The web UI gets the
+  `poller` directory from `-mib-storage`. It reads MIB files there and writes
+  uploads to `poller/uploaded`, and never opens the poller's store.
 - `webui/mib.db` — the **web UI's** own catalog, set by `-mib-catalog`. It is
   separate so that the poller's store has one writer.
 - `webui/webui.db` — the **web UI's** device registry, set by `-db`.

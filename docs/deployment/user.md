@@ -157,7 +157,7 @@ the time before the migration. Then clean up. The uploaded backup holds SNMP
 credentials:
 
 ```sh
-sudo rm -rf /var/lib/go-netmon/*.replaced /var/lib/prometheus.replaced
+sudo sh -c 'rm -rf /var/lib/go-netmon/*.replaced /var/lib/prometheus.replaced'
 rm -rf /tmp/go-netmon-migrate.*
 ```
 
@@ -211,7 +211,8 @@ Prometheus or point the URL at one that exists.
 
 **The poller runs but no device metrics appear.** The device list comes from
 the web UI. If `go-netmon-webui` is down, the poller starts with nothing to
-poll and logs `0 enabled devices`. Restart the poller once the web UI is up. Check `journalctl -u go-netmon-webui`.
+poll and logs `0 enabled devices`. Check `journalctl -u go-netmon-webui`, then
+restart the poller once the web UI is up.
 
 **Prometheus will not become ready after a migration.** WAL replay over a large
 restored TSDB takes minutes. `journalctl -u prometheus` reports replay

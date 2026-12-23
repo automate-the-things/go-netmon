@@ -79,4 +79,5 @@ Every page under `docs/`, by subject.
 - [testing/engineering.md](testing/engineering.md) — the test suites, and what a test must prove
 - [logging/engineering.md](logging/engineering.md) — the logging package
 - [operations/releasing.md](operations/releasing.md) — cutting a release
+- [reference/README.md](reference/README.md) — the SNMP and MIB RFCs the code uses
 - [plans/](plans/) — implementation plans, one per issue

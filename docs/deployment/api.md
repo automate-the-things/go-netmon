@@ -46,7 +46,7 @@ loopback; none crosses a host boundary.
 | From | To | Purpose | Configured by |
 |---|---|---|---|
 | `go-netmon` | `127.0.0.1:9090/api/v1/write` | Ship samples | `prometheus.remote_write_url` in `config.yaml` |
-| `go-netmon` | `127.0.0.1:8080` | Fetch the device list at startup and on sync | `WEBUI_URL` in `go-netmon.service` |
+| `go-netmon` | `127.0.0.1:8080` | Fetch the device list at startup | `WEBUI_URL` in `go-netmon.service` |
 | `go-netmon-webui` | `127.0.0.1:9090` | PromQL for the dashboard | `-prometheus` in `go-netmon-webui.service` |
 | `go-netmon-webui` | `127.0.0.1:9080` | Register and control devices | `-poller` in `go-netmon-webui.service` |
 | `prometheus` | `127.0.0.1:9100` | Scrape the poller's own metrics | `prometheus.yml` |
@@ -57,12 +57,14 @@ produces nothing if they differ.
 
 ## 4. Health and readiness
 
-Used by `deploy.sh` and `migrate.sh`, and worth knowing by hand:
+`deploy.sh` waits for the web UI and `migrate.sh` waits for Prometheus. The
+other endpoints are for checks by hand:
 
 | Endpoint | Meaning |
 |---|---|
+| `GET :8080/` | Web UI is serving. `deploy.sh` polls it until it returns 200. |
 | `GET :9080/health` | Poller is up. Returns `{"status":"healthy","version":"…"}`. |
-| `GET :9090/-/ready` | Prometheus can answer queries. Not ready during WAL replay, which can take minutes after a migration. |
+| `GET :9090/-/ready` | Prometheus can answer queries. Not ready during WAL replay, which can take minutes after a migration. `migrate.sh` polls it. |
 | `GET :9090/-/healthy` | Prometheus process is alive, replay or not. |
 | `GET :9100/metrics` | Poll counters and durations, in Prometheus text format. |
 
@@ -75,8 +77,8 @@ Run these on the appliance:
 curl -s 'http://127.0.0.1:9090/api/v1/query?query=count(up)&time=2026-01-31T00:00:00Z' | jq .
 
 # How many distinct devices are reporting
-curl -s --data-urlencode 'match[]={__name__=~".+"}' \
-    http://127.0.0.1:9090/api/v1/label/instance/values | jq '.data | length'
+curl -sG --data-urlencode 'match[]={__name__=~".+"}' \
+    http://127.0.0.1:9090/api/v1/label/device/values | jq '.data | length'
 
 # Total series in the head block
 curl -s http://127.0.0.1:9090/api/v1/status/tsdb | jq '.data.headStats'
