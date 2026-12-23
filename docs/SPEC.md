@@ -17,7 +17,7 @@ The system overview is [architecture/system-architecture.md](architecture/system
 - Never monitors hosts or processes; go-sysmon owns that.
 - Never stores or queries metrics itself; Prometheus does, and go-netmon does not start without a remote-write URL.
 - Uses PebbleDB directly; it does not move to go-qrdb without a recorded architecture decision.
-- Takes no stack dependency and builds toward no integration with go-trusted-platform until that design is decided.
+- Depends on one stack library, [go-enclave](https://github.com/jeremyhahn/go-enclave), which seals SNMP credentials in memory. Builds toward no integration with go-trusted-platform until that design is decided.
 - Does not authenticate its API or web UI; it runs behind a trusted network ([operations/security-posture.md](operations/security-posture.md)).
 - Does not terminate TLS, cluster, or roll back a failed deploy ([deployment/architecture.md](deployment/architecture.md) §7).
 
@@ -47,6 +47,7 @@ The system overview is [architecture/system-architecture.md](architecture/system
 | ci | in progress | `make security` scans dependencies with trivy as well as the linked standard library. Every CI template file is current ([#12](../../../issues/12)). No job path prunes a shared Docker daemon ([#10](../../../issues/10)). | [testing.md](testing.md) |
 | testing | in progress | Unit tests need no Docker. The integration suite builds its volume helper image and runs production's Prometheus major version. Browser specs run against a throwaway stack. No test touches a production device. | [testing.md](testing.md) |
 | docs | in progress | Every page carries a status banner and a `Last verified:` stamp, and the docs index lists every page. SPEC.md and ROADMAP.md agree. | none |
+| docs-match-main | planned | The SPEC statuses, every docs/<feature>/ folder, the README, the API and SDK reference and the operator guides describe what main does today ([#20](../../../issues/20)). | none |
 | qrdb-storage | planned | Moves the store onto go-qrdb as a client, with tenant DEKs and a barrier seal. Shelved. | none |
 
 ## Interfaces

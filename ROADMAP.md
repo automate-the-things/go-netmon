@@ -48,6 +48,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 
 ## Later
 
+- **docs-match-main** — the SPEC, feature folders, README and references describe what main does — [#20](../../issues/20) — open
 - **qrdb-storage** — the store moves onto go-qrdb as a client — no issue — open
 
 ## Future
