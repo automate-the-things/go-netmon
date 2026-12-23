@@ -29,6 +29,9 @@ passwords in clear text.
 | live Prometheus | One or more Prometheus queries per request |
 | live SNMP | The device is contacted during the request |
 
+The [endpoint audit](engineering.md) counts the queries, poller calls and SNMP
+requests each endpoint makes.
+
 **Request bodies** are JSON unless stated. IDs in paths are decimal integers.
 
 **Management API errors** are plain text with the HTTP status. Two exceptions:
@@ -242,14 +245,14 @@ first. Narrow the root or the limit for a slow device.
 
 | Method and path | Success | Errors | Source | Route | Handler |
 |---|---|---|---|---|---|
-| `POST /api/mibs/import` | 201, or 200 when replaced | 400, 409, 500 | storage | 395 | `mib_import.go:146` |
+| `POST /api/mibs/import` | 201, or 200 when replaced | 400, 409, 500 | storage; live Prometheus in the background, to refresh the metric catalog | 395 | `mib_import.go:146` |
 | `GET /api/mibs` | 200 `{"mibs", "page"?}` | 400, 500 | storage; live Prometheus and poller state with `filter=available` | 396 | `mib_handler.go:21` |
 | `GET /api/mibs/{id}` | 200 MIB with objects | 400, 404 | storage | 399 | `mib_handler.go:68` |
 | `DELETE /api/mibs/{id}` | 204 | 400, 500 | storage | 400 | `mib_handler.go:125` |
 | `PUT /api/mibs/{id}/tags` | 200 `{"mib", "message"}` | 400, 500 | storage | 401 | `mib_import.go:516` |
 | `GET /api/mibs/{id}/tables` | 200 `{"tables"}` | 400, 404, 500 | storage | 402 | `mib_handler.go:152` |
 | `GET /api/mibs/{id}/dashboard?device=` | 200 Dashboard | 400, 404 | storage, live Prometheus | 403 | `mib_handler.go:302` |
-| `GET /api/mibs/{name}` | 200 module detail | 404 | loaded MIB definitions | 406 | `server.go:596` |
+| `GET /api/mibs/{name}` | 200 module detail | 404 | storage | 406 | `server.go:596` |
 
 - MIB: `{"id", "name", "file_path", "description", "object_count", "tags"?,
   "imported_at", "refreshed_at"?}`.
@@ -326,7 +329,7 @@ Alarms: `{"alarms": [{"id", "rule", "severity", "summary"?, "description"?,
 | Method and path | Success | Errors | Source | Route | Handler |
 |---|---|---|---|---|---|
 | `GET /api/config/export` | 200 attachment | 400, 500 | storage | 337 | `config.go:63` |
-| `POST /api/config/import` | 200 import report | 400, 409, 500 | storage, then poller when applied | 338 | `config.go:145` |
+| `POST /api/config/import` | 200 import report | 400, 409, 500 | storage, then poller when applied; live Prometheus in the background, to refresh the metric catalog | 338 | `config.go:145` |
 | `GET /api/poller/config` | 200 poller configuration | 500 | storage | 333 | `poller_config.go:96` |
 
 - **Export** accepts `format=bundle` (default, gzip tar) or `json`, and
