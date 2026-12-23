@@ -38,7 +38,7 @@ func TestDeviceStoredBeforeEnabledExistedIsEnabled(t *testing.T) {
 
 	// Exactly the JSON the previous version of this type produced.
 	legacy := []byte(`{"id":7,"name":"pdu-03","address":"192.0.2.3",` +
-		`"snmp_version":"v2c","community":"public","port":161,` +
+		`"snmp_version":"` + pollableVersionV + `","community":"public","port":161,` +
 		`"created_at":"2025-01-01T00:00:00Z"}`)
 	if err := store.db.Set([]byte(PrefixDevice+formatID(7)), legacy, pebble.Sync); err != nil {
 		t.Fatalf("writing the legacy record: %v", err)
@@ -61,7 +61,7 @@ func TestDeviceEnabledRoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	device := &Device{
-		Name: "pdu-01", Address: "192.0.2.9", SNMPVersion: "v2c",
+		Name: "pdu-01", Address: "192.0.2.9", SNMPVersion: pollableVersionV,
 		Community: "public", Port: 161, Enabled: flag(false),
 	}
 	if err := store.CreateDevice(ctx, device); err != nil {
@@ -110,8 +110,8 @@ func TestConfigRoundTripKeepsADisabledDevice(t *testing.T) {
 	ctx := context.Background()
 
 	for _, d := range []*Device{
-		{Name: "pdu-01", Address: "192.0.2.9", SNMPVersion: "v2c", Community: "public", Port: 161, Enabled: flag(false)},
-		{Name: "pdu-02", Address: "192.0.2.10", SNMPVersion: "v2c", Community: "public", Port: 161},
+		{Name: "pdu-01", Address: "192.0.2.9", SNMPVersion: pollableVersionV, Community: "public", Port: 161, Enabled: flag(false)},
+		{Name: "pdu-02", Address: "192.0.2.10", SNMPVersion: pollableVersionV, Community: "public", Port: 161},
 	} {
 		if err := store.CreateDevice(ctx, d); err != nil {
 			t.Fatalf("CreateDevice(%s): %v", d.Name, err)

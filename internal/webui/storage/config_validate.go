@@ -1,9 +1,12 @@
 package storage
 
 import (
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 )
 
 // DefaultDevicePort is the SNMP port a device is given when none is recorded.
@@ -275,6 +278,11 @@ func (v *configValidator) checkDevice(d ConfigDevice, profiles map[string]struct
 		v.add("device", d.Name, "snmp_version", d.SNMPVersion,
 			"is not a supported SNMP version; use one of "+
 				strings.Join(supportedSNMPVersions, ", "))
+	}
+	// The document carries no SNMPv3 settings, so the version is all there is to check.
+	var refused *snmppolicy.RefusedError
+	if errors.As(snmppolicy.Check(d.SNMPVersion, "", ""), &refused) {
+		v.add("device", d.Name, refused.Field, refused.Value, refused.Reason)
 	}
 	if err := ValidatePollInterval(d.Name, d.PollInterval); err != nil {
 		v.add("device", d.Name, "poll_interval", intervalText(d.PollInterval), err.Error())

@@ -111,7 +111,7 @@ func TestDevicePollIntervalRoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	explicit := &Device{
-		Name: "core-01", Address: "192.0.2.1", SNMPVersion: "v2c",
+		Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersionV,
 		Community: "public", PollInterval: seconds(45),
 	}
 	if err := store.CreateDevice(ctx, explicit); err != nil {
@@ -119,7 +119,7 @@ func TestDevicePollIntervalRoundTrip(t *testing.T) {
 	}
 
 	inherited := &Device{
-		Name: "core-02", Address: "192.0.2.2", SNMPVersion: "v2c", Community: "public",
+		Name: "core-02", Address: "192.0.2.2", SNMPVersion: pollableVersionV, Community: "public",
 	}
 	if err := store.CreateDevice(ctx, inherited); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
@@ -170,7 +170,7 @@ func TestDeviceStoredBeforePollIntervalExisted(t *testing.T) {
 
 	// Exactly the JSON the previous version of this type produced.
 	legacy := []byte(`{"id":1,"name":"pdu-03","address":"192.0.2.3",` +
-		`"snmp_version":"v2c","community":"public","port":161,` +
+		`"snmp_version":"` + pollableVersionV + `","community":"public","port":161,` +
 		`"created_at":"2025-01-01T00:00:00Z"}`)
 
 	var device Device
@@ -265,7 +265,7 @@ func TestStorageRefusesAnUnschedulableInterval(t *testing.T) {
 	ctx := context.Background()
 
 	device := &Device{
-		Name: "core-01", Address: "192.0.2.1", SNMPVersion: "v2c",
+		Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersionV,
 		Community: "public", PollInterval: seconds(0),
 	}
 

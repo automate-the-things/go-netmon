@@ -121,7 +121,7 @@ func fleetOf(tb testing.TB, n int, latency time.Duration) (*Server, *countingPol
 		devices[i] = storage.Device{
 			Name:        fmt.Sprintf("device-%05d", i),
 			Address:     fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255),
-			SNMPVersion: "v2c",
+			SNMPVersion: pollableVersionV,
 			Community:   "public",
 		}
 	}

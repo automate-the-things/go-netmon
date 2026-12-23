@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
 
@@ -158,10 +159,12 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, newDeviceView(device, s.polling()))
 }
 
-// writeDeviceWriteError answers 400 for a rejected poll interval, 500 otherwise.
+// writeDeviceWriteError answers 400 for a rejected poll interval or a device
+// this build does not permit, 500 otherwise.
 func writeDeviceWriteError(w http.ResponseWriter, err error) {
 	var invalidInterval *storage.InvalidPollIntervalError
-	if errors.As(err, &invalidInterval) {
+	var refused *snmppolicy.RefusedError
+	if errors.As(err, &invalidInterval) || errors.As(err, &refused) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
