@@ -164,7 +164,8 @@ address or service URL is taken from the first of these that sets it:
 | `netmon-backup` | [cmd/netmon-backup](cmd/netmon-backup) | backs up, verifies and restores a deployment ([docs/backup-restore/](docs/backup-restore/user.md)) |
 | `mib-importer` | [cmd/mib-importer](cmd/mib-importer) | downloads and imports MIB files ([docs/mibs/cli.md](docs/mibs/cli.md)) |
 
-`netmon version` prints the version a build was made from.
+`netmon version` prints the version a build was made from. A binary installed with
+`go install` prints `dev`.
 
 ## Documentation
 
@@ -180,7 +181,7 @@ address or service URL is taken from the first of these that sets it:
 ## Development
 
 ```sh
-make install-tools   # the linters and scanners the checks use
+make install-tools   # golangci-lint, at the version the checks use
 make build-all       # all five binaries into ./bin
 make test            # unit tests; no Docker needed
 make ci-fast         # formatting, vet, lint, tests and build

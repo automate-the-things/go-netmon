@@ -42,14 +42,14 @@ deploy.sh --host HOST [options]
 | `--prometheus-bin PATH` | `PROMETHEUS_BIN` | `dist/prometheus` | Binary to ship. Implies `--with-prometheus`. |
 | `--skip-build` | `SKIP_BUILD` | off | Use the binaries already in `bin/`. |
 | `--force-config` | `FORCE_CONFIG` | off | Replace `config.yaml` and `prometheus.yml` on the target. |
-| `--no-start` | `NO_START` | off | Install and enable the units without starting them. |
+| `--no-start` | `NO_START` | off | Currently has no effect on the services, which are started; it only skips the final check. |
 | `--dry-run` | `DRY_RUN` | off | Print the plan; change nothing. |
 | — | `SSH_OPTS` | empty | Extra arguments for `ssh`. |
 | — | `WEBUI_READY_TIMEOUT` | `900` | Seconds to wait for the web UI to answer 200. |
 
 | Exit | Meaning |
 |---|---|
-| 0 | Every unit is active and the web UI answers 200. |
+| 0 | Every unit is active and the web UI answers 200. With `--dry-run` or `--no-start`: the steps finished; the services were not checked. |
 | 1 | A step failed. The last 30 journal lines of each failed unit go to stderr. |
 | 2 | Usage error. |
 
@@ -64,7 +64,7 @@ make deploy HOST=monitor.example.com USER=ops
 # Redeploy new binaries, leaving configuration alone
 make deploy HOST=monitor.example.com USER=ops
 
-# Stage everything but leave the services down for a maintenance window
+# Deploy without waiting for the final check; the services are still started
 ./scripts/deploy.sh --host monitor.example.com --user ops --with-prometheus --no-start
 
 # Deploy against a Prometheus that lives elsewhere

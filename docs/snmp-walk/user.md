@@ -43,7 +43,8 @@ The OID defaults to `1.3.6.1`, everything the device exposes. A leading dot is
 accepted.
 
 `NAME` and `MODULE` are filled in from the imported MIBs where they are known and
-left as a dash where they are not. Walk first, then find the MIB for what you
+left as a dash where they are not. A row with more than 24 index numbers is not
+named. Walk first, then find the MIB for what you
 saw.
 
 ## Reading the result
@@ -51,8 +52,9 @@ saw.
 **Objects listed** — the device implements them. Anything with a name is already
 understood by an imported MIB and can be polled today.
 
-**Nothing listed** — a successful walk with no objects. The device does not
-implement that subtree, and a MIB rooted there will produce no metrics:
+**Nothing listed** — a successful walk with no objects. Usually the device does not
+implement that subtree, and a MIB rooted there will produce no metrics. An agent
+that answers with an SNMP error looks the same:
 
 ```
 $ netmon device walk bastion 1.3.6.1.2.1.2.2
@@ -100,7 +102,7 @@ The `POST` form walks an address that is not a registered device. It requires
 |---|---|
 | `400` | the request was refused |
 | `404` | no registered device has that id (`GET` only) |
-| `504` | the device did not answer |
+| `504` | the device did not answer, or stopped answering during the walk |
 | `502` | any other failure |
 
 The fields are in the [HTTP API reference](../api/api.md#snmp-test-and-walk).

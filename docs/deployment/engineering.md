@@ -21,14 +21,15 @@
 
 The scripts hold these properties. A change that breaks one is a defect.
 
-1. **Idempotent.** A second run changes nothing beyond replacing the binaries
-   and the alert rules and restarting the services. Units are compared before
-   they are written.
+1. **Idempotent.** A second run changes nothing beyond replacing the binaries,
+   the bundled standard MIBs and the alert rules and restarting the services.
+   Units are compared before they are written.
 2. **Operator data is never overwritten.** `/etc/go-netmon/config.yaml`,
    `/etc/go-netmon/prometheus.yml` and everything under `/var/lib` survive a
    redeploy. `FORCE_CONFIG=1` replaces the two configuration files and keeps
    each old one as `<file>.replaced-<timestamp>`. `/etc/go-netmon/rules` is not
-   operator data: every deploy replaces it whole.
+   operator data: a deploy with Prometheus overwrites the shipped rule files.
+   Other files in the directory stay.
 3. **The migration source is read-only.** `migrate.sh` never contacts the
    source host. It consumes a backup directory and nothing else.
 4. **Checksums are verified before anything is stopped**, and again after

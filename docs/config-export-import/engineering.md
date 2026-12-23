@@ -70,7 +70,7 @@ A module in `mibs[]` that nothing assigns and the target lacks is not an error.
 | Files in the archive | 8192 |
 | One file | 10 MB |
 | Server deadline for an import request | 10 minutes |
-| CLI deadline | 15 minutes, unless `--timeout` is given |
+| CLI deadline | `--timeout`, 1 minute by default |
 | Each push to the poller | 5 seconds |
 
 ## Safety export

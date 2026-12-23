@@ -133,7 +133,10 @@ patterns and are skipped. The repository ships them in `mibs/standard`.
 make import DEVICE=asr1001
 ```
 
-Downloads the MIBs in `mibs/cisco/support-list/<DEVICE>-supportlist.html` with
+Create `mibs/cisco/support-list/<DEVICE>-supportlist.html` first. The repository
+does not contain it.
+
+The command downloads the MIBs in that file with
 `bin/mib-importer`, copies `mibs/<DEVICE>` into the `go-netmon` container as
 `/app/mibs/<DEVICE>`, and restarts it. It does not change the configuration, so
 add that directory to `mib.paths`.

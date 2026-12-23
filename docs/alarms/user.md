@@ -54,7 +54,8 @@ have a description, with `snmp_ifAdminStatus == 1` and
 
 `MetricsNotReachingPrometheus` can fire when nothing is wrong, if polls are far
 apart. See
-[reading the export counters](../metrics/user.md#is-delivery-keeping-up).
+[reading the export counters](../metrics/user.md#is-delivery-keeping-up). It can
+also stay silent when no write has succeeded since the collector started.
 
 ## Reload the rules
 
@@ -74,11 +75,14 @@ alarms[4].severity: must be one of: critical, warning, info
 An alarm that is still present keeps its start time through a reload. A new or
 renamed rule starts its `for` period again.
 
+If the configuration does not load when the web UI starts, there are no rules.
+The web UI log says why.
+
 ## Read the bell
 
 | Text | Meaning |
 |---|---|
-| `6 rules watching` | rules are evaluated and none fires |
+| `6 rules watching` | no rule failed in the last round. Alarms may be firing; the list shows them |
 | `No alarm rules are configured` | nothing is watched |
 | `2 of 6 rules could not be evaluated` | Prometheus did not answer, or the expression is wrong. **This is not an all-clear** |
 

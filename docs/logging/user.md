@@ -30,7 +30,9 @@ configuration does not load:
 - The web UI prints `Warning: failed to load config, using defaults` and runs with
   the defaults, not with the rest of the file.
 
-A log file that cannot be opened stops either service.
+A log file that cannot be opened stops either service. The file is not rotated.
+Under the supplied systemd units, only paths below `/var/lib/go-netmon` can be
+written.
 
 ## Find out why a device or a graph has no data
 
@@ -49,5 +51,6 @@ you are done.
 
 Startup, shutdown and some component messages are plain text on standard error at
 every level, whatever `format` and `output` say. Examples are the exporter's flush
-messages and the web UI's `DEBUG GetMIB` lines. To keep them, capture the
+messages, a line for each poll's result, failed live-stream queries and the web
+UI's `DEBUG GetMIB` lines. To keep them, capture the
 service's standard error as well as the log file.

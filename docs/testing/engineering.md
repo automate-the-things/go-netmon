@@ -42,7 +42,7 @@ Code behind the `fips` tag is built and tested only by the FIPS jobs; see
 `CI Passed` is the gate over whichever tier ran. The security job runs
 `make security`. CI does not run the browser specs, only their target guard.
 `make ci` does not run `security`, `test-scripts` or `lint-scripts`, which CI
-does.
+does. CI does not run `check-tracked` or `validate-mibs`.
 
 ## Integration suite
 

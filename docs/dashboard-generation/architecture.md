@@ -41,7 +41,9 @@ dashboard. It is left out of a single module's dashboard.
 
 1. The generator reads a module's pollable objects from the MIB store.
 2. If Prometheus answers, it keeps the objects that have a series.
-3. It builds panels, variables and layout, and writes `<module>.json`.
+3. It builds panels, variables and layout, and writes one JSON file per module.
+   The command keeps the module's name as it is; the poller's endpoint writes it
+   in lower case with `_` as `-`.
 4. Grafana's file provider picks the file up from the provisioned directory.
 
 The generator runs in the `mib-importer dashboard` command and behind the
@@ -65,5 +67,6 @@ then.
 - The web UI dashboard is not stored and cannot be edited.
 - Regenerating overwrites edits made to a generated Grafana file. Keep edited
   dashboards in the `manual` directory.
-- Without a catalog the web UI dashboard still lists the device's metrics and is
-  marked `catalog_unavailable`.
+- Without a catalog the web UI dashboard still lists the device's metrics,
+  without names or units. It is marked `catalog_unavailable` only when the
+  catalog could not be read.

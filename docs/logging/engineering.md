@@ -8,7 +8,9 @@ section of `config.yaml`. The settings are in the [user guide](user.md).
 
 Not all output obeys the section. Some components write with the standard `log`
 package, and those lines appear at every level. Examples are the exporter's flush
-messages (`internal/metrics/prometheus.go`) and the two `DEBUG GetMIB` lines in
+messages (`internal/metrics/prometheus.go`), a line for each poll's result
+(`cmd/go-netmon/main.go`), failed live-stream queries
+(`internal/webui/websocket/hub.go`) and the two `DEBUG GetMIB` lines in
 `internal/webui/provider/provider.go`.
 
 ## Use

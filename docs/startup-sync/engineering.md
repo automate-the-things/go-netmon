@@ -37,6 +37,9 @@ The local `devices` list is not replaced. Keep it empty (`devices: []`, as in
 `deploy/config.yaml`) when the web UI holds the devices. **Do not name one device
 in both places**: it is then polled twice.
 
+The sync sends MIB module names, not files. The poller must see the uploaded files
+in `MIB_UPLOADED_PATH`.
+
 If the sync fails, only the local devices are polled.
 
 ## Order at start

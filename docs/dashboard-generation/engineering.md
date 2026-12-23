@@ -65,8 +65,8 @@ and the labels that name and index its series.
 | Counter | Time series | `rate(snmp_<Object>{device=~"$device"}[5m])` |
 | Gauge | Stat | `snmp_<Object>{device=~"$device"}`, instant |
 | Gauge whose unit or name has `percent`, `utilization` or `usage` | Gauge, 0 to 100, thresholds at 80 and 90 | As above |
-| String | Table | As above |
-| Other | Stat | As above |
+| String | Table | As above. It returns no data, because the poller publishes text as `snmp_<object>_info` |
+| Other | Stat | As for a gauge |
 
 A counter whose name has `octet`, `byte`, `hcin` or `hcout` is multiplied by 8,
 to give bits per second.

@@ -110,7 +110,8 @@ defines.
 
 A file that does not parse is rolled back: a file it overwrote is restored. The
 rollback does not cover a `409` or a storage failure. In those cases the
-uploaded file stays in the upload directory.
+uploaded file stays in the upload directory. It replaces an earlier file of the
+same name, and the web UI parses it at its next start.
 
 ## GET /api/mibs/{id}
 

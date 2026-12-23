@@ -70,10 +70,10 @@ make deploy-dry-run HOST=monitor.example.com USER=ops
 
 ## 3. Redeploying
 
-Use the same command. New binaries and alert rules replace the old ones, unit
-files are rewritten only if they changed, and your configuration and data are
-left alone. Put your own alert rules in the checkout's `deploy/rules/`, not on
-the appliance: a deploy replaces that directory.
+Use the same command. New binaries, bundled standard MIBs and alert rules replace
+the old ones, unit files are rewritten only if they changed, and your
+configuration and data are left alone. A deploy with Prometheus overwrites the
+shipped rule files in `/etc/go-netmon/rules`. Other files in the directory stay.
 
 ```sh
 make deploy HOST=monitor.example.com USER=ops
@@ -100,7 +100,8 @@ make backup BACKUP_ARGS='--name premigration'
 
 That stops the stack for the length of the copy, because Pebble and the
 Prometheus TSDB cannot be copied safely while they are written. It starts the
-stack again on every exit path.
+stack again when the copy ends, fails or is interrupted. If stopping the services
+fails or is interrupted, start them by hand.
 
 **Then, from anywhere that can reach both:**
 
@@ -121,6 +122,7 @@ What moves, and what it means if you skip it:
 | `webui` | `/var/lib/go-netmon/webui` | **Every device added through the web UI.** They live here, not in `config.yaml`. |
 | `poller` | `/var/lib/go-netmon/poller` | Uploaded MIB modules. You can import them again. |
 | `grafana` | not restored | Nothing. Dashboards regenerate from MIBs. |
+| `config.yaml`, `prometheus.yml`, the MIB tree | not moved | Copy your settings and your own MIB files by hand. |
 
 The migration verifies checksums before it stops anything, restores each
 component into `<dir>.incoming` and renames it into place, and keeps whatever

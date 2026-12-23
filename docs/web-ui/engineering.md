@@ -136,7 +136,8 @@ The frames, the round rules and the limits are in [api.md](api.md). The hub is
   `metrics_unchanged` frame per client. The browser replays the reading it holds,
   so charts keep advancing.
 - **Change detection is per client.** A new subscriber gets a whole reading in the
-  next round. A reading that cannot be delivered is sent whole in the next round.
+  next round. A reading that cannot be delivered is sent whole in the next round
+  that reads the query. A query on the slower rate may take one round more.
   An unchanged notice that cannot be delivered is not repeated.
 - **A steady query is read less often** (`SteadyRoundsBeforeBackoff`), and returns
   to every round when its value moves or it gains a subscriber.

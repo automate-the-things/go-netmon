@@ -261,7 +261,7 @@ your hardware.
 | `Load()` | Loads the built-in profiles, then calls `EnsureModuleCurrent` for each `mib.auto_load` name. A module that fails is logged and skipped |
 | `LoadModule(name)` | Parses and replaces the stored module unconditionally |
 | `EnsureModule(name)` | Parses only a module the store does not hold. Ignores the file's age |
-| `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used at startup |
+| `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used for `mib.auto_load`, and by the web UI at startup |
 | `HasModule(name)` | Reports whether the store holds the module |
 | `Revision()` | A counter that increases after each completed load |
 
