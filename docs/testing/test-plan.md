@@ -58,12 +58,12 @@ Highest risk first.
 | startup-sync | Unit | An SNMPv1 device is read at start |
 | docs, ci | Shell | Every page has a banner and is indexed; no job prunes Docker |
 
-## Tests already planned
+## Work that brings its own tests
 
-| Work | Tests listed in |
+| Work | Issue |
 |---|---|
-| One sender for all metrics | [plans/2.md](../plans/2.md) |
-| Bounded, cached metric reads | [plans/3.md](../plans/3.md) |
-| FIPS policy and authPriv polling | [plans/4.md](../plans/4.md) |
-| SBOM contents and licence checks | [plans/15.md](../plans/15.md) |
+| One sender for all metrics | [#2](../../../../issues/2) |
+| Bounded, cached metric reads | [#3](../../../../issues/3) |
+| FIPS policy and authPriv polling | [#4](../../../../issues/4) |
+| SBOM contents and licence checks | [#15](../../../../issues/15) |
 | SNMP credential handling | [#1](../../../../issues/1) |
