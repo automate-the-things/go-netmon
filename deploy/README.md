@@ -49,7 +49,7 @@ systemctl reload go-netmon-webui
 Re-reads `/etc/go-netmon/config.yaml` and applies the `alarms:` section. Nothing
 else in the file is re-applied — everything else is bound at startup — and a
 file that will not parse or will not validate leaves the running rules exactly
-as they were, with the reason in the journal. See `docs/operations/alarms.md`.
+as they were, with the reason in the journal. See `docs/alarms/user.md`.
 
 ## Checking that samples are actually arriving
 
@@ -65,5 +65,5 @@ against `superseded` after a device edit is expected and costs one sample; the
 same count against `aged` across the whole fleet at once usually means the
 poller's clock moved.
 
-`docs/operations/export-health.md` has the table, including what a device edit
+`docs/metrics/user.md` has the table, including what a device edit
 should and should not move.

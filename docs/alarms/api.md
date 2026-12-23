@@ -1,0 +1,31 @@
+# Alarms API
+
+> **Status: NORMATIVE** · Scope: `GET /api/alarms` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+`GET /api/alarms` answers `200` with the alarms raised now, and has no
+parameters.
+
+```json
+{
+  "alarms": [
+    {
+      "id": "...",
+      "rule": "InterfaceDown",
+      "severity": "warning",
+      "summary": "A labeled interface is administratively up and operationally down",
+      "description": "...",
+      "device": "core-01",
+      "labels": {"ifdescr": "GigabitEthernet0/0/5", "ifindex": "8"},
+      "value": 2,
+      "since": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "count": 1,
+  "configured": 6
+}
+```
+
+`since` is when the alarm was first raised. An alarm that clears and returns gets
+a new one. `unevaluated` is the number of rules that failed in the last round,
+and is absent when it is zero.

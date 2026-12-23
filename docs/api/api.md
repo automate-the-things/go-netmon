@@ -340,7 +340,7 @@ Alarms: `{"alarms": [{"id", "rule", "severity", "summary"?, "description"?,
 - Import report: `{"applied", "schema_version", "changed", "counts", "mibs",
   "profiles", "devices", "safety_export"?}`.
 - **Poller configuration** is what the poller reads at start:
-  `{"devices", "mib_modules", "version"}`. See [CONFIG_SYNC.md](../CONFIG_SYNC.md).
+  `{"devices", "mib_modules", "version"}`. See [startup sync](../startup-sync/engineering.md).
 
 The procedure is in [config-export-import/user.md](../config-export-import/user.md).
 

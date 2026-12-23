@@ -38,7 +38,7 @@ definition wins.
 | `snmp_<Name>` | numeric readings |
 | `snmp_<name>_info` | text scalars and status columns; value 1, text in `value` |
 | `snmp_system_info` | `sys_descr`, `sys_object_id`, `sys_contact`, `sys_name`, `sys_location` |
-| `snmp_entity_sensor_*` | scaled sensor readings, see [entity-sensors.md](entity-sensors.md) |
+| `snmp_entity_sensor_*` | scaled sensor readings, see [entity sensors](#entity-sensors) |
 | `snmp_metric_catalog`, `snmp_metric_enum` | the catalog, see [architecture.md](architecture.md#the-metric-catalog) |
 
 ### `internal/promname`
@@ -141,6 +141,139 @@ A change to a device's tags starts new series for that device.
 numeric readings and `snmp_system_info` only. They do not use the friendly-name
 cache.
 
+## Entity sensors
+
+How physical sensor readings (optical power, temperature, voltage, current, fan
+speed) become correct values. The code is `internal/metrics/entity_sensor.go` and
+`entity_sensor_poll.go`.
+
+### Modules to assign
+
+| MIB | Table | Needed for |
+|---|---|---|
+| `CISCO-ENTITY-SENSOR-MIB` | `entSensorValueTable`, `.1.3.6.1.4.1.9.9.91.1.1.1.1` | Cisco devices |
+| `ENTITY-SENSOR-MIB` | `entPhySensorTable`, `.1.3.6.1.2.1.99.1.1.1` | agents that implement RFC 3433 |
+| `ENTITY-MIB` | `entPhysicalTable`, `.1.3.6.1.2.1.47.1.1.1.1` | the name of each sensor |
+
+Assign these modules to the device. No sensor is collected without them.
+Assigning both sensor modules is safe: a device answers `NoSuchObject` for the
+table it does not implement.
+
+### Decoding
+
+A sensor reports an integer, a scale and a precision:
+
+```
+quantity = value * 10^(scale exponent) / 10^(fractional digits)
+```
+
+For example, `-7328` with scale `milli(8)` and precision 0 is -7.328. `-75` with
+scale `units(9)` and precision 1 is -7.5.
+
+#### Scale
+
+The exponent is `3 * (scale - 9)` for scales 1 to 17, with one exception
+(`Exponent`, `entity_sensor.go:229`):
+
+| Module | Scale 14 | Scale 15 |
+|---|---|---|
+| `ENTITY-SENSOR-MIB` | 10^15 | 10^18 |
+| `CISCO-ENTITY-SENSOR-MIB` | 10^18 | 10^15 |
+
+The modules disagree on these two values. RFC 3433 erratum 2008 corrects the
+names `peta` and `exa` in the standard module and keeps the exponents. Do not
+merge the two tables: a merged table is wrong by a factor of 1000 for one of the
+modules. `TestSensorScaleExponentDiffersOnlyAtFourteenAndFifteen` guards this.
+
+#### Precision
+
+| Precision | Effect (`FractionalDigits`, `entity_sensor.go:283`) |
+|---|---|
+| 1 to 9 | divide by 10^precision |
+| 0 | none |
+| -8 to -1 | none; the value states accuracy, not scale |
+
+#### Refused values
+
+A scale or precision outside its range is refused. The values `1000000000` and
+`-1000000000` mean overflow and underflow and are refused, and a value beyond them
+is malformed. For `other`, `unknown` and `specialEnum` all of these are ordinary
+readings.
+
+A reading that cannot be interpreted is dropped and counted, never published.
+
+### Sensor metrics
+
+The unit is in the metric name.
+
+| Sensor type | Metric |
+|---|---|
+| `voltsAC(3)`, `voltsDC(4)` | `snmp_entity_sensor_volts` |
+| `amperes(5)` | `snmp_entity_sensor_amperes` |
+| `watts(6)` | `snmp_entity_sensor_watts` |
+| `hertz(7)` | `snmp_entity_sensor_hertz` |
+| `celsius(8)` | `snmp_entity_sensor_celsius` |
+| `percentRH(9)` | `snmp_entity_sensor_percent` |
+| `rpm(10)` | `snmp_entity_sensor_rpm` |
+| `cmm(11)` | `snmp_entity_sensor_cubic_meters_per_minute` |
+| `dBm(14)` | `snmp_entity_sensor_dbm` |
+| `dB(15)` | `snmp_entity_sensor_db` |
+| `other(1)`, `unknown(2)`, `truthvalue(12)`, `specialEnum(13)`, undeclared | `snmp_entity_sensor_value` |
+
+The vendored MIBs do not declare `dBm(14)` and `dB(15)`. They are defined in Go,
+so the vendored files stay unchanged.
+
+| Label | Source |
+|---|---|
+| `device` | the device's name |
+| `oid` | the instance OID of the value column |
+| `entphysicalindex` | the sensor's `entPhysicalIndex` |
+| `entphysicalname` | `entPhysicalName`, or `entPhysicalDescr` when it is empty; absent without `ENTITY-MIB` |
+| `sensor_type` | the declared type name, or `unrecognized` |
+
+Device tags are added and cannot replace these labels.
+
+The raw value columns `entPhySensorValue` and `entSensorValue` are not exported,
+because the number is wrong without its scale. The type, scale, precision and
+status columns are exported as ordinary readings.
+
+### Dropped readings
+
+A reading is published only when its status is `ok(1)`. A missing status is
+refused, because the column is mandatory in both MIBs.
+
+When the walk of a metadata column fails, the readings of that poll are dropped
+and counted. When the walk of `ENTITY-MIB` fails, they are published without a
+name.
+
+`gonetmon_entity_sensor_dropped_total{device,reason}` counts each drop. The
+reasons are a closed set:
+
+| Reason | Cause |
+|---|---|
+| `missing_metadata` | the reading's own module described nothing at this index |
+| `missing_type`, `missing_scale`, `missing_precision`, `missing_status` | that column is absent |
+| `missing_reading` | the value column has no value |
+| `invalid_scale`, `invalid_precision` | the value is out of range |
+| `overflow`, `underflow` | the device reported the sentinel |
+| `malformed_value` | the value is not a valid integer reading |
+| `status_unavailable` | the agent cannot read the sensor now |
+| `status_nonoperational` | the agent considers the sensor broken |
+| `status_unknown` | any status the MIBs do not declare |
+
+`unknown` is the fallback for an error with no reason. `sensor_type` is also a
+closed set. A device therefore cannot create series by answering new values.
+
+`gonetmon_entity_sensor_samples_total` counts published readings and
+`gonetmon_entity_sensor_unnamed_total` counts published readings without a name.
+
+### Sensor queries
+
+```promql
+snmp_entity_sensor_dbm{device="core-01",entphysicalname=~".*Receive.*"}
+snmp_entity_sensor_dbm - snmp_entity_sensor_dbm offset 7d
+```
+
 ## Exporter
 
 `PrometheusExporter` (`internal/metrics/prometheus.go`):
@@ -158,7 +291,7 @@ Invariants:
   the remainder is retried (`keepWhatLanded`, `sender.go:449`).
 - Every sample that is given up on is counted, with a reason.
 - One stale sample does not reject a batch, for series this process has already
-  sent. See [export-ordering.md](export-ordering.md).
+  sent. See [export ordering](architecture.md#export-ordering).
 
 Errors are typed: `ConfigError`, `ClosedError`, `MarshalError`, `RequestError`,
 `SendError`, `RemoteWriteError`, `DroppedError`.
@@ -210,7 +343,16 @@ deleted with the device.
 
 `gonetmon_exports_total` counts batches, not requests or samples. A batch with
 nothing left to send is not counted. The meaning of each metric in operation is
-in [export-health.md](../operations/export-health.md).
+in [user.md](user.md).
+
+#### Ordering counters
+
+| Counter | Meaning |
+|---|---|
+| `gonetmon_export_repaired_order_total` | samples that arrived out of order and were sorted; nothing is lost. The usual cause is two overlapping polls of one device |
+| `gonetmon_export_out_of_order_total` | samples the endpoint would refuse: behind the head, or a different value at the same instant |
+| `gonetmon_export_dropped_samples_total{reason="superseded"}` | those samples, dropped before the request |
+| `gonetmon_export_dropped_samples_total{reason="rejected"}` | samples lost to a refusal the exporter did not predict |
 
 ### Conversion
 
@@ -257,3 +399,24 @@ above zero means that a module has an unresolved import.
 
 `friendly_names_test.go` and `internal/poller/forget_test.go` cover the
 retention of friendly names.
+
+### Ordering tests
+
+`make integration-test-ordering` runs against the Prometheus of the integration
+stack and contacts no device. The tests build two polls with fixed timestamps and
+export them in completion order, so each run has the same disorder.
+
+| Test | Proves |
+|---|---|
+| `TestDisorderInsideOneRequestIsDiscardedWithoutASound` | disorder inside a request loses samples with a 200 |
+| `TestOneReadingBehindTheHeadIsRefusedAtItsMeasuredCost` | the cost of a sample behind the head |
+| `TestOverlappingPollsAreRepairedAndNothingIsLost` | the exporter delivers both of two overlapping polls |
+| `TestAPollTheEndpointHasMovedPastIsDroppedNotRetriedForever` | a superseded poll is dropped, not retried |
+
+### Entity sensor tests
+
+| Test | Guards |
+|---|---|
+| `TestOpticalDOMMatchesMeasuredValues` | real device encodings decode to the right dBm |
+| `TestEntitySensorDropReasonsStayBounded`, `TestEntitySensorTypeLabelsStayBounded` | the closed label sets |
+| `TestEntitySensorMetadataNeverOutlivesItsPoll`, `TestEntitySensorNameNeverOutlivesItsPoll` | nothing is kept between polls |

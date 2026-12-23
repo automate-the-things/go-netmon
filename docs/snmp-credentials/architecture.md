@@ -70,7 +70,7 @@ credentials in the request.
 ## What it does not do
 
 - It does not protect against a client on the network: see
-  [security-posture.md](../operations/security-posture.md).
+  [security posture](../deployment/architecture.md#6-security-posture).
 - It does not wipe Go strings. A credential decoded from YAML or from a request
   body stays on the heap until the garbage collector reclaims it.
 - It does not lock derived SNMPv3 keys in memory. They are ordinary heap, wiped

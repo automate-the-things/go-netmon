@@ -40,7 +40,7 @@ own records and reads all metrics from Prometheus.
    modules and per-module filters. The modules are the union of the device's
    direct assignments and those of its profiles.
 2. **Poller startup.** With `WEBUI_URL` set, the poller fetches its device list
-   from the web UI once at start. See [configuration sync](../CONFIG_SYNC.md).
+   from the web UI once at start. See [configuration sync](../startup-sync/engineering.md).
 3. **Web UI startup.** The web UI registers every stored device with the poller.
 4. **Dashboards.** The server builds panels and their queries from the metric
    catalog in Prometheus. See
@@ -74,7 +74,7 @@ is given.
 ## Trust boundaries
 
 - There is no authentication or authorization. Whoever reaches the port has full
-  control. See [security posture](../operations/security-posture.md).
+  control. See [security posture](../deployment/architecture.md#6-security-posture).
 - Device responses and exports carry SNMP credentials in clear text.
 - The WebSocket upgrader accepts any origin
   (`internal/webui/api/websocket.go:18`).

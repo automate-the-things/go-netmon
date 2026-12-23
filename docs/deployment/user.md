@@ -58,7 +58,7 @@ step and exits non-zero if any unit fails to come up, with that unit's last 30
 journal lines.
 
 Then open `http://HOST:8080` and add devices. **Read
-[../operations/security-posture.md](../operations/security-posture.md) first**:
+[security posture](architecture.md#6-security-posture) first**:
 the web UI is unauthenticated and returns SNMP community strings to anyone who
 reaches it.
 

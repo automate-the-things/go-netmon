@@ -159,7 +159,7 @@ address or service URL is taken from the first of these that sets it:
 | `go-netmon` | [cmd/go-netmon](cmd/go-netmon) | SNMP poller, control API and Prometheus exporter |
 | `webui` | [cmd/webui](cmd/webui) | web UI and management API |
 | `netmon` | [cmd/netmon](cmd/netmon) | command-line client of the management API ([docs/cli/cli.md](docs/cli/cli.md)) |
-| `netmon-backup` | [cmd/netmon-backup](cmd/netmon-backup) | backs up, verifies and restores a deployment ([docs/operations/backup-restore.md](docs/operations/backup-restore.md)) |
+| `netmon-backup` | [cmd/netmon-backup](cmd/netmon-backup) | backs up, verifies and restores a deployment ([docs/backup-restore/](docs/backup-restore/user.md)) |
 | `mib-importer` | [cmd/mib-importer](cmd/mib-importer) | downloads and imports MIB files ([docs/mibs/cli.md](docs/mibs/cli.md)) |
 
 `netmon version` prints the version a build was made from.
@@ -171,7 +171,7 @@ address or service URL is taken from the first of these that sets it:
 - [docs/deployment/user.md](docs/deployment/user.md): install and upgrade as services
 - [docs/config-export-import/user.md](docs/config-export-import/user.md): move a configuration between instances
 - [docs/web-ui/user.md](docs/web-ui/user.md): the web UI and its API
-- [docs/operations/security-posture.md](docs/operations/security-posture.md): what is and is not defended
+- [docs/deployment/architecture.md](docs/deployment/architecture.md#6-security-posture): what is and is not defended
 - [ROADMAP.md](ROADMAP.md): planned work
 
 ## Contributing

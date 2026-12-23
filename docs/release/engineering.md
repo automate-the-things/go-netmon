@@ -1,7 +1,7 @@
 # Cutting a release
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> How a version is cut, tagged and published.
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Every release is a tag on `main`, of one of three kinds. `main` takes changes
 only through pull requests, so a release is a pull request too: a release
@@ -109,7 +109,7 @@ Runs for the same tag, however they started, wait for one another.
 | binaries | `make release-build`, `release-build-fips`, `release-sbom`, `release-checksums` (in parallel with the gate; nothing leaves the workflow) |
 | image | after the gate: each of `go-netmon` and `go-netmon-webui`, standard and FIPS, on linux/amd64 and linux/arm64 (native runners), built, scanned with `make image-scan` (trivy: a fixed HIGH or CRITICAL fails it), then pushed to GHCR by digest |
 | manifest | the multi-arch tags over those digests, and a build-provenance attestation pushed to the registry |
-| publish | checks every asset against `SHA256SUMS`, attests the archives' provenance and SBOM, and creates the GitHub release as a draft with `make release-notes` as its body; publishes it only once the draft holds every asset |
+| publish | checks every asset against `SHA256SUMS`, attests the archives' provenance and SBOM, and creates the GitHub release as a draft with `make release-notes` as its body; publishes it only once the draft holds every asset and the tag still names verify's commit |
 
 Every job after verify builds and publishes verify's tag and commit.
 

@@ -136,7 +136,7 @@ labels in [../metrics/engineering.md](../metrics/engineering.md).
   is reduced to a base name and resolved inside the upload directory, so it
   cannot escape through a path or a symbolic link.
 - The web UI API that accepts uploads has no authentication. See
-  [../operations/security-posture.md](../operations/security-posture.md).
+  [security posture](../deployment/architecture.md#6-security-posture).
 - `mib-importer` downloads over HTTPS from the configured base URL. It does not
   verify a checksum or a signature.
 

@@ -5,7 +5,7 @@
 
 The poller (`cmd/go-netmon`, `internal/poller`, `internal/snmp`) polls each
 registered device over SNMPv1, v2c or v3. Devices come from its
-[configuration file](#configuration), the [startup sync](../CONFIG_SYNC.md) and the
+[configuration file](#configuration), the [startup sync](../startup-sync/engineering.md) and the
 [poller control API](../api/api.md#poller-control-api).
 
 ## Workers

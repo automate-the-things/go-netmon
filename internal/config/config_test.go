@@ -194,7 +194,7 @@ func TestConfig_Validate_MissingRequiredFields(t *testing.T) {
 		{
 			// An empty device list is valid: devices can be registered
 			// dynamically after startup via the poller control API or
-			// WebUI config sync (see docs/CONFIG_SYNC.md), so Validate
+			// WebUI config sync (see docs/startup-sync/engineering.md), so Validate
 			// must not reject it.
 			name: "no devices configured",
 			config: Config{

@@ -18,7 +18,7 @@ The system overview is [architecture/system-architecture.md](architecture/system
 - Never stores or queries metrics itself; Prometheus does, and go-netmon does not start without a remote-write URL.
 - Uses PebbleDB directly; it does not move to go-qrdb without a recorded architecture decision.
 - Depends on one stack library, [go-enclave](https://github.com/jeremyhahn/go-enclave), which seals SNMP credentials in memory. Builds toward no integration with go-trusted-platform until that design is decided.
-- Does not authenticate its API or web UI; it runs behind a trusted network ([operations/security-posture.md](operations/security-posture.md)).
+- Does not authenticate its API or web UI; it runs behind a trusted network ([deployment/architecture.md](deployment/architecture.md#6-security-posture)).
 - Does not terminate TLS, cluster, or roll back a failed deploy ([deployment/architecture.md](deployment/architecture.md) §7).
 
 ## Features
@@ -29,15 +29,15 @@ The system overview is [architecture/system-architecture.md](architecture/system
 | web-ui | shipped | Serves the device, profile and MIB management pages and a live dashboard. The browser subscribes per tab over a WebSocket; FIPS builds have no live stream. A table's row selection filters that table's charts. | [web-ui/](web-ui/) |
 | dashboard-generation | shipped | Builds a device's panels from the metrics it reports and the metric catalog, grouped by assigned MIB. Generates Grafana dashboard files per MIB module from the MIB store. | [dashboard-generation/](dashboard-generation/) |
 | deployment | shipped | Deploys the poller, the web UI and Prometheus as native systemd services onto a host with SSH, sudo and systemd. The web UI unit reports active only when it is serving. Migrates a containerised deployment by copying it, leaving the source untouched. | [deployment/](deployment/) |
-| backup-restore | shipped | Backs up a deployed stack's volumes and config, verifies an archive without changing anything, and restores it. Restore prints its plan unless confirmed, and overwrites a MIB tree only with a second flag. | [operations/backup-restore.md](operations/backup-restore.md) |
-| release | shipped | Cuts alpha, release-candidate and final releases with `make` targets and a release workflow, with changes recorded in `changelog.d`. A release publishes Linux amd64 and arm64 archives (ordinary and FIPS), `SHA256SUMS`, a CycloneDX SBOM, build provenance attestations and multi-arch container images. Every binary reports the version it was built from. | [operations/releasing.md](operations/releasing.md) |
-| alarms | shipped | Raises an alarm in the web UI for each series a configured PromQL rule returns. A rule has a severity and an optional hold time. A rule that cannot be evaluated is reported. | [operations/alarms.md](operations/alarms.md) |
-| snmp-walk | shipped | Tests SNMP access to a device, stored or not. Walks a device's subtree on request, from the CLI or the API, and names each object an imported MIB describes. A walk stops at an object limit. | [operations/walking-a-device.md](operations/walking-a-device.md) |
+| backup-restore | shipped | Backs up a deployed stack's volumes and config, verifies an archive without changing anything, and restores it. Restore prints its plan unless confirmed, and overwrites a MIB tree only with a second flag. | [backup-restore/](backup-restore/) |
+| release | shipped | Cuts alpha, release-candidate and final releases with `make` targets and a release workflow, with changes recorded in `changelog.d`. A release publishes Linux amd64 and arm64 archives (ordinary and FIPS), `SHA256SUMS`, a CycloneDX SBOM, build provenance attestations and multi-arch container images. Every binary reports the version it was built from. | [release/](release/) |
+| alarms | shipped | Raises an alarm in the web UI for each series a configured PromQL rule returns. A rule has a severity and an optional hold time. A rule that cannot be evaluated is reported. | [alarms/](alarms/) |
+| snmp-walk | shipped | Tests SNMP access to a device, stored or not. Walks a device's subtree on request, from the CLI or the API, and names each object an imported MIB describes. A walk stops at an object limit. | [snmp-walk/](snmp-walk/) |
 | series-cost | shipped | Estimates how many series a MIB adds to a device before it is enabled. The CLI refuses a costly MIB unless confirmed. | [cli/cli.md](cli/cli.md#series-cost) |
 | cli | shipped | The `netmon` command manages devices, MIBs, profiles and configuration through the HTTP API. The Go client in `pkg/client` is public and backs it. | [cli/cli.md](cli/cli.md), [Go client](api/sdk.md) |
 | logging | shipped | Writes structured logs at a configured level, as JSON or text, to standard output or a file. A bad logging setting stops the poller from starting; the web UI warns and uses the defaults. | [logging/user.md](logging/user.md), [logging/engineering.md](logging/engineering.md) |
 | devices | in progress | Registers, updates and deletes SNMP devices through the API. A device the poller already holds counts as registered. Deleting a device stops its poller before removing it from storage, and reports a failure. A device's enabled flag is settable from the UI and the API. | [devices/](devices/) |
-| startup-sync | in progress | The poller reads its devices and MIBs from the web UI at start, for every SNMP version. Later changes reach it through the poller control API. | [CONFIG_SYNC.md](CONFIG_SYNC.md) |
+| startup-sync | in progress | The poller reads its devices and MIBs from the web UI at start, for every SNMP version. Later changes reach it through the poller control API. | [startup-sync/](startup-sync/) |
 | mibs | in progress | Imports MIB modules from files, including a file whose name differs from its module name. A restart parses a module again only when its file has changed. A module with unresolved IMPORTS loads degraded, and the parser, the import API and `netmon mib validate` report it. A module assigned to a device is loaded on demand. | [mibs/](mibs/) |
 | config-export-import | in progress | Exports devices, profiles and per-assignment rules as one archive and imports it, showing the change before applying it. The export carries the MIB sources, with each source path derived at read time. An export holds community strings and is written mode 0600. An import keeps stored SNMPv3 credentials. | [config-export-import/](config-export-import/) |
 | snmp-credentials | in progress | The poller holds SNMP credentials sealed with go-enclave and opens them only during a request. No API response returns a credential, and credentials are encrypted at rest ([#1](../../../issues/1)). | [snmp-credentials/](snmp-credentials/) |
@@ -57,7 +57,7 @@ The system overview is [architecture/system-architecture.md](architecture/system
 - `netmon` CLI, a client of the management API (`cmd/netmon`); [cli/cli.md](cli/cli.md).
 - Go client for the management API (`pkg/client`); [api/sdk.md](api/sdk.md).
 - `mib-importer` tool (`cmd/mib-importer`); [mibs/cli.md](mibs/cli.md).
-- `netmon-backup` tool behind `make backup` and `make restore` (`cmd/netmon-backup`); [operations/backup-restore.md](operations/backup-restore.md).
+- `netmon-backup` tool behind `make backup` and `make restore` (`cmd/netmon-backup`); [backup-restore/cli.md](backup-restore/cli.md).
 - `make deploy` and `make migrate`; [deployment/cli.md](deployment/cli.md).
 
 ## Release criteria

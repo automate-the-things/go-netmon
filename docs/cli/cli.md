@@ -248,7 +248,7 @@ With a device argument, `device test` uses the stored address and credentials.
 `device walk` works only on configured devices. The server returns 500 variables
 unless `--limit` is set, at most 20000. A walk longer than about 15 seconds is cut
 off, so narrow the OID on a slow device. See
-[walking a device](../operations/walking-a-device.md).
+[walking a device](../snmp-walk/user.md).
 
 ### Poll interval
 

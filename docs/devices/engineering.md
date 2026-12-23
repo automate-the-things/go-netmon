@@ -38,7 +38,7 @@ Fields and status codes are in [api.md](../api/api.md#devices).
 | Update, disabled | `DELETE /api/poller/devices/{name}` | Logged. The update stays stored |
 | Delete | `DELETE /api/poller/devices/{name}`, before storage | `503`. The device is kept |
 | Web UI start | `POST` for every enabled device | Logged |
-| Poller start | Poller reads `GET /api/poller/config` when `WEBUI_URL` is set | See [CONFIG_SYNC.md](../CONFIG_SYNC.md) |
+| Poller start | Poller reads `GET /api/poller/config` when `WEBUI_URL` is set | See [startup sync](../startup-sync/engineering.md) |
 
 - **Already registered is success.** The poller answers `409` for a name it already
   polls, and the client accepts it (`internal/webui/client/poller_client.go:188`).

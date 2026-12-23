@@ -40,7 +40,7 @@ Run go-netmon on a trusted management network, or bind it to `127.0.0.1`
 `-metrics-listen` flags) and put a reverse proxy that terminates TLS and
 authenticates users in front of it. Never publish these ports to the internet.
 
-[docs/operations/security-posture.md](docs/operations/security-posture.md)
+[docs/deployment/architecture.md](docs/deployment/architecture.md#6-security-posture)
 describes what is and is not defended, including how SNMP credentials are held
 in memory.
 

@@ -30,7 +30,7 @@ scrape target in `prometheus.yml` together.
 each device's SNMP community string in clear text, so reaching the port is the
 same as holding the credentials. Do not expose the port to a network you do not
 trust without adding authentication in front of it. See
-[../operations/security-posture.md](../operations/security-posture.md).
+[security posture](architecture.md#6-security-posture).
 
 **Prometheus on 9090 is unauthenticated too**, which is why it binds loopback.
 `--web.enable-lifecycle` means `POST /-/reload` and `POST /-/quit` are live;

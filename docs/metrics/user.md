@@ -1,10 +1,11 @@
 # Reading the export counters
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 The collector writes samples to Prometheus by remote write. These metrics say
 whether that works, and which fault it is when it does not. The full list of
-self metrics is in [metrics/engineering.md](../metrics/engineering.md#self-metrics).
+self metrics is in [engineering.md](engineering.md#self-metrics).
 
 ## Is anything lost
 
@@ -39,7 +40,7 @@ other.
 | `gonetmon_export_repaired_order_total` | samples sorted before the send; nothing is lost. The usual cause is two overlapping polls of one device |
 | `gonetmon_export_out_of_order_total` | samples the endpoint would refuse; they are dropped as `superseded` |
 
-See [metrics/export-ordering.md](../metrics/export-ordering.md).
+See [export ordering](architecture.md#export-ordering).
 
 ## Is delivery keeping up
 
@@ -70,7 +71,9 @@ EXPECT_SHA256=$(sha256sum bin/go-netmon | awk '{print $1}') \
   scripts/measure-export-health.sh edit
 ```
 
-`edit` creates a MIB assignment and deletes it again. It changes nothing else.
+`edit` assigns a MIB to a device, switches the assignment on and off six times,
+and deletes it. **Choose a MIB that the device does not have**: the last step
+deletes the assignment, also one that was there before.
 
 | Variable | Default |
 |---|---|
@@ -79,12 +82,15 @@ EXPECT_SHA256=$(sha256sum bin/go-netmon | awk '{print $1}') \
 | `DEVICE_ID` | 3 |
 | `MIB_ID` | 171 |
 | `EXPECT_SHA256` | none; the build is then reported as not verified |
+| `UNIT` | `go-netmon`, the systemd unit to check |
+| `STATE_FILE` | `measure-export-health.state` in `$TMPDIR`, or in `/tmp` |
 
 Set `DEVICE_ID` and `MIB_ID` to a device and a MIB of your installation.
 
 The script compares `EXPECT_SHA256` with the image the service executes, not
-with the file on disk, so it finds a service that was not restarted. `edit`
-stops when an expected series is absent.
+with the file on disk, so it finds a service that was not restarted. It stops
+when they differ or when it cannot read the running image. `edit` also stops
+when an expected series is absent.
 
 `make test-export-health` tests the script against captured output and contacts
 no service.

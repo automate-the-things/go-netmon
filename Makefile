@@ -371,7 +371,7 @@ vet-tags: ## Run go vet under every build tag the repository defines
 		$(GOCMD) vet -tags="$$tag" ./... || exit 1; \
 	done
 
-# --- Backup and restore: cold backups of the volumes and ./mibs; see docs/operations/backup-restore.md ---
+# --- Backup and restore: cold backups of the volumes and ./mibs; see docs/backup-restore/user.md ---
 
 BACKUP_ARGS ?=
 RESTORE_ARGS ?=
@@ -496,7 +496,7 @@ lint-scripts: ## Shellcheck every shell script and refuse early-exit pipes under
 	@./scripts/lint-early-exit-pipes.sh $(SHELLCHECK_SCRIPTS) scripts/tests/fake-docker $(SHELLCHECK_INTEGRATION) $(SHELLCHECK_OTHER)
 	@echo "early-exit pipes: clean"
 
-# --- Releases: each target runs scripts/release.sh and pushes a release/vX.Y.Z branch for a PR; see docs/operations/releasing.md ---
+# --- Releases: each target runs scripts/release.sh and pushes a release/vX.Y.Z branch for a PR; see docs/release/engineering.md ---
 RELEASE_REMOTE?=
 RELEASE_GIVEN_VERSION = $(if $(filter command line environment environment override,$(origin VERSION)),$(value VERSION))
 

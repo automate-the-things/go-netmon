@@ -95,8 +95,20 @@ between them. A 4xx answer or a cancelled context is not retried.
 
 ## Fleet status
 
-Fleet status makes one listing call to the poller, whatever the fleet size, and
-returns one row per configured device sorted by name.
+`GET /api/devices/status` makes one listing call to the poller, whatever the
+fleet size, and the poller answers from in-memory worker state. It returns one row
+per configured device, sorted by name. There is no sort parameter.
+
+| Query parameter | Meaning |
+| --- | --- |
+| `limit`, `offset` | The page. Without `limit`, or with `limit=0`, the whole fleet is returned and `offset` is ignored. A negative or non-numeric value answers `400`. |
+| `search` | Text to find in the name, address or state, without regard to case. |
+| `state` | One device state. |
+
+The body carries the page, `total` (devices matching the filters), `configured`
+(the whole fleet) and `summary` (every device counted by state). The browser holds
+only the rows it shows. Each viewer sets their own refresh interval, from 1 to 60
+seconds, 30 by default.
 
 | State | Meaning |
 | --- | --- |
@@ -108,11 +120,47 @@ returns one row per configured device sorted by name.
 | `disabled` | Switched off and not held by the poller |
 | `unknown` | The status could not be read; the row says why |
 
+## Live streaming at scale
+
+The frames, the round rules and the limits are in [api.md](api.md). The hub is
+`internal/webui/websocket`. What keeps its cost down:
+
+- **Only the selected device.** A page subscribes to the device on screen, and
+  leaving the device releases its subscriptions. The fleet overview uses no
+  metric stream.
+- **One query per round**, however many browsers subscribe to it.
+- **Only what changed.** A client receives numbers only when the labels or values
+  differ from the last ones it received. The timestamp is not compared, because
+  Prometheus stamps an instant query with its evaluation time.
+- **Every round is announced.** Unchanged queries are named in one
+  `metrics_unchanged` frame per client. The browser replays the reading it holds,
+  so charts keep advancing.
+- **Change detection is per client.** A new subscriber gets a whole reading in the
+  next round. A reading that cannot be delivered is sent whole in the next round.
+  An unchanged notice that cannot be delivered is not repeated.
+- **A steady query is read less often** (`SteadyRoundsBeforeBackoff`), and returns
+  to every round when its value moves or it gains a subscriber.
+- **Disconnecting a client** visits only that client's subscriptions.
+
+`webui.stream_interval` is one setting for all browsers. It does not follow a
+device's poll interval, so Prometheus is queried several times per sample.
+
+In the browser, a chart is built when its card scrolls into view or its first
+sample arrives. A refresh updates rows in place.
+
+| Test or benchmark | File |
+| --- | --- |
+| `TestFleetStatusHoldsUpAcrossManySessions`, `BenchmarkFleetStatus` | `internal/webui/api/fleet_status_scale_test.go` |
+| `BenchmarkFleetStatusPayload` | `internal/webui/api/fleet_page_test.go` |
+| `BenchmarkClientDisconnect` | `internal/webui/websocket/hub_scale_test.go` |
+| `TestAMovingValueIsNeverDelayed`, `TestASettledValueIsAskedAboutLessOften` | `internal/webui/websocket/delta_test.go` |
+| Frames, chart advance, subscription release, refresh | `tests/e2e/tests/{delta-streaming,subscription-teardown,refresh-stability}.spec.ts` |
+
 ## Alarms
 
 The `alarms` configuration rules are evaluated against Prometheus every 15
 seconds. A rule whose query fails keeps its previous alarms and is counted as
-unevaluated. See [alarms](../operations/alarms.md).
+unevaluated. See [alarms](../alarms/user.md).
 
 ## Timeout budget
 

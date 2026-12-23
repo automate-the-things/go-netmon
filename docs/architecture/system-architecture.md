@@ -48,19 +48,19 @@ Compose and the image health check expect `:9080` and `:9100`.
 `config.example.yaml` sets the API to `:8080`, so change it in your copy.
 
 The control API and the web UI have no authentication. See
-[security posture](../operations/security-posture.md).
+[security posture](../deployment/architecture.md#6-security-posture).
 
 ## Data flow
 
 **Configuration.** The web UI stores a change, then pushes the device to the
 poller. When `WEBUI_URL` is set, the poller also reads the whole device list from
-the web UI at start, in place of the list in its configuration file. If that
-fails, it uses the file. See [configuration sync](../CONFIG_SYNC.md).
+the web UI at start, in addition to the list in its configuration file. If that
+fails, it uses the file alone. See [configuration sync](../startup-sync/engineering.md).
 
 **Polling.** A worker per device reads the objects its MIB modules and filters
 select. Results get their labels and go to Prometheus in batches. See
 [sample labels](../metrics/engineering.md) and
-[export ordering](../metrics/export-ordering.md).
+[export ordering](../metrics/architecture.md#export-ordering).
 
 **Metric catalog.** One poller per fleet publishes what each metric means as
 series in Prometheus. See [metric catalog](../metrics/architecture.md).

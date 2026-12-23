@@ -1,6 +1,7 @@
 # Alarms
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 The bell at the top right of the web UI shows what is wrong now. Each alarm
 comes from a PromQL rule in the configuration file.
@@ -41,7 +42,8 @@ in Prometheus first.
 `snmp_ifOperStatus == 2` raises one alarm for each interface that is down, and
 each has its own labels and start time. An expression that matches many series
 fills the bell. Limit it to the interfaces that matter. The shipped
-`InterfaceDown` rule selects only interfaces with a description, with
+`InterfaceDown` rule selects only interfaces that are administratively up and
+have a description, with `snmp_ifAdminStatus == 1` and
 `and on(device,ifindex) snmp_ifalias_info{value!=""}`.
 
 ### Shipped rules
@@ -52,7 +54,7 @@ fills the bell. Limit it to the interfaces that matter. The shipped
 
 `MetricsNotReachingPrometheus` can fire when nothing is wrong, if polls are far
 apart. See
-[export-health.md](export-health.md#is-delivery-keeping-up).
+[reading the export counters](../metrics/user.md#is-delivery-keeping-up).
 
 ## Reload the rules
 
@@ -91,28 +93,4 @@ nobody. The bell does not send notifications either.
 
 ## API
 
-`GET /api/alarms`
-
-```json
-{
-  "alarms": [
-    {
-      "id": "...",
-      "rule": "InterfaceDown",
-      "severity": "warning",
-      "summary": "A labeled interface is administratively up and operationally down",
-      "description": "...",
-      "device": "core-01",
-      "labels": {"ifdescr": "GigabitEthernet0/0/5", "ifindex": "8"},
-      "value": 2,
-      "since": "2026-01-01T00:00:00Z"
-    }
-  ],
-  "count": 1,
-  "configured": 6
-}
-```
-
-`since` is when the alarm was first raised. An alarm that clears and returns gets
-a new one. `unevaluated` is the number of rules that failed in the last round,
-and is absent when it is zero.
+`GET /api/alarms` returns the same list. See [api.md](api.md).

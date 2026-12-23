@@ -71,12 +71,12 @@ to parse, the import stops before step 4, the configuration is unchanged, and
 modules already imported stay in the catalog.
 
 Step 5 is best effort. The configuration is already durable, and the poller picks
-up a missed push at its next [configuration sync](../CONFIG_SYNC.md). No restart
+up a missed push at its next [configuration sync](../startup-sync/engineering.md). No restart
 is needed.
 
 ## Compared with a backup
 
-| | Export and import | [Backup and restore](../operations/backup-restore.md) |
+| | Export and import | [Backup and restore](../backup-restore/user.md) |
 |---|---|---|
 | Content | Logical configuration and MIB sources | Whole Docker volumes and config files |
 | Metric history | No | Yes |

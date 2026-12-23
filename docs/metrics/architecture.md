@@ -45,7 +45,30 @@ The check knows only what this process has sent. It starts empty at every
 process start, and is cleared when it reaches 50000 series
 (`sender.go:309`). Until a series is sent again, a sample older than the
 endpoint's head is not detected, and the endpoint can refuse its whole request.
-See [export-ordering.md](export-ordering.md).
+
+### Export ordering
+
+Prometheus loses samples that arrive out of order, in two ways:
+
+| Fault | Answer | Loss |
+|---|---|---|
+| Samples of one series descend inside one request | 200 | all but the newest, with no error |
+| A sample is older than its series' committed head | 400 `out of order sample` | every sample in the request |
+
+In the first case the receiver compares each sample with the committed head,
+which does not move until the request commits. Only
+`prometheus_tsdb_out_of_order_samples_total` on the receiver records the loss.
+
+The second behaviour depends on the Prometheus version. The integration stack pins
+3.14.0. `refusalCommitsTheRest` in `test/integration/ordering_test.go` holds the
+expected result per version, and an unlisted version fails the test.
+
+The exporter avoids both. It sorts each batch by series and time before it splits
+the batch into requests, and `partition` removes the samples the endpoint has
+already moved past, so one stale sample does not cost the request. With one sender,
+two requests with device samples are never in flight together.
+
+The counters are in [engineering.md](engineering.md#ordering-counters).
 
 ### Writers
 
@@ -171,8 +194,17 @@ one is configured.
 
 ## Entity sensors
 
-Sensor readings are scaled into base units and named after the unit. No sensor
-metadata is kept between polls. See [entity-sensors.md](entity-sensors.md).
+Sensor readings are scaled into base units and named after the unit. The rules are
+in [engineering.md](engineering.md#entity-sensors).
+
+There is no metadata cache. The type, scale, precision, status and name of a
+reading all come from the poll that returned the reading (`observeEntitySensors`,
+`internal/metrics/entity_sensor_poll.go:127`). The metadata in memory is therefore
+bounded by what the device answered in that poll, and a reused `entPhysicalIndex`
+never inherits the scale or name of an earlier sensor.
+
+Metadata is keyed by module and index, so a reading never uses the other module's
+scale. Names are keyed by index, because `ENTITY-MIB` has one table.
 
 ## What it does not do
 

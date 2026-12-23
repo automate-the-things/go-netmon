@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 
 The web UI has no login. Keep its port on a trusted network. See
-[security posture](../operations/security-posture.md).
+[security posture](../deployment/architecture.md#6-security-posture).
 
 ## Start it
 
@@ -127,7 +127,7 @@ browser.
 **Settings** exports the configuration and imports it. An import shows its plan
 before you apply it. An export holds SNMP credentials in clear text. See
 [configuration export and import](../config-export-import/user.md) and
-[backup and restore](../operations/backup-restore.md).
+[backup and restore](../backup-restore/user.md).
 
 ## Troubleshooting
 
