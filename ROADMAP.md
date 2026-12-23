@@ -27,6 +27,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 - **series-cost** — a MIB's series are estimated before it is enabled — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **cli** — `netmon` and the Go client manage the service — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **logging** — structured, configurable logs — [v0.2.0](../../releases/tag/v0.2.0) — done
+- **docs-match-main** — the SPEC, feature folders, README and references describe what main does — [#23](../../pull/23) — done
 
 ## Now
 
@@ -48,7 +49,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 
 ## Later
 
-- **docs-match-main** — the SPEC, feature folders, README and references describe what main does — [#20](../../issues/20) — open
+- **sbom** — a signed SBOM for each released artifact, and a licence check on each pull request — [#15](../../issues/15) — open
 - **qrdb-storage** — the store moves onto go-qrdb as a client — no issue — open
 
 ## Future

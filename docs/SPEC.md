@@ -47,7 +47,8 @@ The system overview is [architecture/system-architecture.md](architecture/system
 | ci | in progress | `make security` scans dependencies with trivy as well as the linked standard library. Every CI template file is current ([#12](../../../issues/12)). No job path prunes a shared Docker daemon ([#10](../../../issues/10)). | [testing/engineering.md](testing/engineering.md) |
 | testing | in progress | Unit tests need no Docker. The integration suite builds its volume helper image and runs production's Prometheus major version. Browser specs run against a throwaway stack. No test touches a production device. | [testing/engineering.md](testing/engineering.md) |
 | docs | in progress | Every page carries a status banner and a `Last verified:` stamp, and the docs index lists every page. SPEC.md and ROADMAP.md agree. | none |
-| docs-match-main | planned | The SPEC statuses, every docs/<feature>/ folder, the README, the API and SDK reference and the operator guides describe what main does today ([#20](../../../issues/20)). | none |
+| docs-match-main | shipped | The SPEC statuses, every docs/<feature>/ folder, the README, the API and SDK reference and the operator guides describe what main does today ([#20](../../../issues/20)). | none |
+| sbom | planned | Each release publishes a signed CycloneDX JSON SBOM for every artifact it ships. Every pull request checks the licences of all resolved dependencies against `docs/licence-allowlist`, and a licence that is not on the list fails the pull request ([#15](../../../issues/15)). | none |
 | qrdb-storage | planned | Moves the store onto go-qrdb as a client, with tenant DEKs and a barrier seal. Shelved. | none |
 
 ## Interfaces
