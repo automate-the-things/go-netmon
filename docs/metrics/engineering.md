@@ -411,6 +411,7 @@ These are in `internal/metrics/sender_test.go` and use a local endpoint.
 | `TestTheCatalogAndTelemetryNeverOverlapOnTheWire` | one writer to the endpoint |
 | `TestARefusedCatalogCostsNoTelemetry` | a refusal drops no sample and changes no telemetry counter |
 | `TestAStaleCatalogRowDoesNotCostTheCatalog` | only the rows the endpoint would refuse are left out |
+| `TestACatalogOlderThanItsHeadIsRefusedWhole` | an emission older than the last one is never sent |
 | `TestAnOutageReleasesTheCatalogWaiter`, `TestShutdownFinishesACatalogWithNoTelemetryQueued` | `SendCatalog` always gets an answer |
 
 ### Ordering tests
