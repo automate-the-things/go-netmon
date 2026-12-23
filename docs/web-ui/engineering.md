@@ -183,7 +183,8 @@ PollerRequestTimeout                  < FleetStatusBudget <= HandlerBudget < Ser
 | `PollerRequestTimeout` | 3s | One call to the poller |
 | `PollerSyncBudget` | 5s | An assignment push or a detach, with retries |
 | `FleetStatusBudget` | 8s | A fleet status request |
-| `HandlerBudget` | 10s | All outbound work of one handler |
+| `HandlerBudget` | 10s | The upper limit for the budgets above. A walk is outside it |
+| `WalkBudget` | 60s | An SNMP walk (`snmp_walk.go`) |
 | `ServerWriteTimeout` | 15s | The connection's write deadline |
 | `ServerReadTimeout` | 15s | Reading a request and its body |
 | `ConfigImportBudget` | 10m | A configuration import |
@@ -191,6 +192,9 @@ PollerRequestTimeout                  < FleetStatusBudget <= HandlerBudget < Ser
 The import handler extends its own connection deadline, so it sits outside the
 chain. The create and update handlers push on the request context, without
 `PollerSyncBudget`. Prometheus queries time out after 10 seconds.
+
+A walk does not extend its connection deadline, so the 15-second write timeout
+ends it first.
 
 A probe of an unreachable device answers with a structured body:
 

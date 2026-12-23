@@ -27,8 +27,8 @@ scrape target in `prometheus.yml` together.
 ## 2. Trust
 
 **The management API on 8080 is unauthenticated.** `GET /api/devices` returns
-each device's SNMP community string in clear text, so reaching the port is the
-same as holding the credentials. Do not expose the port to a network you do not
+each device's SNMP community string and SNMPv3 passwords in clear text, so
+reaching the port is the same as holding the credentials. Do not expose the port to a network you do not
 trust without adding authentication in front of it. See
 [security posture](architecture.md#6-security-posture).
 

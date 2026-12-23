@@ -18,8 +18,9 @@ authentication. Errors are plain text. A malformed ID or query parameter is
 | `GET /api/mibs/{id}/dashboard` | A dashboard for one device |
 | `GET /api/mibs/{name}` | Legacy lookup by module name |
 
-Assigning a module to a device or a profile, its filters, its series estimate
-and its per-object polling plan are described in [../web-ui/user.md](../web-ui/user.md).
+The endpoints that assign a module to a device or a profile, set its filters,
+estimate its series and show its polling plan are in the
+[HTTP API reference](../api/api.md#device-mibs).
 
 ## Paging
 

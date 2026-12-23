@@ -173,7 +173,8 @@ OIDs), `EntryOID`, `IndexColumns`, `Implied`.
 `IsCounter()`: `Counter32`, `Counter64`, `Counter`, `TimeTicks` (counter-like,
 monotonically increasing). `IsGauge()`: `Gauge32`, `Gauge`, `Integer32`,
 `Integer`, `Unsigned32`. `IsString()`: `OctetString`, `DisplayString`. The
-Prometheus exporter uses these for metric type mapping.
+parser uses all three to classify columns. The metric catalog uses only
+`IsCounter()`.
 
 `IsPollable()` is the per-object test used by storage queries. What a device
 actually polls is decided by the selection rules in section 5.

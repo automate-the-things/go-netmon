@@ -25,7 +25,7 @@ minor releases; read [CHANGELOG.md](CHANGELOG.md) before upgrading.
 - MIB import from files, with on-demand parsing of the modules a device uses
 - Prometheus remote-write export with bounded batches and export-health counters
 - Web UI with live per-device dashboards, alarms and MIB management
-- Grafana dashboard generation from a device's assigned MIBs
+- Grafana dashboard generation, one file per imported MIB module
 - Entity sensor and optical DOM readings, scaled to real units
 - Native systemd deployment, cold backup and restore, config export and import
 - An optional FIPS 140-3 build

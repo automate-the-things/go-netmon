@@ -8,11 +8,11 @@ Global flags, including `--server`, `--json` and `--timeout`, are in the
 
 ## `netmon config export`
 
-| Flag | Default | Effect |
-|---|---|---|
-| `-o`, `--output FILE` | stdout | Write to a file, mode 0600 |
-| `--document` | off | Print `config.json` alone instead of an archive |
-| `--referenced-mibs` | off | Carry only the modules a device or profile assigns |
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `-o`, `--output FILE` | string | stdout | Write to a file, mode 0600 |
+| `--document` | bool | off | Print `config.json` alone instead of an archive |
+| `--referenced-mibs` | bool | off | Carry only the modules a device or profile assigns |
 
 The command refuses to write an archive to a terminal. With `--output`, `--json`
 prints a confirmation object. Without it the output is the payload.
@@ -24,9 +24,9 @@ netmon config export --document | jq '.devices[] | {name, address}'
 
 ## `netmon config import <file|->`
 
-| Flag | Default | Effect |
-|---|---|---|
-| `--yes` | off | Apply the import. Without it the command prints the plan and changes nothing. |
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--yes` | bool | off | Apply the import. Without it the command prints the plan and changes nothing. |
 
 `-` reads the archive or document from stdin. `--json` prints the whole report.
 

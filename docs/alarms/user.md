@@ -9,7 +9,7 @@ comes from a PromQL rule in the configuration file.
 ## Write a rule
 
 Rules are in the `alarms:` section of the file that `CONFIG_PATH` names for the
-web UI, `/etc/go-netmon/config.yaml` on a native install. The collector ignores
+web UI, `/etc/go-netmon/config.yaml` on a native install. The poller ignores
 this section.
 
 ```yaml
@@ -55,7 +55,7 @@ have a description, with `snmp_ifAdminStatus == 1` and
 `MetricsNotReachingPrometheus` can fire when nothing is wrong, if polls are far
 apart. See
 [reading the export counters](../metrics/user.md#is-delivery-keeping-up). It can
-also stay silent when no write has succeeded since the collector started.
+also stay silent when no write has succeeded since the poller started.
 
 ## Reload the rules
 

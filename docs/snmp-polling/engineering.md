@@ -143,13 +143,14 @@ Names are case-insensitive. Empty or `NONE` turns the protocol off.
 
 ## Configuration
 
-Precedence is flags, then environment, then file, then defaults. A key's
-environment variable is `NETMON_` plus the key in upper case with `.` as `_`.
+These keys are set in the configuration file only. No flag or environment
+variable sets them. The address keys that have both are in
+[deployment](../deployment/api.md).
 
 | Key | Default | Meaning |
 |---|---|---|
 | `global.default_poll_interval` | `60` | Seconds, for a device with no interval of its own |
-| `global.snmp_timeout` | `10s` | Wait for one attempt |
+| `global.snmp_timeout` | `10` | Seconds to wait for one attempt |
 | `global.snmp_retries` | `3` | Retries after the first attempt. `0` becomes `3` |
 | `global.max_workers` | `10` | Validated, but not used |
 

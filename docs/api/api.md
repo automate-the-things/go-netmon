@@ -348,7 +348,7 @@ Alarms: `{"alarms": [{"id", "rule", "severity", "summary"?, "description"?,
 - Import report: `{"applied", "schema_version", "changed", "counts", "mibs",
   "profiles", "devices", "safety_export"?}`.
 - **Poller configuration** is what the poller reads at start:
-  `{"devices", "mib_modules", "version"}`. See [startup sync](../startup-sync/engineering.md).
+  `{"devices", "mib_modules", "version"}`. See [startup sync](../startup-sync/api.md).
 
 The procedure is in [config-export-import/user.md](../config-export-import/user.md).
 
@@ -443,4 +443,4 @@ A device in the list, `POST` and `PUT` answers has `name`, `address`,
 ### Metrics listener
 
 A separate listener, `0.0.0.0:9100` by default, serves Prometheus metrics on
-every path (`cmd/go-netmon/main.go:278`).
+every path (`cmd/go-netmon/main.go:280`).

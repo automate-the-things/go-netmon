@@ -34,18 +34,18 @@ Make-level variables:
 deploy.sh --host HOST [options]
 ```
 
-| Flag | Env | Default | Meaning |
-|---|---|---|---|
-| `--host HOST` | `HOST` | *(required)* | Target hostname or address. |
-| `--user USER` | `USER` | your login name | SSH user on the target. |
-| `--with-prometheus` | `WITH_PROMETHEUS` | off | Also install Prometheus. |
-| `--prometheus-bin PATH` | `PROMETHEUS_BIN` | `dist/prometheus` | Binary to ship. Implies `--with-prometheus`. |
-| `--skip-build` | `SKIP_BUILD` | off | Use the binaries already in `bin/`. |
-| `--force-config` | `FORCE_CONFIG` | off | Replace `config.yaml` and `prometheus.yml` on the target. |
-| `--no-start` | `NO_START` | off | Currently has no effect on the services, which are started; it only skips the final check. |
-| `--dry-run` | `DRY_RUN` | off | Print the plan; change nothing. |
-| — | `SSH_OPTS` | empty | Extra arguments for `ssh`. |
-| — | `WEBUI_READY_TIMEOUT` | `900` | Seconds to wait for the web UI to answer 200. |
+| Flag | Env | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--host HOST` | `HOST` | string | *(required)* | Target hostname or address. |
+| `--user USER` | `USER` | string | your login name | SSH user on the target. |
+| `--with-prometheus` | `WITH_PROMETHEUS` | bool | off | Also install Prometheus. |
+| `--prometheus-bin PATH` | `PROMETHEUS_BIN` | string | `dist/prometheus` | Binary to ship. Implies `--with-prometheus`. |
+| `--skip-build` | `SKIP_BUILD` | bool | off | Use the binaries already in `bin/`. |
+| `--force-config` | `FORCE_CONFIG` | bool | off | Replace `config.yaml` and `prometheus.yml` on the target. |
+| `--no-start` | `NO_START` | bool | off | Currently has no effect on the services, which are started; it only skips the final check. |
+| `--dry-run` | `DRY_RUN` | bool | off | Print the plan; change nothing. |
+| — | `SSH_OPTS` | string | empty | Extra arguments for `ssh`. |
+| — | `WEBUI_READY_TIMEOUT` | int | `900` | Seconds to wait for the web UI to answer 200. |
 
 | Exit | Meaning |
 |---|---|
@@ -77,16 +77,16 @@ make deploy HOST=monitor.example.com USER=ops WITH_PROMETHEUS=
 migrate.sh --host HOST --backup DIR [options]
 ```
 
-| Flag | Env | Default | Meaning |
-|---|---|---|---|
-| `--host HOST` | `HOST` | *(required)* | Target, already deployed to. |
-| `--user USER` | `USER` | your login name | SSH user on the target. |
-| `--backup DIR` | `BACKUP_DIR` | *(required)* | Backup directory to restore. |
-| `--remote-backup` | `REMOTE_BACKUP` | off | `DIR` is a path **on the target**; skip the upload. |
-| `--replace` | `REPLACE` | off | Overwrite target data that is already present. |
-| `--keep-going` | `KEEP_GOING` | off | Restore what is present instead of requiring every member. |
-| `--dry-run` | `DRY_RUN` | off | Print the plan; change nothing. It reads the target's state over SSH. |
-| — | `SSH_OPTS` | empty | Extra arguments for `ssh`. |
+| Flag | Env | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--host HOST` | `HOST` | string | *(required)* | Target, already deployed to. |
+| `--user USER` | `USER` | string | your login name | SSH user on the target. |
+| `--backup DIR` | `BACKUP_DIR` | string | *(required)* | Backup directory to restore. |
+| `--remote-backup` | `REMOTE_BACKUP` | bool | off | `DIR` is a path **on the target**; skip the upload. |
+| `--replace` | `REPLACE` | bool | off | Overwrite target data that is already present. |
+| `--keep-going` | `KEEP_GOING` | bool | off | Restore what is present instead of requiring every member. |
+| `--dry-run` | `DRY_RUN` | bool | off | Print the plan; change nothing. It reads the target's state over SSH. |
+| — | `SSH_OPTS` | string | empty | Extra arguments for `ssh`. |
 
 `migrate.sh` stops all three units, restores, and starts them again. It refuses
 to touch a destination that is not empty unless `--replace` is given. A

@@ -19,14 +19,13 @@ and `USER` is an SSH account on it that can `sudo` without a password.
 
 ### Locked memory
 
-The poller and the web UI keep every device's SNMP community string and v3
-passphrases sealed, and open them into locked memory only for the length of
-one request. One open locks at most 24 KiB: three secrets, each a 4 KiB
-plaintext page and its data key's page. The sealer keeps 12 KiB of keys locked
-for the life of the process. Both processes size a budget from the
-`RLIMIT_MEMLOCK` they start with, log it once
-(`credential locked-memory budget`), and make an open wait while the budget is
-in use rather than fail.
+The poller keeps every device's SNMP community string and SNMPv3 passphrases
+sealed, and opens them into locked memory only for the length of one request.
+The web UI holds them in clear text. One open locks at most 24 KiB, and the
+poller keeps 12 KiB locked for as long as it runs. The poller sizes a budget
+from `RLIMIT_MEMLOCK` when it seals the first credential, and logs it once
+(`credential locked-memory budget`). While the budget is in use, an open waits
+instead of failing.
 
 | Where | Setting | Holds at once |
 |---|---|---|
@@ -34,9 +33,10 @@ in use rather than fail.
 | Docker Compose files | `ulimits: memlock` of 16777216 | the same |
 | Docker default, or systemd before 253 | 64 KiB | two; every other poll waits |
 
-A limit too small to open even one device's credentials stops the service at
-startup with `RLIMIT_MEMLOCK is N bytes, below the M bytes opening a credential
-needs`. Raise it: `LimitMEMLOCK=` in the unit, `ulimits: memlock` in Compose,
+When the limit is too small to open a device's credentials, the poller does not
+poll that device and logs `RLIMIT_MEMLOCK is N bytes, below the M bytes opening
+a credential needs`. If the device is in the poller's own `config.yaml`, the
+poller does not start. Raise it: `LimitMEMLOCK=` in the unit, `ulimits: memlock` in Compose,
 `docker run --ulimit memlock=<bytes>`, or `ulimit -l`. To size it
 for a fleet that polls all at once, allow 24 KiB per device plus 12 KiB in all,
 and round up.
@@ -59,8 +59,8 @@ journal lines.
 
 Then open `http://HOST:8080` and add devices. **Read
 [security posture](architecture.md#6-security-posture) first**:
-the web UI is unauthenticated and returns SNMP community strings to anyone who
-reaches it.
+the web UI is unauthenticated and returns SNMP community strings and SNMPv3
+passwords to anyone who reaches it.
 
 To see what would happen without doing it:
 

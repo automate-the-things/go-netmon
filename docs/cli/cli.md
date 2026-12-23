@@ -221,16 +221,16 @@ There is no flag to enable or disable a device. Use the web UI or the API.
 
 ### SNMP flags
 
-| Flag | Default | Notes |
-|---|---|---|
-| `--version` | `2c` | `1`, `2c` or `3` |
-| `--port` | `161` | |
-| `--community` | `public` | SNMPv1 and v2c |
-| `--username` | | SNMPv3 |
-| `--auth-protocol` | | `SHA224`, `SHA256`, `SHA384`, `SHA512`. Non-FIPS poller and web UI builds also accept `SHA` and `MD5` |
-| `--auth-password` | | Env `NETMON_AUTH_PASSWORD` |
-| `--priv-protocol` | | `AES`, `AES192`, `AES256`, `AES192C`, `AES256C`. Non-FIPS builds also accept `DES` |
-| `--priv-password` | | Env `NETMON_PRIV_PASSWORD` |
+| Flag | Type | Default | Notes |
+|---|---|---|---|
+| `--version` | string | `2c` | `1`, `2c` or `3` |
+| `--port` | int | `161` | |
+| `--community` | string | `public` | SNMPv1 and v2c |
+| `--username` | string | | SNMPv3 |
+| `--auth-protocol` | string | | `SHA224`, `SHA256`, `SHA384`, `SHA512`. Non-FIPS poller and web UI builds also accept `SHA` and `MD5` |
+| `--auth-password` | string | | Env `NETMON_AUTH_PASSWORD` |
+| `--priv-protocol` | string | | `AES`, `AES192`, `AES256`, `AES192C`, `AES256C`. Non-FIPS builds also accept `DES` |
+| `--priv-password` | string | | Env `NETMON_PRIV_PASSWORD` |
 
 Prefer the environment variables. Password flags are visible in the process list.
 
@@ -305,14 +305,14 @@ uses the profile.
 
 ### Filters
 
-| Flag | Meaning |
-|---|---|
-| `--include-names` | Poll only objects whose name matches |
-| `--exclude-names` | Never poll objects whose name matches |
-| `--include-oids` | Poll only objects whose OID matches |
-| `--exclude-oids` | Never poll objects whose OID matches |
-| `--max-oids` | Most objects the MIB contributes. `0` is no cap |
-| `--clear` | Remove every filter. The enabled flag is kept |
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--include-names` | string | none | Poll only objects whose name matches |
+| `--exclude-names` | string | none | Never poll objects whose name matches |
+| `--include-oids` | string | none | Poll only objects whose OID matches |
+| `--exclude-oids` | string | none | Never poll objects whose OID matches |
+| `--max-oids` | int | `0` | Most objects the MIB contributes. `0` is no cap |
+| `--clear` | bool | off | Remove every filter. The enabled flag is kept |
 
 - Patterns are Go regular expressions. Excludes win over includes.
 - Each flag replaces the stored list for its field. Fields not named are kept.
