@@ -1659,6 +1659,45 @@ func TestAStaleCatalogRowDoesNotCostTheCatalog(t *testing.T) {
 	assertNothingDropped(t, own)
 }
 
+// A whole emission older than the one before it never reaches the endpoint.
+func TestACatalogOlderThanItsHeadIsRefusedWhole(t *testing.T) {
+	endpoint := &recorder{}
+	server := httptest.NewServer(endpoint.handler(t))
+	defer server.Close()
+	exporter, err := NewPrometheusExporter(server.URL, 10, time.Hour, nil)
+	if err != nil {
+		t.Fatalf("NewPrometheusExporter: %v", err)
+	}
+	defer func() { _ = exporter.Close() }()
+	own := privateCounters(exporter)
+
+	at := time.Now()
+	if err := exporter.SendCatalog(context.Background(), samplesFrom(catalogBase, 3, at)); err != nil {
+		t.Fatalf("SendCatalog: %v", err)
+	}
+
+	older := samplesFrom(catalogBase, 3, at.Add(-time.Minute))
+	var dropped *DroppedError
+	if err := exporter.SendCatalog(context.Background(), older); !errors.As(err, &dropped) {
+		t.Fatalf("SendCatalog = %v, want a *DroppedError for the older catalog", err)
+	}
+	if dropped.Samples != len(older) || dropped.Reason != dropSuperseded {
+		t.Errorf("SendCatalog reported %d rows dropped as %q, want %d as %q", dropped.Samples, dropped.Reason, len(older), dropSuperseded)
+	}
+	if requests := endpoint.taken(); len(requests) != 1 {
+		t.Errorf("the endpoint saw %d requests, want only the newer catalog's", len(requests))
+	}
+	if got := testutil.ToFloat64(own.outOfOrder); got != float64(len(older)) {
+		t.Errorf("counted %v out-of-order rows, want %d", got, len(older))
+	}
+	assertNothingDropped(t, own)
+
+	// The refusal leaves the head where it was: a newer catalog still goes out.
+	if err := exporter.SendCatalog(context.Background(), samplesFrom(catalogBase, 3, at.Add(time.Minute))); err != nil {
+		t.Errorf("SendCatalog after the refusal: %v", err)
+	}
+}
+
 // TestARefusedCatalogCostsNoTelemetry checks a refusal stays with the catalog's caller.
 func TestARefusedCatalogCostsNoTelemetry(t *testing.T) {
 	for _, status := range []int{http.StatusServiceUnavailable, http.StatusBadRequest} {
