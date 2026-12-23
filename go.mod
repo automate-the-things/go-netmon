@@ -11,7 +11,7 @@ require (
 	github.com/gorilla/mux v1.8.1
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/gosnmp/gosnmp v1.44.0
-	github.com/jeremyhahn/go-enclave v0.13.9-alpha
+	github.com/jeremyhahn/go-enclave v0.13.14-alpha
 	github.com/prometheus/client_golang v1.24.1
 	github.com/prometheus/prometheus v0.313.2
 	github.com/sleepinggenius2/gosmi v0.4.4
