@@ -1,26 +1,34 @@
 # Testing
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> How to run the test suites, how the integration stack works, and what a test here must prove.
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-Contributor setup is in [CONTRIBUTING.md](../CONTRIBUTING.md).
+How to run the test suites, how the integration stack works, and what a test here
+must prove.
+
+Contributor setup is in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## Commands
 
 | Target | Runs | Needs |
 |---|---|---|
 | `make test` | `go test -v -race -coverprofile=coverage.out ./...` | Go |
-| `make vet-tags` | `go vet` under every build tag the repository defines | Go |
+| `make vet-tags` | `go vet` with the `integration` build tag | Go |
+| `make coverage` | The unit tests, failing when total coverage is below `COVERAGE_MIN` (82 percent) | Go |
 | `make security` | `govulncheck`, then `trivy fs` for vulnerabilities and secrets | both tools on `PATH` |
 | `make test-scripts`, `make lint-scripts` | The shell suites and `shellcheck` | `shellcheck` for the second |
 | `make test-integration` (alias `make integration-test`) | The integration suite | Docker |
 | `make e2e-up`, `make test-e2e` | The browser stack and the Playwright specs | Docker, Node, Chrome |
 | `make test-e2e-guard` | The check that no browser spec targets production | none |
-| `make ci-fast` | Formatting, vet, lint, harness and guard tests, unit tests, build, MIB validation | Go, golangci-lint |
+| `make test-toolchain`, `test-teardown`, `test-integration-harness`, `test-integration-guard`, `test-release` | Tests of the tooling, the integration harness and the release scripts | no Docker daemon |
+| `make test-export-health` | Tests of the export-health measurement. Neither `ci-fast` nor CI runs it | none |
+| `make ci-fast` | Formatting, vet, lint, the tooling, harness, release and guard tests, unit tests, build, MIB validation | Go, golangci-lint |
 | `make ci` | `ci-fast` and the integration suite | Docker |
 
 Unit tests sit beside the code as `*_test.go` and need no Docker. A file behind
 `//go:build integration` is invisible to `make test`; `vet-tags` still checks it.
+Code behind the `fips` tag is built and tested only by the FIPS jobs; see
+[FIPS 140-3](../fips/engineering.md#ci).
 
 ## CI
 
@@ -88,11 +96,12 @@ Never remove a test stack with a bare `docker compose down -v`: without `-p` it
 acts on the deployed stack. Use `make integration-down`.
 
 `make integration-test-ordering` runs only the remote-write ordering tests.
-`make integration-test-parser` runs the MIB parser tests against real MIB files.
+`make integration-test-parser` runs the MIB parser tests against the MIB files in
+`mibs/`. It needs Go, not Docker.
 
 ## Browser specs
 
-`tests/e2e/` holds Playwright specs for the web UI.
+`tests/e2e/tests/` holds the Playwright specs for the web UI.
 
 ```bash
 make e2e-up              # the stack above, a poller, a web UI and seed data
@@ -107,8 +116,10 @@ make integration-down
 | `NETMON_DEVICE` | `snmpsim-01` | The device the specs open |
 | `CHROME_PATH` | `/usr/bin/google-chrome` | The browser |
 
-`make test-e2e` first runs `scripts/e2e-target-guard.sh`, which fails when a spec
-names a disallowed address.
+With another `NETMON_E2E_PORT`, set `NETMON_URL` to match.
+
+`make test-e2e` runs `scripts/e2e-target-guard.sh`, which fails when a spec names a
+disallowed address, then `npm ci`, then the specs. It does not start the stack.
 
 ## Rules
 

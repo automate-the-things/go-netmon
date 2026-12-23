@@ -9,7 +9,7 @@ Import the modules your devices support, then assign them.
 ## Before you start
 
 - The web UI service is running, and `netmon` can reach it. See
-  [../cli.md](../cli.md).
+  [../cli/cli.md](../cli/cli.md).
 - You have the MIB files, and the files they import.
 - Each file is named after the module it declares, for example `ACME-MIB.my`.
   After a restart, a file with another name may not be found when its module has

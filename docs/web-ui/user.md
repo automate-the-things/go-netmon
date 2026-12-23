@@ -149,7 +149,7 @@ again once the poller is reachable.
 
 **A MIB import is refused.** The module already exists. Refresh it in place with
 `netmon mib import --update`; its assignments are kept. See
-[the CLI](../cli.md).
+[the CLI](../cli/cli.md).
 
 **Start again with no records.** Stop the web UI and remove its `-db` directory.
 This deletes every device, profile and assignment.

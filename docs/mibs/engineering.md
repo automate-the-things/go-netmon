@@ -103,7 +103,7 @@ parser captures:
    string-valued indexes decode from their declared types.
 
 `internal/mib.FormatValue` uses this metadata to render values as text. The CLI
-and the metrics exporter share it. See [../cli.md](../cli.md).
+and the metrics exporter share it. See [../cli/cli.md](../cli/cli.md).
 
 ### 1.5 Information not captured
 

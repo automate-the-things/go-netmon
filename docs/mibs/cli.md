@@ -7,7 +7,7 @@
 |---|---|---|
 | `mib-importer` | Download Cisco MIBs named in a support list; generate dashboards | here |
 | `check-oid` | Print one stored object | here |
-| `netmon mib` | List, import, refresh, tag, delete and validate modules | [../cli.md](../cli.md) |
+| `netmon mib` | List, import, refresh, tag, delete and validate modules | [../cli/cli.md](../cli/cli.md) |
 
 `mib-importer` downloads files. It does not import them into a catalog; see
 [user.md](user.md).

@@ -129,7 +129,7 @@ curl -X POST http://127.0.0.1:9090/-/reload
 ```
 
 The `netmon` CLI is installed to `/usr/local/bin/netmon` alongside the
-services; its own verbs are documented in [../cli.md](../cli.md).
+services; its own verbs are documented in [../cli/cli.md](../cli/cli.md).
 
 ## 5. Uninstalling
 

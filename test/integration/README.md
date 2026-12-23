@@ -1,7 +1,7 @@
 # Integration tests
 
 > **Status: REFERENCE** · Last verified: 2026-12-23
-> What is in this directory. How to run it is in [docs/testing.md](../../docs/testing.md).
+> What is in this directory. How to run it is in [docs/testing/engineering.md](../../docs/testing/engineering.md).
 
 | Path | What it is |
 |---|---|

@@ -1,11 +1,12 @@
 # netmon CLI
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> Every `netmon` command and flag (`cmd/netmon`, `internal/cli`).
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
+This page covers every `netmon` command and flag (`cmd/netmon`, `internal/cli`).
 `netmon` manages and monitors SNMP devices from the command line. It is a client
-of the web UI service's [management API](api/api.md), through the
-[Go client](api/sdk.md). A few API features have [no verb](#api-features-with-no-verb).
+of the web UI service's [management API](../api/api.md), through the
+[Go client](../api/sdk.md). A few API features have [no verb](#api-features-with-no-verb).
 
 ## Install
 
@@ -189,7 +190,7 @@ showing 50 of 293 objects; use --limit 0 for all
 |---|---|---|
 | `mib list` | name, description, tags | server |
 | `mib show`, `mib objects`, `device mib objects` | object name, OID, description | server |
-| `mib tables` | table name, table OID, entry name, index column | CLI |
+| `mib tables` | table name, table OID, entry name, entry OID, index column | CLI |
 | `metrics query` | metric name, labels | CLI |
 | `metrics instant` | rendered `name{labels}` | CLI |
 | `poller tables` | table name, entry OID, index names, source | CLI |
@@ -247,7 +248,7 @@ With a device argument, `device test` uses the stored address and credentials.
 `device walk` works only on configured devices. The server returns 500 variables
 unless `--limit` is set, at most 20000. A walk longer than about 15 seconds is cut
 off, so narrow the OID on a slow device. See
-[walking a device](operations/walking-a-device.md).
+[walking a device](../operations/walking-a-device.md).
 
 ### Poll interval
 
@@ -270,7 +271,7 @@ Under `--json`, `poll_interval` is present only when the device has its own, and
 `effective_poll_interval` is always the interval in force.
 
 An interval shorter than the SNMP timeout budget, `snmp_timeout x (snmp_retries + 1)`,
-is accepted with a warning. See [the timeout budget](web-ui/engineering.md#timeout-budget).
+is accepted with a warning. See [the timeout budget](../web-ui/engineering.md#timeout-budget).
 
 ### Assigning MIBs and profiles
 
@@ -331,7 +332,8 @@ Prometheus has none.
 
 `device mib enable` prints the same figure first. When the total exceeds 5000
 series it refuses unless `--yes` is given. When no estimate is available it says so
-and proceeds. `profile mib enable` prints no cost, because a profile has no tables.
+and proceeds. Under `--json` the figure is not printed, but the refusal still
+applies. `profile mib enable` prints no cost, because a profile has no tables.
 
 ### Which objects are polled
 
@@ -399,10 +401,17 @@ A module already imported is refused with a 409. `--update` refreshes it in plac
 Objects the module no longer defines are removed. A file that does not parse
 changes nothing.
 
-`validate` reads directories locally and does not contact the server. It ignores
-`--json`. Imports resolve only from the directories given. Each module is `ok`,
-`EMPTY` (parsed but contributed nothing) or `FAILED`. The command exits `1` if any is
-`EMPTY` or `FAILED`.
+`validate` reads the `.mib`, `.my`, `.txt` and `.smi` files directly in each
+directory, not in subdirectories. It does not contact the server and ignores
+`--json`. Imports resolve only from the directories given.
+
+| Result | Meaning | Exit `1` | With `--quiet` |
+|---|---|---|---|
+| `ok` | Loaded | no | hidden |
+| `WARN` | Loaded, but some imports did not resolve | no | shown |
+| `EMPTY` | Parsed but contributed nothing | yes | shown |
+| `FAILED` | Did not load | yes | shown |
+| `skip` | Not a MIB module | no | hidden |
 
 ## Monitoring
 
@@ -424,7 +433,7 @@ The device view names each series from its MIB:
 The brackets hold the row's index. An index of several columns names each one:
 `ipAddressIfIndex[ipAddressAddrType=1,ipAddressAddr=203.0.113.218]`. An index that
 cannot be decoded is shown as raw sub-identifiers. A series no loaded MIB explains
-keeps its `name{labels}` form. See [metric naming](metrics/engineering.md).
+keeps its `name{labels}` form. See [metric naming](../metrics/engineering.md).
 
 ## Metrics
 
@@ -462,7 +471,7 @@ netmon config import - < netmon-config.tar.gz        # from stdin
   settings: re-enter them after an import.
 - An import allows 15 minutes unless `--timeout` is given.
 
-See [Configuration Export and Import](config-export-import/user.md).
+See [Configuration Export and Import](../config-export-import/user.md).
 
 ## JSON output
 
@@ -489,6 +498,16 @@ A listing is:
 - `mib show`, `device mib objects` and `device mib list` carry the counts under `listing`.
 - `monitor` without a device returns a bare array.
 - A change returns one record, or an array for several: `{"action", "kind", "ref", "id"?, "note"?}`.
+  The exceptions are:
+
+| Command | Returns |
+|---|---|
+| `device add`, `device update` | the device |
+| `profile create`, `profile update` | the profile |
+| `device mib filter`, `profile mib filter` | the stored assignment |
+| `mib tags` | the change record with `tags` |
+| `mib import` | an array of `{"file", "action"?, "mib"?, "error"?}` |
+| `config import` | the import report |
 
 ## Value formatting
 

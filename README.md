@@ -39,7 +39,7 @@ Download `go-netmon_<version>_linux_amd64.tar.gz` or
 [GitHub Releases](https://github.com/jeremyhahn/go-netmon/releases). Each holds
 the five binaries, an example configuration and the systemd units. Each has a
 `_fips` variant (`go-netmon_<version>_linux_amd64_fips.tar.gz`) built for FIPS
-140-3 mode; see [docs/fips.md](docs/fips.md). To fetch the latest release and
+140-3 mode; see [docs/fips/engineering.md](docs/fips/engineering.md). To fetch the latest release and
 verify it before extracting it:
 
 ```sh
@@ -158,7 +158,7 @@ address or service URL is taken from the first of these that sets it:
 |---|---|---|
 | `go-netmon` | [cmd/go-netmon](cmd/go-netmon) | SNMP poller, control API and Prometheus exporter |
 | `webui` | [cmd/webui](cmd/webui) | web UI and management API |
-| `netmon` | [cmd/netmon](cmd/netmon) | command-line client of the management API ([docs/cli.md](docs/cli.md)) |
+| `netmon` | [cmd/netmon](cmd/netmon) | command-line client of the management API ([docs/cli/cli.md](docs/cli/cli.md)) |
 | `netmon-backup` | [cmd/netmon-backup](cmd/netmon-backup) | backs up, verifies and restores a deployment ([docs/operations/backup-restore.md](docs/operations/backup-restore.md)) |
 | `mib-importer` | [cmd/mib-importer](cmd/mib-importer) | downloads and imports MIB files ([docs/mibs/cli.md](docs/mibs/cli.md)) |
 

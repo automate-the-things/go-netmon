@@ -47,7 +47,7 @@ VERSION_LDFLAGS=-X main.version=$(VERSION) -X main.gitCommit=$(GIT_COMMIT) -X ma
 LDFLAGS=-ldflags "-s -w $(VERSION_LDFLAGS)"
 BUILD_FLAGS=-v
 
-# FIPS=1 builds the FIPS 140-3 variant (GOFIPS140 and the fips tag); see docs/fips.md.
+# FIPS=1 builds the FIPS 140-3 variant (GOFIPS140 and the fips tag); see docs/fips/engineering.md.
 FIPS ?= 0
 ifeq ($(FIPS),1)
 export GOFIPS140 := latest

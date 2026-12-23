@@ -10,7 +10,7 @@ Every page under `docs/`, by subject.
 - [../ROADMAP.md](../ROADMAP.md) — the order of the work
 - [architecture/system-architecture.md](architecture/system-architecture.md) — how the parts fit together
 - [web-ui/user.md](web-ui/user.md) — using the web UI
-- [cli.md](cli.md) — the `netmon` command
+- [cli/cli.md](cli/cli.md) — the `netmon` command
 - [../CONTRIBUTING.md](../CONTRIBUTING.md) — development setup and pull requests
 - [../SECURITY.md](../SECURITY.md) — reporting a vulnerability
 
@@ -71,11 +71,12 @@ Every page under `docs/`, by subject.
 - [operations/alarms.md](operations/alarms.md) — alarms
 - [operations/scaling.md](operations/scaling.md) — scaling
 - [operations/security-posture.md](operations/security-posture.md) — security posture
-- [logging.md](logging.md) — logging
-- [fips.md](fips.md) — FIPS 140-3 builds
+- [logging/user.md](logging/user.md) — configuring logging
+- [fips/engineering.md](fips/engineering.md) — FIPS 140-3 builds
 
 ## Develop
 
-- [testing.md](testing.md) — what each test suite proves
+- [testing/engineering.md](testing/engineering.md) — the test suites, and what a test must prove
+- [logging/engineering.md](logging/engineering.md) — the logging package
 - [operations/releasing.md](operations/releasing.md) — cutting a release
 - [plans/](plans/) — implementation plans, one per issue

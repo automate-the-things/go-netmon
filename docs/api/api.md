@@ -11,7 +11,7 @@ go-netmon serves two HTTP APIs.
 | [Poller control API](#poller-control-api) | `cmd/go-netmon` | `0.0.0.0:8080` | the web UI service |
 
 The poller also serves Prometheus metrics on a [separate listener](#metrics-listener).
-The Go client is described in [sdk.md](sdk.md) and the CLI in [cli.md](../cli.md).
+The Go client is described in [sdk.md](sdk.md) and the CLI in [cli.md](../cli/cli.md).
 
 ## Conventions
 

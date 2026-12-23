@@ -44,7 +44,7 @@ make build-all       # all binaries into ./bin
 Run a single package's tests while you work, for example `make test-poller`
 or `go test ./internal/poller/ -run TestName`, and before you open the
 pull request run `make ci`, `make security`, `make test-scripts` and
-`make lint-scripts`: CI checks all of them. [docs/testing.md](docs/testing.md) explains what a test here
+`make lint-scripts`: CI checks all of them. [docs/testing/engineering.md](docs/testing/engineering.md) explains what a test here
 has to prove.
 
 Do not run a formatter on `internal/webui/static/js/app.js`. It is

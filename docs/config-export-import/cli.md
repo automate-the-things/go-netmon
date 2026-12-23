@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 
 Global flags, including `--server`, `--json` and `--timeout`, are in the
-[CLI reference](../cli.md).
+[CLI reference](../cli/cli.md).
 
 ## `netmon config export`
 
