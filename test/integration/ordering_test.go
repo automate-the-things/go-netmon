@@ -237,7 +237,7 @@ func TestOneReadingBehindTheHeadIsRefusedAtItsMeasuredCost(t *testing.T) {
 	case !measured:
 		t.Errorf("the endpoint is Prometheus %s, whose cost for a request refused for one reading "+
 			"behind its head has not been recorded: it lost %d of %d good series here. Record that "+
-			"in refusalCommitsTheRest and docs/metrics/export-ordering.md", version, len(lost), good)
+			"in refusalCommitsTheRest and docs/metrics/architecture.md", version, len(lost), good)
 	case commitsTheRest && len(lost) != 0:
 		t.Errorf("%d of %d good series were lost with a request refused for ONE reading behind its "+
 			"head (endpoint %s, recorded as committing the rest): the receiver now rolls the request "+
@@ -246,7 +246,7 @@ func TestOneReadingBehindTheHeadIsRefusedAtItsMeasuredCost(t *testing.T) {
 		t.Errorf("%d of %d good series survived a request refused for ONE reading behind its head "+
 			"(endpoint %s, recorded as rolling the request back): the receiver's behaviour has "+
 			"changed; re-measure it and update refusalCommitsTheRest and "+
-			"docs/metrics/export-ordering.md", good-len(lost), good, version)
+			"docs/metrics/architecture.md", good-len(lost), good, version)
 	case commitsTheRest:
 		t.Logf("all %d good series in the refused request were committed (endpoint %s): "+
 			"one reading behind its head costs that reading alone", good, version)

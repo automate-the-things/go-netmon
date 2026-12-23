@@ -1,0 +1,87 @@
+# FIPS 140-3
+
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+go-netmon has an ordinary build and a FIPS build. The FIPS profile is
+incomplete and tracked in
+[#4](https://github.com/jeremyhahn/go-netmon/issues/4): SNMPv3 encryption fails
+in it, and SNMPv1 and v2c are not refused.
+
+## Build and run
+
+| | Ordinary | FIPS |
+|---|---|---|
+| Build | `make build-all` | `make build-all FIPS=1` |
+| Same with Go | `go build ./...` | `GOFIPS140=latest go build -tags fips ./...` |
+| Run | no setting | `GODEBUG=fips140=only` in the environment |
+| Release archive | default | `_fips` suffix |
+| Image tag | default | `-fips` suffix; `NETMON_VARIANT=-fips` with `docker-compose.prod.yml` |
+
+**Set `GODEBUG=fips140=only` yourself.** The images, the systemd units and the
+compose files do not set it.
+
+Use `only`, not `on`. With `on`, Go still permits algorithms that are not
+approved. With `only`, such an operation returns an error or panics.
+
+## What works
+
+The table states the behaviour with `GODEBUG=fips140=only`.
+
+| Feature | FIPS build |
+|---|---|
+| SNMPv3 `noAuthNoPriv` | works |
+| SNMPv3 `authNoPriv` with SHA224, SHA256, SHA384 or SHA512 | works |
+| SNMPv3 `authPriv` | accepted by the configuration, **fails at the first request** |
+| SNMPv3 `MD5`, `SHA` (SHA-1) and `DES` | refused with a `V3ConfigError` that names the FIPS build |
+| SNMPv1 and v2c | work; **not refused**, although they send the community in clear text |
+| Web UI and REST API | work |
+| Live metric stream, `GET /ws` | answers 501 with the reason |
+
+SNMPv3 encryption fails because every AES privacy protocol (AES, AES192,
+AES256, AES192C and AES256C) uses CFB mode, which Go refuses under
+`fips140=only`.
+
+An ordinary build accepts MD5, SHA-1 and DES, because old devices offer nothing
+else.
+
+`/ws` is absent because the WebSocket handshake (RFC 6455) requires SHA-1. Poll
+the REST API instead.
+
+## How it is built
+
+- The `fips` tag removes the code that selects a refused algorithm.
+  `internal/snmp/v3_legacy.go` registers MD5, SHA-1 and DES and has the
+  constraint `!fips`. `internal/snmp/v3_fips.go` supplies the error text.
+- `internal/webui/api/websocket_fips.go` supplies the 501 answer.
+- `GODEBUG=fips140=only` makes the runtime refuse an operation that is not
+  approved, also in the standard library and in dependencies.
+
+The binary still links packages such as `crypto/md5`, because its dependencies
+import them. The guarantee is that go-netmon does not select them and that the
+runtime refuses them. Both parts are necessary.
+
+## CI
+
+The `fips` job in `.github/workflows/ci.yml` builds and tests with the `fips`
+tag, `GOFIPS140=latest` and `GODEBUG=fips140=only`. It runs on a push to `main`,
+on `workflow_dispatch`, and on a pull request with the label `ci:full`. The
+release workflow has its own required FIPS job.
+
+Do not change the job to `fips140=on` to make it pass. Correct the call site, or
+put the feature behind the tag.
+
+## Adding a feature that needs cryptography
+
+1. Use an approved algorithm if the protocol permits it.
+2. If not, put the feature and its tests behind `//go:build !fips`, give the
+   FIPS build a clear error, and add a row to the table above.
+3. Keep the feature in the ordinary build.
+4. Build and test both configurations:
+
+```sh
+go build ./...
+go test -count=1 ./...
+GOFIPS140=latest go build -tags fips ./...
+GOFIPS140=latest GODEBUG=fips140=only go test -count=1 -tags fips ./...
+```

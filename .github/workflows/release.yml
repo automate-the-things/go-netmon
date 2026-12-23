@@ -1,4 +1,4 @@
-# Release: verify the tag, rerun CI's gate on the tagged commit, build binaries and images, publish the GitHub release; see docs/operations/releasing.md.
+# Release: verify the tag, rerun CI's gate on the tagged commit, build binaries and images, publish the GitHub release; see docs/release/engineering.md.
 
 name: Release
 

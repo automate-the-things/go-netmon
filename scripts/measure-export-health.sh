@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure a device edit's effect on exporter health counters against docs/operations/export-health.md. Usage: measure-export-health.sh baseline|edit; env METRICS_URL, API_URL, DEVICE_ID, MIB_ID, STATE_FILE, UNIT, EXPECT_SHA256.
+# Measure a device edit's effect on exporter health counters against docs/metrics/user.md. Usage: measure-export-health.sh baseline|edit; env METRICS_URL, API_URL, DEVICE_ID, MIB_ID, STATE_FILE, UNIT, EXPECT_SHA256.
 
 set -uo pipefail
 
@@ -243,7 +243,7 @@ cmd_edit() {
         esac
     done <<<"$after"
 
-    printf '=== judged against docs/operations/export-health.md, written before this run ===\n'
+    printf '=== judged against docs/metrics/user.md, written before this run ===\n'
     judge aged "$d_aged" zero 'must not move; a clock step would move it'
     judge depth "$d_depth" zero 'must not move; backpressure would move it'
     judge rejected "$d_rejected" zero 'must not move; unacceptable samples are removed before the write'

@@ -37,12 +37,14 @@ make build-all       # all binaries into ./bin
 | `make fmt-check` | fails on any file that is not gofmt-clean | Go only |
 | `make security` | govulncheck and trivy | `govulncheck` and `trivy` on `PATH` |
 | `make integration-test` | the integration suite against real Prometheus and SNMP simulators | Docker |
-| `make ci-fast` | every check that needs no Docker | as above |
-| `make ci` | everything a pull request must pass | Docker |
+| `make test-scripts`, `make lint-scripts` | the shell suites and shellcheck | `shellcheck` |
+| `make ci-fast` | formatting, vet, lint, unit tests and build | `make install-tools` |
+| `make ci` | `ci-fast` and the integration suite | Docker |
 
 Run a single package's tests while you work, for example `make test-poller`
-or `go test ./internal/poller/ -run TestName`, and `make ci` before you open
-the pull request. [docs/testing.md](docs/testing.md) explains what a test here
+or `go test ./internal/poller/ -run TestName`, and before you open the
+pull request run `make ci`, `make security`, `make test-scripts` and
+`make lint-scripts`: CI checks all of them. [docs/testing/engineering.md](docs/testing/engineering.md) explains what a test here
 has to prove.
 
 Do not run a formatter on `internal/webui/static/js/app.js`. It is

@@ -53,7 +53,7 @@ type Device struct {
 	//
 	// They are as sensitive as Community and are held the same way, which is
 	// to say in clear text in this store. See
-	// docs/operations/security-posture.md.
+	// docs/deployment/architecture.md.
 	Username     string `json:"username,omitempty"`
 	AuthProtocol string `json:"auth_protocol,omitempty"`
 	AuthPassword string `json:"auth_password,omitempty"`
