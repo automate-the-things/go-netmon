@@ -33,14 +33,7 @@ func newTestHandler(t *testing.T) *PollerControlHandler {
 func registerBody(t *testing.T, name string) RegisterDeviceRequest {
 	t.Helper()
 
-	return RegisterDeviceRequest{
-		Name:         name,
-		Address:      deadAddress(t),
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 60,
-		Enabled:      true,
-	}
+	return pollableRequest(name, deadAddress(t), nil)
 }
 
 func request(t *testing.T, method, path string, body any) *http.Request {
@@ -260,11 +253,7 @@ func TestValidateRegisterRequest(t *testing.T) {
 	handler := newTestHandler(t)
 
 	valid := func(mutate func(*RegisterDeviceRequest)) RegisterDeviceRequest {
-		req := RegisterDeviceRequest{
-			Name: "bastion", Address: "127.0.0.1:161", SNMPVersion: "2c", Community: "public",
-		}
-		mutate(&req)
-		return req
+		return pollableRequest("bastion", "127.0.0.1:161", mutate)
 	}
 
 	tests := []struct {
@@ -272,7 +261,7 @@ func TestValidateRegisterRequest(t *testing.T) {
 		request RegisterDeviceRequest
 		wantErr string
 	}{
-		{"a complete v2c device", valid(func(*RegisterDeviceRequest) {}), ""},
+		{"a complete device", valid(func(*RegisterDeviceRequest) {}), ""},
 		{
 			"a complete v3 device",
 			valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "3"; r.Community = ""; r.Username = "netmon" }),
@@ -282,10 +271,9 @@ func TestValidateRegisterRequest(t *testing.T) {
 		{"no address", valid(func(r *RegisterDeviceRequest) { r.Address = "" }), "address"},
 		{"no version", valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "" }), "snmp_version"},
 		{"a version we do not speak", valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "2" }), "snmp_version"},
-		{"v2c without a community", valid(func(r *RegisterDeviceRequest) { r.Community = "" }), "community"},
 		{
 			"v3 without a username",
-			valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "3"; r.Community = "" }),
+			valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "3"; r.Community = ""; r.Username = "" }),
 			"username",
 		},
 		{"a negative poll interval", valid(func(r *RegisterDeviceRequest) { r.PollInterval = -1 }), "poll_interval"},

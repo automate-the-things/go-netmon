@@ -43,9 +43,7 @@ logging:
 devices:
   - name: "test-device"
     address: "203.0.113.1"
-    snmp_version: "2c"
-    community: "public"
-    profile: "default"
+` + pollableYAML() + `    profile: "default"
     poll_interval: 30
     enabled: true
 `
@@ -253,24 +251,13 @@ func TestDevice_Validate_AllCases(t *testing.T) {
 		errorField  string
 	}{
 		{
-			name: "valid SNMPv2c device",
-			device: &Device{
-				Name:        "test",
-				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
-				Community:   "public",
-				Enabled:     true,
-			},
-			expectError: false,
-		},
-		{
 			name: "valid SNMPv3 device with auth and priv",
 			device: &Device{
 				Name:         "test",
 				Address:      "203.0.113.1",
 				SNMPVersion:  "3",
 				Username:     "admin",
-				AuthProtocol: "SHA",
+				AuthProtocol: "SHA256",
 				AuthPassword: "authpass",
 				PrivProtocol: "AES",
 				PrivPassword: "privpass",
@@ -313,24 +300,13 @@ func TestDevice_Validate_AllCases(t *testing.T) {
 			errorField:  "snmp_version",
 		},
 		{
-			name: "SNMPv2c missing community",
-			device: &Device{
-				Name:        "test",
-				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
-				Community:   "",
-			},
-			expectError: true,
-			errorField:  "community",
-		},
-		{
 			name: "SNMPv3 missing username",
 			device: &Device{
 				Name:         "test",
 				Address:      "203.0.113.1",
 				SNMPVersion:  "3",
 				Username:     "",
-				AuthProtocol: "SHA",
+				AuthProtocol: "SHA256",
 				AuthPassword: "pass",
 			},
 			expectError: true,
@@ -341,8 +317,8 @@ func TestDevice_Validate_AllCases(t *testing.T) {
 			device: &Device{
 				Name:         "test",
 				Address:      "203.0.113.1",
-				SNMPVersion:  "2c",
-				Community:    "public",
+				SNMPVersion:  "3",
+				Username:     "admin",
 				PollInterval: -1,
 			},
 			expectError: true,
@@ -355,7 +331,7 @@ func TestDevice_Validate_AllCases(t *testing.T) {
 				Address:      "203.0.113.1",
 				SNMPVersion:  "3",
 				Username:     "admin",
-				AuthProtocol: "SHA",
+				AuthProtocol: "SHA256",
 				AuthPassword: "",
 			},
 			expectError: false, // Device.Validate() doesn't enforce auth_password
@@ -367,7 +343,7 @@ func TestDevice_Validate_AllCases(t *testing.T) {
 				Address:      "203.0.113.1",
 				SNMPVersion:  "3",
 				Username:     "admin",
-				AuthProtocol: "SHA",
+				AuthProtocol: "SHA256",
 				AuthPassword: "authpass",
 				PrivProtocol: "AES",
 				PrivPassword: "",

@@ -3,6 +3,8 @@ package config
 import (
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 )
 
 // Config represents the main application configuration
@@ -267,6 +269,7 @@ func (c *Config) Validate() error {
 			return &ValidationError{
 				Field:   "devices[" + device.Name + "]",
 				Message: err.Error(),
+				Err:     err,
 			}
 		}
 		// Check for duplicate names
@@ -377,6 +380,9 @@ func (d *Device) validate(hasCommunity bool) error {
 	if d.SNMPVersion != "1" && d.SNMPVersion != "2c" && d.SNMPVersion != "3" {
 		return &ValidationError{Field: "snmp_version", Message: "must be '1', '2c' or '3'"}
 	}
+	if err := snmppolicy.Check(d.SNMPVersion, d.AuthProtocol, d.PrivProtocol); err != nil {
+		return err
+	}
 
 	// Validate version-specific fields. v1 and v2c both authenticate with a
 	// community string and neither has anything else to check.
@@ -411,8 +417,13 @@ func (d *Device) GetPollInterval(defaultInterval int) time.Duration {
 type ValidationError struct {
 	Field   string
 	Message string
+
+	// Err is the error behind Message, when there is one.
+	Err error
 }
 
 func (e *ValidationError) Error() string {
 	return "config validation error: " + e.Field + ": " + e.Message
 }
+
+func (e *ValidationError) Unwrap() error { return e.Err }

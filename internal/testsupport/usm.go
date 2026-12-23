@@ -88,8 +88,8 @@ func NewUSMEngine(user SNMPv3User) (*USMEngine, error) {
 // Answer decodes one SNMPv3 datagram and encodes the reply. An engine
 // discovery probe is answered by the engine itself; any other request must
 // authenticate (and decrypt, at authPriv) under the user's keys, and is then
-// answered with what respond makes of it. A request that does not is
-// refused with a *USMRejectedError.
+// answered with what respond makes of it, or with nothing when respond returns
+// nil. A request that does not is refused with a *USMRejectedError.
 func (e *USMEngine) Answer(datagram []byte, respond func(*gosnmp.SnmpPacket) *gosnmp.SnmpPacket) ([]byte, error) {
 	// Read without keys first: discovery probes are unauthenticated, and keyed reads cost a key derivation each.
 	request, err := decodeV3(e.probe, bytes.Clone(datagram))
@@ -103,7 +103,9 @@ func (e *USMEngine) Answer(datagram []byte, respond func(*gosnmp.SnmpPacket) *go
 	if request.MsgFlags&gosnmp.AuthNoPriv == 0 {
 		response = discoveryReport(request)
 	} else {
-		response = respond(request)
+		if response = respond(request); response == nil {
+			return nil, nil
+		}
 		response.MsgFlags = request.MsgFlags &^ gosnmp.Reportable
 		// The request's parameters carry the user's keys and the salt the
 		// client chose; a test agent may answer under the same salt.
