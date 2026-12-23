@@ -412,27 +412,27 @@ type instant struct {
 
 // recordSent notes in heads what the endpoint has accepted, so the next batch
 // can be checked against it. Called only after a successful write.
-func (e *PrometheusExporter) recordSent(heads *map[string]sentPoint, samples []*Sample) {
+func (e *PrometheusExporter) recordSent(heads map[string]sentPoint, samples []*Sample) {
 	e.sentMu.Lock()
 	defer e.sentMu.Unlock()
 
 	for _, sample := range samples {
 		// Bound checked per sample, since one Export can carry a whole poll; the map is cleared when full.
-		if len(*heads) >= maxTrackedSeries {
+		if len(heads) >= maxTrackedSeries {
 			log.Printf("[metrics] ordering check tracked %d series, at the %d bound; starting over",
-				len(*heads), maxTrackedSeries)
-			*heads = make(map[string]sentPoint, maxTrackedSeries)
+				len(heads), maxTrackedSeries)
+			clear(heads)
 		}
 
 		key := seriesKey(sample)
 		at := sample.Timestamp.UnixMilli()
-		if head, seen := (*heads)[key]; seen && at < head.at {
+		if head, seen := heads[key]; seen && at < head.at {
 			// The endpoint accepted it, but it is not the newest this series
 			// has: the head must not go backwards or the next batch would be
 			// measured against the wrong point.
 			continue
 		}
-		(*heads)[key] = sentPoint{at: at, value: sample.Value}
+		heads[key] = sentPoint{at: at, value: sample.Value}
 	}
 }
 
@@ -487,7 +487,7 @@ func (e *PrometheusExporter) keepWhatLanded(batch *pending, delivered int) {
 		return
 	}
 
-	e.recordSent(&e.lastSent, batch.samples[:delivered])
+	e.recordSent(e.lastSent, batch.samples[:delivered])
 	e.published.record(batch.samples[:delivered])
 	batch.samples = batch.samples[delivered:]
 
@@ -504,7 +504,7 @@ func (e *PrometheusExporter) writeCatalog(entry *pending) {
 	ctx, cancel := context.WithTimeout(e.sendCtx, sendTimeout)
 	delivered, err := e.send(ctx, sendable)
 	cancel()
-	e.recordSent(&e.catalogSent, sendable[:delivered])
+	e.recordSent(e.catalogSent, sendable[:delivered])
 
 	if err == nil && len(refused) > 0 {
 		err = &DroppedError{Samples: len(refused), Reason: dropSuperseded}
@@ -585,7 +585,7 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 		cancel()
 
 		if err == nil {
-			e.recordSent(&e.lastSent, batch.samples)
+			e.recordSent(e.lastSent, batch.samples)
 			e.published.record(batch.samples)
 			e.recordSuccess(len(batch.samples))
 			e.queueMu.Lock()
