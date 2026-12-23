@@ -863,16 +863,16 @@ func TestEndToEndPipeline(t *testing.T) {
 	})
 }
 
-// pipelineAgent starts an in-process SNMPv2c agent serving two ifTable rows, two
-// rows of a composite-index BGP table, two scalars and one object no loaded MIB
-// describes.
+// pipelineAgent starts an in-process agent this build can poll, serving two
+// ifTable rows, two rows of a composite-index BGP table, two scalars and one
+// object no loaded MIB describes.
 func pipelineAgent(t *testing.T) *testsupport.SNMPAgent {
 	t.Helper()
 
 	peerA := bgpRowSuffix("203.0.113.218", 1, 1)
 	peerB := bgpRowSuffix("203.0.113.202", 1, 1)
 
-	agent, err := testsupport.NewSNMPAgent(
+	agent, err := testsupport.NewPollableAgent(
 		testsupport.Integer(ifNumberOID, 2),
 		testsupport.TimeTicks(sysUpTimeOID, 987654),
 
@@ -913,12 +913,18 @@ func gauge32(oid string, value uint) gosnmp.SnmpPDU {
 func pollAgent(t *testing.T, agent *testsupport.SNMPAgent) []*snmp.Result {
 	t.Helper()
 
+	access := testsupport.PollableAccess()
 	device := &config.Device{
-		Name:        "e2e-router",
-		Address:     agent.Addr(),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
+		Name:         "e2e-router",
+		Address:      agent.Addr(),
+		SNMPVersion:  access.SNMPVersion,
+		Community:    access.Community,
+		Username:     access.Username,
+		AuthProtocol: access.AuthProtocol,
+		AuthPassword: access.AuthPassword,
+		PrivProtocol: access.PrivProtocol,
+		PrivPassword: access.PrivPassword,
+		Enabled:      true,
 	}
 
 	client, newErr := snmp.NewClient(device, 2*time.Second, 1)

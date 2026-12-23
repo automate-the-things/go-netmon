@@ -120,7 +120,7 @@ func pollWithSealedCredentials(t *testing.T, agents map[string]*testsupport.SNMP
 	t.Helper()
 
 	// Counted before New, which takes the credentials off the configuration.
-	var names []string
+	names := make([]string, 0, len(devices))
 	var want int64
 	for _, d := range devices {
 		names = append(names, d.Name)
@@ -170,7 +170,7 @@ func pollWithSealedCredentials(t *testing.T, agents map[string]*testsupport.SNMP
 		}
 	}
 
-	var creds []*snmp.Credentials
+	creds := make([]*snmp.Credentials, 0, len(names))
 	for _, name := range names {
 		creds = append(creds, liveCreds(t, p, name))
 	}
