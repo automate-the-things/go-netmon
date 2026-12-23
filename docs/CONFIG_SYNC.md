@@ -1,6 +1,7 @@
 # Configuration Synchronization
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How the poller reads its devices from the web UI service at start.
 
 ## Overview
 
@@ -43,11 +44,12 @@ For each device, `buildPollerDeviceConfig`:
 - appends the port to `address` unless it is 0 or 161;
 - sends `poll_interval` as the device's own interval, or 0 when the device
   inherits. The poller applies `global.default_poll_interval` itself;
-- sets `enabled` to `true` and `tags` to `{"source": "webui"}`. Tags become
+- sets `enabled` to the device's stored flag, true when it was never set;
+- sets `tags` to `{"source": "webui"}`. Tags become
   Prometheus labels, so only values that are stable for the life of the device
   belong in them.
 
-Every MIB is sent with `enabled: true` and an empty `oids` list; the OIDs come
+Every MIB is sent with `enabled: true` and no `oids`; the OIDs come
 from the poller's own MIB parser.
 
 ### 2. Poller configuration sync client
@@ -71,13 +73,20 @@ skips it if `enabled` is false, converts it (`snmp_version` `v2c`/`v3` becomes
 `2c`/`3`), validates it, and adds it to the poller. A device that fails
 validation or cannot be added is logged and skipped; the rest continue.
 
+`v1` is not converted, so an SNMPv1 device fails validation and is skipped here.
+It is polled once the web UI registers it through the control API.
+
+A device with no enabled module is polled with the poller's built-in profile named
+by `profile`. When the web UI profile's name is not a built-in one, the device
+cannot be added and is skipped.
+
 ### 3. Poller integration
 
 `syncConfigurationFromWebUI` in `cmd/go-netmon/main.go`, enabled by an
 environment variable:
 
 ```bash
-WEBUI_URL=http://webui:8082
+WEBUI_URL=http://webui:8080
 ```
 
 When `WEBUI_URL` is set, the poller fetches the configuration after it has
@@ -92,10 +101,10 @@ Set `WEBUI_URL` when starting the poller:
 ```bash
 # Docker Compose
 environment:
-  - WEBUI_URL=http://webui:8082
+  - WEBUI_URL=http://webui:8080
 
 # Command line
-export WEBUI_URL=http://webui:8082
+export WEBUI_URL=http://webui:8080
 ./go-netmon
 ```
 
@@ -113,11 +122,11 @@ A successful sync logs (timestamps trimmed):
 
 ```log
 go-netmon v... - SNMP Monitoring Service
-WebUI configuration sync enabled: http://webui:8082
+WebUI configuration sync enabled: http://webui:8080
 Loaded configuration: monitoring 0 devices
 Initializing MIB loader...
-Synchronizing configuration from WebUI: http://webui:8082
-Starting configuration synchronization with WebUI at http://webui:8082
+Synchronizing configuration from WebUI: http://webui:8080
+Starting configuration synchronization with WebUI at http://webui:8080
 Successfully synchronized configuration: 3 devices, 5 MIB modules (version: 1730000000)
 Applying synchronized configuration to poller...
 Added device router1 (address: 203.0.113.1:161, profile: cisco)
@@ -133,7 +142,7 @@ Poller started successfully with 3 enabled devices
 The poller retries with exponential backoff:
 
 ```log
-Starting configuration synchronization with WebUI at http://webui:8082
+Starting configuration synchronization with WebUI at http://webui:8080
 Configuration sync attempt 1/5 failed, retrying in 2s: request failed: dial tcp: connection refused
 Configuration sync attempt 2/5 failed, retrying in 4s: request failed: dial tcp: connection refused
 Successfully synchronized configuration: 3 devices, 5 MIB modules (version: 1730000000)
@@ -182,7 +191,7 @@ rejecting an invalid device.
 1. Is `WEBUI_URL` set in the poller's environment?
 2. Is the web UI reachable from the poller?
    ```bash
-   curl http://webui:8082/api/poller/config
+   curl http://webui:8080/api/poller/config
    ```
 3. Look for `Configuration sync attempt` lines in the poller's log.
 
@@ -237,11 +246,11 @@ rejecting an invalid device.
 
 - `name`: unique device name
 - `address`: host, with `:port` appended unless the port is 161
-- `snmp_version`: the web UI's value (`v1`, `v2c` or `v3`); the poller converts `v2c`/`v3` to `2c`/`3`
+- `snmp_version`: the web UI's value (`v1`, `v2c` or `v3`); the poller converts `v2c` and `v3` to `2c` and `3`, but not `v1`
 - `community`: SNMP v1/v2c community string
 - `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password`: SNMPv3 credentials, omitted when empty
 - `poll_interval`: seconds; 0 means "use `global.default_poll_interval`"
-- `enabled`: always `true` from the web UI
+- `enabled`: the device's stored flag; the poller skips a device sent with `false`
 - `profile`: name of the first assigned MIB profile, or empty
 - `modules`: MIB modules the device polls
 - `module_filters`: per-module `include_oids`, `exclude_oids`, `include_names`, `exclude_names` and `max_oids`; a module with no entry is polled in full

@@ -22,43 +22,22 @@ each release archive carries the same binaries and the unit files in
 The web page is **not** in the payload. It is inside the binary.
 
 `go-netmon.service` and `go-netmon-webui.service` set `LimitMEMLOCK=16M`: the
-locked memory the sealed SNMP credentials are opened into, sized for a
-256-device fleet polling at once. The Compose files set the same through
+locked memory the sealed SNMP credentials are opened into, The Compose files set the same through
 `ulimits: memlock`. How it is sized, and what too small looks like:
 [docs/deployment/user.md](../docs/deployment/user.md#locked-memory).
 
 ## After a deploy
 
-The web UI takes about three minutes to bind, because it parses every imported
-MIB module at startup (measured with 179 imported modules). For those three minutes a restart
-is indistinguishable from a crash, and `systemctl is-active` says `activating`
-rather than `failed`.
+The web UI loads every imported MIB module before it binds, which can take
+minutes. Until then `systemctl is-active` says `activating`. The poller keeps
+running with the device list it already has.
 
-While it is down the poller keeps running but the web UI owns the device
-registry, so repeated restarts thin the poller's data: a `rate()` window that
-normally holds four samples can drop to one, and rate panels go briefly empty.
-If you are deploying repeatedly, expect that and do not chase it as a bug —
-measure the sample count before widening any window:
+An empty dashboard with `catalog_unavailable` set means the metric catalog has
+not been read yet. To wait for a dashboard rather than for the port:
 
 ```
-count_over_time(snmp_ifHCInOctets{device="core-01",ifindex="13"}[2m])
-```
-
-### Answering 200 is not being ready
-
-The port opens before the metric catalog has been read. A dashboard asked for
-in that window comes back with `catalog_unavailable` set and no panels, which
-looks exactly like a device that has stopped reporting.
-
-Waiting for `curl /` to return 200 is therefore not enough, and a test suite
-started on that signal fails in ways that have nothing to do with the change
-under test: in one measured run, three of four e2e failures were a
-cold catalog, including a contrast failure that only appears on an empty
-panel. Poll the thing you actually need instead — about 230 seconds:
-
-```
-until curl -s --max-time 20 http://127.0.0.1:8080/api/devices/1/dashboard \
-  | grep -q '"panels"'; do sleep 10; done
+until out=$(curl -fsS --max-time 20 http://127.0.0.1:8080/api/devices/1/dashboard) \
+  && ! grep -q catalog_unavailable <<<"$out"; do sleep 10; done
 ```
 
 ## Reloading without a restart

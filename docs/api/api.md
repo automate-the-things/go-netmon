@@ -1,0 +1,433 @@
+# HTTP API
+
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+go-netmon serves two HTTP APIs.
+
+| API | Binary | Default listener | Used by |
+|---|---|---|---|
+| [Management API](#management-api) | `cmd/webui` | `:8080` | browser UI, `netmon` CLI, `pkg/client` |
+| [Poller control API](#poller-control-api) | `cmd/go-netmon` | `0.0.0.0:8080` | the web UI service |
+
+The poller also serves Prometheus metrics on a [separate listener](#metrics-listener).
+The Go client is described in [sdk.md](sdk.md) and the CLI in [cli.md](../cli.md).
+
+## Conventions
+
+**Authentication.** Neither API authenticates or authorises a caller. Restrict
+access at the network. Device responses carry SNMP communities and SNMPv3
+passwords in clear text.
+
+**Data source.** Each endpoint table states where the answer comes from:
+
+| Source | Meaning |
+|---|---|
+| storage | The web UI's own record store, or MIB files on disk |
+| poller state | State the poller holds from its polls, read over HTTP. No device is contacted |
+| memory | State held in the serving process |
+| live Prometheus | One or more Prometheus queries per request |
+| live SNMP | The device is contacted during the request |
+
+**Request bodies** are JSON unless stated. IDs in paths are decimal integers.
+
+**Management API errors** are plain text with the HTTP status. Two exceptions:
+
+- `/api/config/export` and `/api/config/import` answer JSON:
+  `{"kind", "message", "problems"?, "missing_modules"?, "schema_version"?, "supported_schema_version"?}`.
+  A problem is `{"scope", "subject"?, "field"?, "value"?, "reason"}`.
+- SNMP test and walk failures answer the normal JSON response body with
+  `success: false` and a non-2xx status.
+
+**Poller API errors** are JSON: `{"error", "message"?}`. A wrong method on a
+device route answers `405` with an empty body. The dashboard routes answer plain text.
+
+**Narrowing and paging.** Endpoints marked *paged* accept:
+
+| Query parameter | Meaning |
+|---|---|
+| `search` | Case-insensitive match |
+| `limit` | Maximum entries returned |
+| `offset` | Entries to skip |
+
+When any narrowing parameter is present, the response gains
+`page: {"total", "matched", "count", "offset", "limit"}`. A negative or
+non-numeric `limit` or `offset`, a non-boolean flag, or an `offset` past the end
+answers `400`.
+
+**Time limits.** The web UI server's read and write timeouts are 15 s
+(`internal/webui/api/server.go:492`). Configuration import extends its own
+deadline to 10 minutes. SNMP walk does not extend it: see [SNMP](#snmp-test-and-walk).
+
+## Management API
+
+Routes are registered in `internal/webui/api/server.go`. The Route column gives
+the line there. The Handler column is relative to `internal/webui/api/`.
+
+### Devices
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `GET /api/devices` | 200 `{"devices": [Device]}` | 500 | storage | 341 | `device.go:17` |
+| `POST /api/devices` | 201 Device | 400, 500 | storage, then poller | 342 | `device.go:30` |
+| `GET /api/devices/{id}` | 200 Device | 404 | storage | 343 | `device.go:79` |
+| `PUT /api/devices/{id}` | 200 Device | 400, 500 | storage, then poller | 344 | `device.go:97` |
+| `DELETE /api/devices/{id}` | 204 | 400, 500, 503 | poller, then storage | 345 | `device.go:172` |
+
+Device:
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | integer | Assigned by the server |
+| `name` | string | Required, unique |
+| `address` | string | Required. Host or IP |
+| `snmp_version` | string | Required. `v1`, `v2c` or `v3`. The value is not validated |
+| `port` | integer | `161` when omitted on create |
+| `community` | string | SNMPv1 and v2c |
+| `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password` | string | SNMPv3 |
+| `poll_interval` | integer | Seconds, at least 1. Omit to inherit the poller's default |
+| `enabled` | boolean | Default `true` |
+| `created_at` | timestamp | Response only |
+| `effective_poll_interval` | integer | Response only. Seconds actually used |
+| `warnings` | string array | Response only. For example, an interval shorter than the SNMP timeout budget |
+
+- **Create** answers `400` for bad JSON, a missing required field or an invalid
+  interval, and `500` for a name already in use. The device is stored even when the
+  poller cannot be reached; that failure is logged and is not in the response.
+- **Update** replaces the record. An omitted `enabled` keeps the stored value.
+  Every other omitted field is reset, including credentials, port and
+  interval. Send the whole device. An unknown ID or a name already in use
+  answers `500`. A poller failure is only logged.
+- **Delete** detaches the device from the poller first, within 5 s. If that fails
+  the answer is `503` and the record is kept. A device the poller does not hold
+  counts as detached. An unknown ID answers `500`.
+
+See [devices/engineering.md](../devices/engineering.md) for the full rules.
+
+### Device status
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `GET /api/devices/{id}/status` | 200 DeviceStatus | 400, 404, 500, 503 | poller state | 350 | `device_status.go:70` |
+| `GET /api/devices/status/{name}` | 200 DeviceStatus | 400, 404, 503 | poller state | 352 | `device_status.go:103` |
+| `GET /api/devices/status` | 200 fleet status | 400, 500 | storage and poller state | 351 | `fleet_status.go:185` |
+
+DeviceStatus is defined under the [poller control API](#devicestatus).
+
+Fleet status is *paged* by `search`, `limit` and `offset`, and also accepts `state`. It
+makes one poller call for all devices, and answers `200` when the poller is down.
+
+```json
+{
+  "devices": [
+    {"id": 1, "name": "router-1", "address": "router-1.example.com",
+     "state": "ok", "enabled": true, "effective_poll_interval": 60, "status": {}}
+  ],
+  "total": 1,
+  "configured": 1,
+  "summary": {"ok": 1}
+}
+```
+
+An entry may also carry `poll_interval` and `error`. This endpoint reports
+`total` and `configured` in place of a `page` object.
+
+| `state` | Meaning |
+|---|---|
+| `ok` | The last poll succeeded |
+| `failing` | The last poll failed, but the device answered |
+| `unreachable` | The device answered nothing |
+| `never_polled` | Registered, first poll not finished |
+| `not_registered` | Stored and enabled, but not held by the poller |
+| `disabled` | Polling is turned off |
+| `unknown` | The poller could not be asked |
+
+### SNMP test and walk
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `POST /api/devices/{id}/test-snmp` | 200 test result | 400, 404, 500, 502, 504 | live SNMP | 355 | `snmp_tester.go:90` |
+| `POST /api/snmp/test` | 200 test result | 400, 502, 504 | live SNMP | 356 | `snmp_tester.go:119` |
+| `GET /api/devices/{id}/walk?oid=&limit=` | 200 walk result | 400, 404, 500, 502, 504 | live SNMP | 359 | `snmp_walk.go:84` |
+| `POST /api/snmp/walk` | 200 walk result | 400, 502, 504 | live SNMP | 360 | `snmp_walk.go:114` |
+
+These endpoints contact the device by design. `400` means the request or
+credentials were rejected before a reply was possible, `504` that the device did
+not answer in time, and `502` any other failure.
+
+Request body of the two `POST /api/snmp/*` endpoints:
+
+| Field | Notes |
+|---|---|
+| `address` | Required. A port in the address wins over `port` |
+| `snmp_version` | Test defaults to `v2c`. Walk has no default and answers `400` when it is empty |
+| `port` | Default `161` |
+| `community` | SNMPv1 and v2c |
+| `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password` | SNMPv3 |
+| `timeout` | Accepted and ignored |
+| `oid`, `limit` | Walk only |
+
+Test result: `{"success", "message", "device"?, "address"?, "duration",
+"results"?: [{"oid", "name", "type", "value"}], "error"?, "timed_out"?,
+"rejected"?, "sys_descr"?, "sys_name"?, "sys_uptime"?, "sys_contact"?,
+"sys_location"?}`. A test uses a 2 s timeout, 2 retries and an 8 s budget.
+
+Walk result: `{"success", "message"?, "device"?, "address"?, "root", "count",
+"truncated"?, "duration", "varbinds": [{"oid", "name"?, "module"?, "type",
+"value"}], "error"?, "timed_out"?, "rejected"?}`. The default root is `1.3.6.1`.
+The default limit is 500 and larger values are clamped to 20000. The walk budget is
+60 s (`snmp_walk.go:43`), but the server's 15 s write timeout ends the connection
+first. Narrow the root or the limit for a slow device.
+
+### Device MIBs
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `GET /api/devices/{id}/mibs` | 200 `{"direct_mibs", "all_mibs"}` | 400, 500 | storage | 363 | `device.go:221` |
+| `POST /api/devices/{id}/mibs` | 200 assignment result | 400, 500 | storage, poller state, live Prometheus | 364 | `device.go:248` |
+| `DELETE /api/devices/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | 365 | `device.go:341` |
+| `GET /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | 366 | `assignment.go:233` |
+| `PUT /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | 367 | `assignment.go:250` |
+| `GET /api/devices/{id}/mibs/{mibId}/estimate` | 200 estimate | 400, 404, 500 | storage, poller state, live Prometheus | 368 | `mib_cost.go:359` |
+| `GET /api/devices/{id}/mibs/{mibId}/objects` | 200 object plan | 400, 404, 500 | storage, poller state, live Prometheus | 369 | `mib_objects.go:278` |
+
+- `direct_mibs` are assigned to the device. `all_mibs` adds those from its
+  profiles. Each entry is a MIB with an `assignment`. An unknown device gives
+  empty lists.
+- `POST` takes `{"mib_id"}` and returns `{"mib", "device", "objects", "pollable",
+  "unresolved", "series", "warning"?}`.
+- Assignment: `{"enabled", "include_oids"?, "exclude_oids"?, "include_names"?,
+  "exclude_names"?, "max_oids"?}`.
+- Estimate: `{"mib", "device", "series", "scalars", "columns", "instances",
+  "exact", "explanation"}`. `exact` is true when the count came from Prometheus.
+- The object plan is *paged* and accepts `polled=true|false`. It returns
+  `{"device_id", "device", "mib_id", "mib", "assignment", "source", "total",
+  "polled", "estimate", "objects", "page"?}`. `source` is `device`, `profile` or
+  `default`. Each object is a [MIBObject](#mibs) plus `kind`, `polled`, `reason` and `series`.
+- Writes push the new module list to the poller. A push failure is not reported.
+
+### Device profiles
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `GET /api/devices/{id}/profiles` | 200 `{"profiles": [Profile]}` | 400, 500 | storage | 372 | `device.go:358` |
+| `POST /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | 373 | `device.go:346` |
+| `DELETE /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | 374 | `device.go:352` |
+
+### Profiles
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `GET /api/profiles` | 200 `{"profiles": [Profile]}` | 500 | storage | 377 | `profile.go:14` |
+| `POST /api/profiles` | 201 Profile | 400, 500 | storage | 378 | `profile.go:27` |
+| `GET /api/profiles/{id}` | 200 Profile | 400, 404 | storage | 379 | `profile.go:49` |
+| `PUT /api/profiles/{id}` | 200 Profile | 400, 500 | storage | 380 | `profile.go:67` |
+| `DELETE /api/profiles/{id}` | 204 | 400, 500 | storage | 381 | `profile.go:98` |
+| `GET /api/profiles/{id}/mibs` | 200 `{"mibs"}` | 400, 500 | storage | 384 | `profile.go:116` |
+| `POST /api/profiles/{id}/mibs` | 204 | 400, 500 | storage | 385 | `profile.go:147` |
+| `DELETE /api/profiles/{id}/mibs/{mibId}` | 204 | 400, 500 | storage | 386 | `profile.go:177` |
+| `GET /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | 387 | `assignment.go:272` |
+| `PUT /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | 388 | `assignment.go:289` |
+| `GET /api/profiles/{id}/devices` | 200 `{"devices"}` | 400, 500 | storage | 389 | `profile.go:200` |
+
+- Profile: `{"id", "name", "description", "created_at"}`. Names are unique. A
+  duplicate name, and an unknown ID on update or delete, answer `500`.
+- `POST .../mibs` takes `{"mib_id"}`.
+- Only the assignment `PUT` pushes to the poller. Adding or removing a profile's
+  MIB, and deleting a profile, reach the poller at the next change to the device
+  or the next poller or web UI start.
+- The devices listing returns stored records, without `effective_poll_interval` or `warnings`.
+
+### MIBs
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `POST /api/mibs/import` | 201, or 200 when replaced | 400, 409, 500 | storage | 395 | `mib_import.go:146` |
+| `GET /api/mibs` | 200 `{"mibs", "page"?}` | 400, 500 | storage; live Prometheus and poller state with `filter=available` | 396 | `mib_handler.go:21` |
+| `GET /api/mibs/{id}` | 200 MIB with objects | 400, 404 | storage | 399 | `mib_handler.go:68` |
+| `DELETE /api/mibs/{id}` | 204 | 400, 500 | storage | 400 | `mib_handler.go:125` |
+| `PUT /api/mibs/{id}/tags` | 200 `{"mib", "message"}` | 400, 500 | storage | 401 | `mib_import.go:516` |
+| `GET /api/mibs/{id}/tables` | 200 `{"tables"}` | 400, 404, 500 | storage | 402 | `mib_handler.go:152` |
+| `GET /api/mibs/{id}/dashboard?device=` | 200 Dashboard | 400, 404 | storage, live Prometheus | 403 | `mib_handler.go:302` |
+| `GET /api/mibs/{name}` | 200 module detail | 404 | loaded MIB definitions | 406 | `server.go:596` |
+
+- MIB: `{"id", "name", "file_path", "description", "object_count", "tags"?,
+  "imported_at", "refreshed_at"?}`.
+- **List** is *paged* and accepts `tag` and `filter=available`, optionally with
+  `device=<name>`.
+- **Detail** adds `objects` and is *paged* over them. It accepts
+  `pollable=true|false`. It omits `tags` and `refreshed_at`.
+- MIBObject: `oid`, `name`, `type`, `description`, `unit`, `pollable`, `access`,
+  `status`, `display_hint`, `enum_values`, `is_scalar`, `is_column`, `is_table`,
+  `is_index`, `table_oid`, `index`.
+- **Import** is multipart with the MIB in `file` (10 MB maximum) and optional
+  `tags`. `replace=true` replaces an imported module; without it a module already
+  present answers `409`. The response is `{"mib", "replaced", "unresolved",
+  "unresolved_imports", "untyped", "message"}`.
+- **Delete** also removes the module's assignments. It is not pushed to the poller.
+- **Tags** takes `{"tags": []}` and replaces the list.
+- **Tables**: `{"table_oid", "table_name", "entry_oid", "entry_name",
+  "index_column"?, "columns": [MIBObject]}`. The order of tables is not defined.
+
+### Dashboards
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `POST /api/dashboards/generate` | 200 Dashboard | 400, 404 | storage, live Prometheus | 409 | `dashboard_gen.go:125` |
+| `GET /api/devices/{id}/dashboard` | 200 Dashboard | 400, 404, 500 | storage, live Prometheus | 410 | `dashboard_gen.go:168` |
+
+`generate` takes `{"device_id", "mib_ids": [], "title"?}`. The device route covers
+every assigned MIB and answers `400` when there is none.
+
+Dashboard: `{"device", "mib"?, "title", "panels", "tables"?, "mibs", "warnings",
+"catalog_unavailable"?}`.
+
+- Panel: `id`, `title`, `type` (`line`, `rate`, `state` or `text`), `metric`,
+  `query`, and optionally `module`, `object`, `oid`, `kind`, `unit`,
+  `description`, `series_labels`, `index_labels`, `enum`, `value_label`.
+- MIB entry: `mib`, `reporting`, `charts`, `undescribed`?, `note`?.
+
+### Metrics
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `POST /api/metrics/query` | 200 series array | 400, 500 | live Prometheus | 413 | `metrics.go:121` |
+| `POST /api/metrics/instant` | 200 `{"metrics"}` | 400, 500 | live Prometheus | 414 | `server.go:682` |
+| `POST /api/metrics/system-info` | 200 `{"device", "timestamp", "values"}` | 400, 500 | live Prometheus | 415 | `metrics.go:46` |
+
+- **query** takes `{"metric", "time_range"}`, or `start` and `end` in RFC 3339,
+  both required together. It returns a bare array of
+  `{"metric", "labels", "values": [[timestamp, value]]}`.
+
+  | `time_range` | Step |
+  |---|---|
+  | `6h`, and any unknown value | 30 s |
+  | `1d`, `24h` | 1 min |
+  | `7d`, `1w` | 5 min |
+  | `30d`, `1M` | 15 min |
+  | `365d`, `1y` | 1 h |
+
+- **instant** takes `{"query"}`, any PromQL expression.
+- **system-info** takes `{"device", "fields"?}`. A device with no data answers
+  `200` with empty `values`.
+
+### Alarms and learned tables
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `GET /api/alarms` | 200 | none | memory | 392 | `alarms.go:52` |
+| `GET /api/learned-tables` | 200 `{"tables", "stats"}` | 500, 502 | poller state | 418 | `server.go:802` |
+
+Alarms: `{"alarms": [{"id", "rule", "severity", "summary"?, "description"?,
+"device"?, "labels"?, "value", "since"}], "count", "configured", "unevaluated"?}`.
+
+### Configuration
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| `GET /api/config/export` | 200 attachment | 400, 500 | storage | 337 | `config.go:63` |
+| `POST /api/config/import` | 200 import report | 400, 409, 500 | storage, then poller when applied | 338 | `config.go:145` |
+| `GET /api/poller/config` | 200 poller configuration | 500 | storage | 333 | `poller_config.go:96` |
+
+- **Export** accepts `format=bundle` (default, gzip tar) or `json`, and
+  `mibs=all` (default) or `referenced`. The header
+  `X-Netmon-Missing-MIB-Sources` lists modules whose source file is missing.
+  SNMPv3 fields are not exported.
+- **Import** takes the raw file, or multipart field `file`. It is a dry run
+  unless `apply=true`. The upload limit is 64 MB. A missing MIB answers `409` with
+  kind `missing_mibs`. Error kinds: `bundle`, `schema`, `validation`,
+  `mib_import` (`400`); `storage`, `safety_export` (`500`).
+- Import report: `{"applied", "schema_version", "changed", "counts", "mibs",
+  "profiles", "devices", "safety_export"?}`.
+- **Poller configuration** is what the poller reads at start:
+  `{"devices", "mib_modules", "version"}`. See [CONFIG_SYNC.md](../CONFIG_SYNC.md).
+
+The procedure is in [config-export-import/user.md](../config-export-import/user.md).
+
+### WebSocket
+
+`GET /ws` (`internal/webui/api/websocket.go:25`) streams instant query results.
+Source: live Prometheus, once per round. A round runs every
+`webui.stream_interval` seconds, default 5. Any origin is accepted. A FIPS build
+answers `501` with `{"error", "reason", "alternative"}`
+(`internal/webui/api/websocket_fips.go:14`).
+
+| Direction | `type` | Fields |
+|---|---|---|
+| client | `subscribe`, `unsubscribe` | `queries`, `supports` (`["all_steady"]`) |
+| client | `resync` | `queries`. Asks for full snapshots |
+| server | `metric_snapshot` | `query`, `metrics`, `seq` |
+| server | `metric_delta` | `query`, `delta` (`changed`, `removed`), `seq`, `base_seq` |
+| server | `metrics_unchanged` | `queries`, or `all_steady` for clients that support it |
+| server | `error` | `error`, `query` |
+
+Every server message carries `timestamp`. A metric is `{"metric", "value",
+"timestamp"}`. A client holding a sequence other than `base_seq` must discard the
+delta and send `resync`. A client may hold 2048 subscriptions.
+
+### Static UI
+
+`/` serves the browser UI when its assets are present.
+
+## Poller control API
+
+Routes are registered in `cmd/go-netmon/main.go`. The Route column gives the line
+there. Device handlers are in `internal/api/poller_control.go`.
+
+| Method and path | Success | Errors | Source | Route | Handler |
+|---|---|---|---|---|---|
+| any `/health` | 200 `{"status", "version"}` | none | constant | 306 | inline |
+| `GET /api/poller/devices` | 200 `{"devices", "count"}` | none | memory | 318 | line 238 |
+| `POST /api/poller/devices` | 201 | 400, 409, 500 | memory | 318 | line 86 |
+| `PUT /api/poller/devices/{name}` | 200 | 400, 500 | memory | 330 | line 140 |
+| `DELETE /api/poller/devices/{name}` | 200 `{"message", "device"}` | 404 | memory | 330 | line 205 |
+| `GET /api/poller/devices/{name}/status` | 200 DeviceStatus | 404 | memory | 330 | line 283 |
+| any `/api/devices` | 200 `{"devices": <count>}` | none | configuration file | 353 | inline |
+| any `/api/oid-learner/tables` | 200 `{"tables", "stats"}` | none | memory | 360 | inline |
+| `POST /api/dashboards/generate` | 200 `{"success", "dashboards", "output_dir", "duration"}` | 405, 500 | MIB storage; writes files | 314 | `cmd/go-netmon/dashboard_handler.go:31` |
+| any `/api/dashboards/list` | 200 `{"modules", "count"}` | 500 | MIB storage | 315 | `cmd/go-netmon/dashboard_handler.go:98` |
+
+No poller endpoint contacts a device during the request. `/api/devices` returns
+only the number of enabled devices in the configuration file.
+
+Registration body:
+
+| Field | Notes |
+|---|---|
+| `name`, `address` | Required |
+| `snmp_version` | `1`, `2c` or `3` |
+| `community` | Required for `1` and `2c` |
+| `username` | Required for `3` |
+| `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password` | SNMPv3 |
+| `poll_interval` | Seconds, 0 or more. `0` uses the poller's default |
+| `profile` | Default `default` |
+| `modules`, `module_filters` | MIB modules to poll, and filters keyed by module |
+| `enabled`, `tags` | `enabled` does not stop registration: the device is polled either way |
+
+- **POST** answers `409` for a name already being polled. The web UI treats that
+  as success.
+- **PUT** removes the device, then adds the new definition. It adds a device that
+  was not held. The name in the body must match the path. If the add fails, the
+  device is left unpolled.
+- Registrations are held in memory only.
+
+### DeviceStatus
+
+| Field | Type | Notes |
+|---|---|---|
+| `name` | string | |
+| `connected` | boolean | |
+| `last_poll_time` | timestamp | Zero time when never polled |
+| `last_poll_success` | boolean | |
+| `last_error` | string | Omitted when empty |
+| `metrics_collected` | integer | |
+| `poll_interval` | string | Go duration |
+| `tags` | object | Omitted when empty |
+| `unreachable` | boolean | The device answered nothing |
+| `consecutive_failures` | integer | Omitted when zero |
+| `next_poll_time` | timestamp | Omitted until the first poll is recorded |
+
+### Metrics listener
+
+A separate listener, `0.0.0.0:9100` by default, serves Prometheus metrics on
+every path (`cmd/go-netmon/main.go:278`).

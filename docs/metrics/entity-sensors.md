@@ -1,347 +1,153 @@
-# Entity Sensors and Optical DOM
+# Entity sensors and optical DOM
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-How go-netmon collects physical sensor readings — optical transmit and receive
-power, temperature, voltage, current, fan speed — and why the number it exports
-is not the number the device put on the wire.
+How go-netmon turns physical sensor readings (optical power, temperature,
+voltage, current, fan speed) into correct values. The code is
+`internal/metrics/entity_sensor.go` and `entity_sensor_poll.go`.
 
-## The problem
+## Collection
 
-An entity sensor reports its reading as three separate SNMP objects:
+| MIB | Table | Needed for |
+|---|---|---|
+| `CISCO-ENTITY-SENSOR-MIB` | `entSensorValueTable`, `.1.3.6.1.4.1.9.9.91.1.1.1.1` | Cisco devices |
+| `ENTITY-SENSOR-MIB` | `entPhySensorTable`, `.1.3.6.1.2.1.99.1.1.1` | agents that implement RFC 3433 |
+| `ENTITY-MIB` | `entPhysicalTable`, `.1.3.6.1.2.1.47.1.1.1.1` | the name of each sensor |
 
-| Object | What it is |
-| --- | --- |
-| `entPhySensorValue` / `entSensorValue` | an integer |
-| `entPhySensorScale` / `entSensorScale` | an SI prefix, as an enum (`yocto(1)` … `units(9)` … `yotta(17)`) |
-| `entPhySensorPrecision` / `entSensorPrecision` | how many of the integer's low digits are fractional (`-8..9`) |
+Assign these modules to the device. No sensor is collected without them.
+Assigning both sensor modules is safe: a device answers `NoSuchObject` for the
+table it does not implement.
 
-None of them means anything alone, and two switches can encode the same
-quantity completely differently. Both of these are real device walks:
+## Decoding
 
-- A Nexus 9000 at **-7.328 dBm** puts **-7328** on the wire, with scale
-  `milli(8)` and precision `0`.
-- A Catalyst C9300 at **-7.5 dBm** puts **-75** on the wire, with scale
-  `units(9)` and precision `1`.
-
-Exported as read, those links would be published as **-7328 dBm** and
-**-75 dBm** in a metric whose unit is dBm; read with each other's encoding they
-would be out by a factor of a thousand and of ten. Every one of those is a
-number that looks like a reading, graphs like a reading, and is wrong. That is
-worse than collecting nothing, so a reading this stack cannot interpret is
-dropped and counted rather than published.
-
-## The arithmetic
-
-`internal/metrics/entity_sensor.go`:
+A sensor reports an integer, a scale and a precision:
 
 ```
-quantity = value × 10^(scale exponent for the source MIB) ÷ 10^(fractional digits)
+quantity = value * 10^(scale exponent) / 10^(fractional digits)
 ```
 
-**Scale** is the arithmetic ladder `3 × (scale − 9)` — a thousand per step,
-`units(9)` at `10^0` — for fifteen of the seventeen values in both MIBs. Values
-**14 and 15 depend on which module declared the column**, and reading one
-module's value with the other's semantics is a thousand-fold error:
+For example, `-7328` with scale `milli(8)` and precision 0 is -7.328. `-75` with
+scale `units(9)` and precision 1 is -7.5.
 
-| | scale 14 | scale 15 |
-| --- | --- | --- |
-| `ENTITY-SENSOR-MIB` (as corrected) | `10^15` | `10^18` |
-| `CISCO-ENTITY-SENSOR-MIB` | `10^18` | `10^15` |
+### Scale
 
-RFC 3433 as published reads `exa(14), -- 10^15` and `peta(15), -- 10^18`, which
-is backwards from SI — peta is `10^15` and exa is `10^18`. **RFC 3433 erratum
-2008 (status: Verified, editorial, verified by Dan Romascanu, one of the RFC's
-own authors) corrects the labels, not the annotations**: it replaces them with
-`peta(14), -- 10^15` and `exa(15), -- 10^18`. Each enum value keeps the
-exponent already printed beside it, and the misordered SI names are what gets
-fixed — so the standard table is the plain arithmetic ladder throughout.
+The exponent is `3 * (scale - 9)` for scales 1 to 17, with one exception
+(`Exponent`, `entity_sensor.go:229`):
 
-Cisco did the opposite when it wrote its own copy: it kept the original label
-order and moved the exponents to match the names, so its value 14 is `10^18`.
-The two modules therefore disagree on what the integer 14 means, and since the
-integer is what crosses the wire, the reading's source table has to travel with
-its scale. It does: `entitySensorOIDPart` reports which table matched,
-`sensorMetadata` stores it paired with the scale, and the two are only ever set
-together.
+| Module | Scale 14 | Scale 15 |
+|---|---|---|
+| `ENTITY-SENSOR-MIB` | 10^15 | 10^18 |
+| `CISCO-ENTITY-SENSOR-MIB` | 10^18 | 10^15 |
 
-> **A warning for whoever revisits this.** There is a seductive argument that
-> both modules mean the same thing: both TEXTUAL-CONVENTIONs describe
-> themselves as SI prefix tables, RFC 3433's carries a `REFERENCE` to SI
-> Spec. Publ. 330, an SMI `--` is a non-normative comment, and therefore the
-> labels are authoritative and the annotations are the typo. It has been
-> believed here twice and it is wrong — the IETF's own correction goes the
-> other way. Collapsing this to one uniform table scales a standards-compliant
-> agent's scale 14 as `10^18` instead of `10^15`, silently and a thousand-fold
-> high. `TestSensorScaleExponentDiffersOnlyAtFourteenAndFifteen` fails
-> immediately if anyone tries.
+The modules disagree on these two values. RFC 3433 erratum 2008 corrects the
+names `peta` and `exa` in the standard module and keeps the exponents. Do not
+merge the two tables: a merged table is wrong by a factor of 1000 for one of the
+modules. `TestSensorScaleExponentDiffersOnlyAtFourteenAndFifteen` guards this.
 
-**Precision** only divides when it is positive.
+### Precision
 
-- `1..9` — "the number of decimal places in the fractional part". Divide by
-  `10^precision`.
-- `0` — "not a fixed-point number". The value is the reading.
-- `-8..-1` — "the number of *accurate* digits". This is an accuracy claim, not
-  a scale factor. `CISCO-ENTITY-SENSOR-MIB` settles it with a worked example: a
-  fan measuring 0–10,000 RPM in 100 RPM steps has precision `-2`, scale
-  `units(9)`, and "a SensorValue ranging from 0 to 10000", with "the 10s and 1s
-  digits … always 0". The value is already in RPM. Treating `-2` as a
-  multiplier the way a positive precision is a divisor would publish that fan
-  at 1,000,000 RPM.
+| Precision | Effect (`FractionalDigits`, `entity_sensor.go:283`) |
+|---|---|
+| 1 to 9 | divide by 10^precision |
+| 0 | none |
+| -8 to -1 | none; the value states accuracy, not scale |
 
-A scale outside `1..17`, a precision outside `-8..9`, and the reserved
-`±1000000000` overflow/underflow sentinels each produce a typed error and no
-sample. The sentinels apply to the fixed-point physical types; for `other(1)`,
-`unknown(2)` and `specialEnum(13)` the endpoints are ordinary readings and only
-a value beyond the `Integer32` range is refused (`malformed_value`).
+### Refused values
 
-## Metric names
+A scale or precision outside its range is refused. The values `1000000000` and
+`-1000000000` mean overflow and underflow and are refused, except for `other`,
+`unknown` and `specialEnum`, where they are ordinary readings.
 
-The unit is in the metric name, because a single metric holding dBm, degrees
-and volts at once cannot be aggregated without every query first filtering by
-type — and a query that forgets averages optical power with fan speed.
+A reading that cannot be interpreted is dropped and counted, never published.
 
-| `entSensorType` | Metric |
-| --- | --- |
-| `dBm(14)` | `snmp_entity_sensor_dbm` |
-| `dB(15)` | `snmp_entity_sensor_db` |
-| `celsius(8)` | `snmp_entity_sensor_celsius` |
+## Metrics
+
+The unit is in the metric name.
+
+| Sensor type | Metric |
+|---|---|
 | `voltsAC(3)`, `voltsDC(4)` | `snmp_entity_sensor_volts` |
 | `amperes(5)` | `snmp_entity_sensor_amperes` |
 | `watts(6)` | `snmp_entity_sensor_watts` |
 | `hertz(7)` | `snmp_entity_sensor_hertz` |
-| `rpm(10)` | `snmp_entity_sensor_rpm` |
+| `celsius(8)` | `snmp_entity_sensor_celsius` |
 | `percentRH(9)` | `snmp_entity_sensor_percent` |
+| `rpm(10)` | `snmp_entity_sensor_rpm` |
 | `cmm(11)` | `snmp_entity_sensor_cubic_meters_per_minute` |
-| `other(1)`, `unknown(2)`, `truthvalue(12)`, `specialEnum(13)`, anything undeclared | `snmp_entity_sensor_value` |
+| `dBm(14)` | `snmp_entity_sensor_dbm` |
+| `dB(15)` | `snmp_entity_sensor_db` |
+| `other(1)`, `unknown(2)`, `truthvalue(12)`, `specialEnum(13)`, undeclared | `snmp_entity_sensor_value` |
 
-`voltsAC` and `voltsDC` share the volts metric and stay apart by their
-`sensor_type` label, since both are volts.
-
-`dBm(14)` and `dB(15)` are **not** in either vendored MIB —
-`ENTITY-SENSOR-MIB` is RFC 3433 from 2002, and the vendored
-`CISCO-ENTITY-SENSOR-MIB` predates them too — but they are what a Cisco switch
-answers for a transceiver's optical power. They are named in Go
-(`internal/metrics/entity_sensor.go`) rather than by editing a vendored MIB, so
-the vendored files stay byte-identical to what the vendor ships.
-
-Consumers derive these names through `promname.EntitySensorMetricName`, pinned
-to the exporter's own output by `internal/promname/contract_test.go`. This is
-the one metric family that `promname.MetricName` cannot reach, because its name
-comes from the reading's unit rather than from the MIB object that produced it.
-
-## Labels
+The vendored MIBs do not declare `dBm(14)` and `dB(15)`. They are defined in Go,
+so the vendored files stay unchanged.
 
 | Label | Source |
-| --- | --- |
-| `device` | the polled device's name |
+|---|---|
+| `device` | the device's name |
 | `oid` | the instance OID of the value column |
-| `entphysicalindex` | the `entPhysicalIndex` the reading was read at |
-| `entphysicalname` | `entPhysicalName`, falling back to `entPhysicalDescr` |
-| `sensor_type` | the `EntitySensorDataType` label, e.g. `dBm`; `unrecognized` for any value neither MIB declares |
+| `entphysicalindex` | the sensor's `entPhysicalIndex` |
+| `entphysicalname` | `entPhysicalName`, or `entPhysicalDescr` when it is empty; absent without `ENTITY-MIB` |
+| `sensor_type` | the declared type name, or `unrecognized` |
 
-`entphysicalname` is what makes a reading identifiable: `entPhysicalIndex 3001`
-means nothing on its own, `Ethernet1/3 Transceiver Receive Power Sensor` is the
-port. It is absent when the device was polled without **ENTITY-MIB**, since an
-empty Prometheus label and a missing one are the same series; that case
-increments `gonetmon_entity_sensor_unnamed_total`.
+Device tags are added and cannot replace these labels.
 
-`sensor_type` does not follow the index-label convention of naming the MIB
-object, because the object is `entPhySensorType` in one MIB and `entSensorType`
-in the other and a device may answer either.
+The raw value columns `entPhySensorValue` and `entSensorValue` are not exported,
+because the number is wrong without its scale. The type, scale, precision and
+status columns are exported as ordinary readings.
 
-Device tags are merged in the usual way and can never overwrite these
-([sample-labels.md](sample-labels.md)).
+## Metadata is bounded by the poll
 
-## The raw value column is not exported
+There is no cache. The type, scale, precision, status and name of a reading all
+come from the poll that returned the reading (`observeEntitySensors`,
+`entity_sensor_poll.go:127`). The metadata in memory is therefore bounded by
+what the device answered in that poll, and a reused `entPhysicalIndex` never
+inherits the scale or name of an earlier sensor.
 
-`entPhySensorValue` and `entSensorValue` are the only readings whose raw sample
-is **suppressed** rather than supplemented: the wrong number must not reach
-Prometheus under any name. The other four columns — type, scale, precision and
-status — are still exported as ordinary readings. They are enumerations rather
-than measurements, they are correct as integers, and an operator diagnosing a
-mis-scaled reading needs to see them.
+Metadata is keyed by module and index, so a reading never uses the other
+module's scale. Names are keyed by index, because `ENTITY-MIB` has one table.
 
-## What is collected, and from where
+When the walk of a metadata column fails, the readings of that poll are dropped
+and counted. When the walk of `ENTITY-MIB` fails, they are published without a
+name.
 
-| MIB | Table | Needed for |
-| --- | --- | --- |
-| `CISCO-ENTITY-SENSOR-MIB` | `entSensorValueTable` (`.1.3.6.1.4.1.9.9.91.1.1.1.1`) | **all readings on Cisco hardware** |
-| `ENTITY-SENSOR-MIB` | `entPhySensorTable` (`.1.3.6.1.2.1.99.1.1.1`) | readings on standards-compliant non-Cisco agents |
-| `ENTITY-MIB` | `entPhysicalTable` (`.1.3.6.1.2.1.47.1.1.1.1`) | the `entphysicalname` join |
+## Dropped readings
 
-**On Cisco hardware the standard table is not the one with the readings.**
-Both a Nexus 9000 and a Catalyst C9300 answer the Cisco
-table and return `No Such Object` for every column of
-`.1.3.6.1.2.1.99.1.1.1` — NX-OS and IOS-XE alike. Cisco shipped its own copy of
-this table before RFC 3433 existed and never moved off it. Assign
-`CISCO-ENTITY-SENSOR-MIB` to any Cisco device; the standard module is for
-everyone else.
+A reading is published only when its status is `ok(1)`. A missing status is
+refused, because the column is mandatory in both MIBs.
 
-Both sensor tables are `INDEX { entPhysicalIndex }` and number their first five
-columns identically, so one decoder reads both, and assigning both is harmless:
-a device that does not implement one answers `NoSuchObject` for every column of
-it and teaches the cache nothing.
+`gonetmon_entity_sensor_dropped_total{device,reason}` counts each drop. The
+reasons are a closed set:
 
-An agent that implements **both** is handled properly rather than merely
-tolerated. Because the two tables share the `entPhysicalIndex` namespace, such
-an agent describes the same physical sensor at the same index in each — using
-each module's own enum for the quantity, since `10^18` is scale 14 in Cisco and
-scale 15 in the standard module. Sensor metadata is therefore cached by
-**(module, `entPhysicalIndex`)**, not by index alone: a reading resolves the
-metadata written by the module it was read from, and nothing else. A reading
-whose own module described nothing does not resolve at all and is dropped as
-`missing_metadata` — the correct outcome, since scaling it with the other
-module's metadata is exactly the thousand-fold error this design prevents.
+| Reason | Cause |
+|---|---|
+| `missing_metadata` | the reading's own module described nothing at this index |
+| `missing_type`, `missing_scale`, `missing_precision`, `missing_status` | that column is absent |
+| `missing_reading` | the value column has no value |
+| `invalid_scale`, `invalid_precision` | the value is out of range |
+| `overflow`, `underflow` | the device reported the sentinel |
+| `malformed_value` | the value is not a valid integer reading |
+| `status_unavailable` | the agent cannot read the sensor now |
+| `status_nonoperational` | the agent considers the sensor broken |
+| `status_unknown` | any status the MIBs do not declare |
 
-Entity *names* are still keyed by index alone. `entPhysicalName` comes from
-ENTITY-MIB's single `entPhysicalTable`, which both sensor modules index into,
-so the name of physical entity 3001 is one fact regardless of which module
-described its sensor.
+`unknown` is the fallback for an error with no reason. `sensor_type` is also a
+closed set. A device therefore cannot create series by answering new values.
 
-**These modules have to be assigned to the device.** Collection is driven by the
-per-device MIB assignments in `internal/webui/storage`, not by a profile
-default: nothing here changes what an existing device polls. A switch with no
-entity sensor module assigned reports no sensors, exactly as before.
+`gonetmon_entity_sensor_samples_total` counts published readings and
+`gonetmon_entity_sensor_unnamed_total` counts published readings without a name.
 
-## Nothing outlives its poll
+## Queries
 
-There is no cache. `internal/metrics/entity_sensor_poll.go` is a pure function
-of one poll's results, and everything a reading needs — its type, scale,
-precision, status **and** its `entPhysicalName` — comes from the poll the
-reading arrived in.
+```promql
+snmp_entity_sensor_dbm{device="core-01",entphysicalname=~".*Receive.*"}
+snmp_entity_sensor_dbm - snmp_entity_sensor_dbm offset 7d
+```
 
-The reason is the same for the numbers and for the label. The only data
-provably describing the same hardware as a reading is data that arrived with
-it. Anything carried across polls is a bet that the hardware did not change in
-between, and when an `entPhysicalIndex` is reused nothing in the protocol says
-it did: a same-type sensor swap changes no column the collector can see, and
-for a transceiver `entPhysicalName` is the **port**, so swapping the optic
-leaves the name identical.
+## Tests
 
-This was arrived at in two steps, and the second is worth recording because the
-first looked sufficient. Metadata was made per-poll to stop a reused index
-being scaled by a previous sensor's precision. Names were kept, on the
-reasoning that a stale name *mislabels* rather than *mis-scales* and is
-therefore the lesser harm. It is lesser, and it is still a confident lie: an
-operator reading `Ethernet1/3 Rx Power` for a sensor that is now `Ethernet1/5`
-acts on it exactly as readily as on a wrong number. By this document's own
-standard an obvious gap beats a plausible falsehood, so an **unnamed** reading
-with `gonetmon_entity_sensor_unnamed_total` incrementing is the better outcome.
-
-**Nothing is lost by refusing to remember.** A poll is atomic here:
-`internal/poller` resolves every assigned module into one OID set, walks them
-all in one cycle, accumulates the results into one slice and exports it in a
-single call. So ENTITY-MIB's names arrive in the same poll as the sensor
-columns whenever ENTITY-MIB is assigned, and when it is not there are no names
-to remember. The only case a cache ever covered was a cycle in which one
-module's walk failed while another's succeeded — and that cycle now exports
-readings that are unnamed, or no readings at all if it was a metadata column
-that failed, and recovers on the next cycle.
-
-What this buys beyond correctness: no shared state, so no lock, no
-copy-on-write, no eviction policy, and no bound to choose. A poll's maps are
-bounded by the poll.
-
-## Self-instrumentation
-
-A refusal to publish is a deliberate silence, and an uncounted silence cannot
-be told from a collector that was never wired up.
-
-| Metric | Meaning |
-| --- | --- |
-| `gonetmon_entity_sensor_samples_total{device,sensor_type}` | readings scaled and exported |
-| `gonetmon_entity_sensor_dropped_total{device,reason}` | readings not exported, by cause |
-| `gonetmon_entity_sensor_unnamed_total{device}` | exported readings with no entity name — ENTITY-MIB is not assigned |
-
-Both the `reason` label above and the `sensor_type` label on readings are
-**closed sets**. `sensor_type` is derived from an `EntitySensorDataType` the
-device chose, so every value neither MIB declares collapses to the single label
-`unrecognized` — not `unknown`, which is a declared type of its own meaning
-"arbitrary, relative numbers". The exact integer stays in diagnostics.
-`TestEntitySensorTypeLabelsStayBounded` pins it by giving one device 4
-undeclared types and another 400 and requiring the same label set.
-
-`reason` is one of `missing_metadata`, `missing_type`, `missing_scale`,
-`missing_precision`, `missing_status`, `missing_reading`, `invalid_scale`,
-`invalid_precision`, `overflow`, `underflow`, `malformed_value`,
-`status_unavailable`, `status_nonoperational`, `status_unknown`.
-
-**That set is closed, and deliberately so.** The reason for a status drop is
-derived from an `Integer32` the device chose, so every status outside the two
-the MIBs declare collapses to the single `status_unknown` rather than becoming
-its own label value. A device answering a fresh status each poll would
-otherwise mint one Prometheus time series per response, on the very counter
-that exists to report devices behaving badly. The exact status stays in the
-error message, which is where someone diagnosing one sensor looks.
-`TestEntitySensorDropReasonsStayBounded` pins it by sweeping 6 and then 400
-distinct statuses and requiring the same label set from both.
-
-A reading is published only when the sensor reports `ok(1)`.
-`unavailable(2)` means the agent cannot presently read the sensor and
-`nonoperational(3)` means it believes the sensor is broken; in both cases the
-value column still holds a number that is not a measurement. The status column
-itself is still exported, so a broken sensor is visible as data rather than
-only as a gap.
-
-**A sensor that reports no status at all is also not published**, and is
-counted as `missing_status`. The column is mandatory in both MIBs, so an agent
-omitting it is non-conforming and its readings are unvalidated. An earlier
-version published them, on the reasoning that refusing would drop a whole table
-over one absent column; on the devices it was tested against none omits it —
-two distribution switches return a status row for all 104 of their sensors and
-an access switch for all 13 — so the leniency defended nobody and left a
-fail-open in the one path whose premise is that an unvalidated number is worse
-than no number.
-
-## Querying
-
-Current optical power per port:
-
-    snmp_entity_sensor_dbm
-
-Receive power on one link, over time:
-
-    snmp_entity_sensor_dbm{device="access-01", entphysicalname=~".*Te1/1/1.*Receive.*"}
-
-Drift from a week ago — the signal that would have caught the access-01
-fusion splice, which ran 5.9 dB out of spec for over a month while carrying
-production traffic with zero CRC errors and never going down:
-
-    snmp_entity_sensor_dbm - snmp_entity_sensor_dbm offset 7d
-
-Alerting and thresholds are out of scope here.
-
-## Verification
-
-`internal/metrics/entity_sensor_dom_test.go` runs the varbinds the production
-switches actually put on the wire through the real conversion path. Every row
-was captured by `snmpwalk` rather than derived from the dBm figures, so an
-encoding invented to match a known answer cannot pass.
-
-The two families differ by **scale**, not by precision, and between them they
-exercise both halves of the arithmetic against real encodings — the scale
-ladder on one and the fixed-point divisor on the other.
-
-| Device | Port | Direction | Scale | Precision | Raw | dBm |
-| --- | --- | --- | --- | --- | --- | --- |
-| dist-01 | Eth1/3 | Tx | `milli(8)` | 0 | -1163 | -1.163 |
-| dist-01 | Eth1/3 | Rx | `milli(8)` | 0 | -7328 | -7.328 |
-| dist-02 | Eth1/3 | Tx | `milli(8)` | 0 | -30 | -0.03 |
-| dist-02 | Eth1/3 | Rx | `milli(8)` | 0 | -6420 | -6.42 |
-| access-01 | Te1/1/1 | Tx | `units(9)` | 1 | -14 | -1.4 |
-| access-01 | Te1/1/1 | Rx | `units(9)` | 1 | -75 | -7.5 |
-| access-01 | Te1/1/2 | Tx | `units(9)` | 1 | -2 | -0.2 |
-| access-01 | Te1/1/2 | Rx | `units(9)` | 1 | -69 | -6.9 |
-
-The test pins the dBm column — what these varbinds must decode to — and not the
-switch CLI. Optical power drifts by a few tenths of a dB between samples, so a
-CLI-pinned assertion would flap on healthy hardware. The issue's CLI figures
-(-1.15 / -7.87 on dist-01, -7.4 on access-01 Te1/1/1 Rx) sit within
-0.5 dB of these, which is drift; a scale or precision error would land a factor
-of ten or a thousand out.
-
-Note also that the two families word `entPhysicalName` differently — the Nexus
-says `Ethernet1/3 Lane 1 Transceiver Receive Power Sensor`, the Catalyst says
-`Te1/1/1 Receive Power Sensor` with no "Transceiver" in it — so the fixture
-quotes each name as walked rather than composing them.
+| Test | Guards |
+|---|---|
+| `TestOpticalDOMMatchesMeasuredValues` | real device encodings decode to the right dBm |
+| `TestEntitySensorDropReasonsStayBounded`, `TestEntitySensorTypeLabelsStayBounded` | the closed label sets |
+| `TestEntitySensorMetadataNeverOutlivesItsPoll`, `TestEntitySensorNameNeverOutlivesItsPoll` | nothing is kept between polls |

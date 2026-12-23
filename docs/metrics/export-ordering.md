@@ -1,107 +1,67 @@
-# Export ordering: what the receiver actually does
+# Export ordering
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-Two different faults are called "out of order" and they behave nothing alike.
-This is the measured behaviour, and how to reproduce it.
+What Prometheus does with samples out of order, and how the exporter avoids
+both kinds of loss. The integration stack pins Prometheus 3.14.0, and the tests
+below state its behaviour.
 
-The integration stack pins Prometheus 3.14.0. The receiver's behaviour is
-version-dependent, so the reproduction asserts it rather than assuming it, and
-names the version when it is surprised.
+## What the receiver does
 
-## Disorder inside one request: accepted, and silently lossy
+| Fault | Answer | Loss |
+|---|---|---|
+| Samples of one series descend inside one request | 200 | all but the newest, with no error |
+| A sample is older than its series' committed head | 400 `out of order sample` | every sample in the request |
 
-A remote-write request whose samples **descend within a series** is not refused.
-Prometheus answers **HTTP 200** and keeps only the newest reading. The response
-says nothing; only `prometheus_tsdb_out_of_order_samples_total`, on the
-receiver, records that anything happened.
+In the first case the receiver compares each sample with the committed head,
+which does not move until the request commits. Only
+`prometheus_tsdb_out_of_order_samples_total` on the receiver records the loss.
 
-The cause is in the receive path. Every sample in one request is staged in a
-single appender and checked against its series' **committed** head, which does
-not move until the request commits. Two readings staged together are therefore
-both acceptable when checked, and the loser is discarded at commit — which does
-not fail.
+The second behaviour depends on the Prometheus version.
+`refusalCommitsTheRest` in `test/integration/ordering_test.go` holds the
+expected result per version, and an unlisted version fails the test.
 
-This is what `orderedSamples` prevents. It is not protecting against a 400; it
-is protecting against loss that nothing downstream can see.
+## What the exporter does
 
-## A reading behind its head: refused, and what the refusal costs
+- It sorts each batch by series and time before it splits the batch into
+  requests.
+- `partition` (`internal/metrics/sender.go:312`) removes the samples the
+  endpoint has already moved past, so one stale sample does not cost the
+  request.
+- One sender goroutine sends all device samples, so two requests with device
+  samples are never in flight together. The metric catalog is written by a
+  second goroutine and shares no series with them; see
+  [architecture.md](architecture.md#writers).
 
-A reading offered **after a newer one for its series has been committed** cannot
-be staged at all: the check has something to compare it against. The request is
-refused with `400: out of order sample`. What happens to the rest of it depends
-on the receiver's major version:
+The exporter knows only the heads it wrote itself. After a restart, or after its
+table of 50000 series is cleared, it cannot detect a stale sample until it has
+sent that series again.
 
-- **Prometheus 2.45.0** returned on the first failure and rolled the appender
-  back, so **every other reading in the request was lost** with it. A retried
-  batch is therefore lethal rather than merely late: once fresher samples for
-  its series have landed, the batch can never be accepted, and each attempt
-  costs everything travelling with it.
-- **Prometheus 3.14.0** (the stack's pin) does the same: `400: out of order
-  sample`, and every good series in the request is lost with it.
+## Counters
 
-The reproduction keys this on the running version (`refusalCommitsTheRest` in
-`test/integration/ordering_test.go`): a pin that changes the behaviour, or one
-nobody has measured, fails the test rather than changing what a 400 costs
-unnoticed.
+| Counter | Meaning |
+|---|---|
+| `gonetmon_export_repaired_order_total` | samples that arrived out of order and were sorted; nothing is lost. The usual cause is two overlapping polls of one device |
+| `gonetmon_export_out_of_order_total` | samples the endpoint would refuse: behind the head, or a different value at the same instant |
+| `gonetmon_export_dropped_samples_total{reason="superseded"}` | those samples, dropped before the request |
+| `gonetmon_export_dropped_samples_total{reason="rejected"}` | samples lost to a refusal the exporter did not predict |
 
-Two things in the exporter follow from it:
+Each publishes 0 from the first scrape.
 
-- `partition` (`internal/metrics/sender.go`) holds back readings the endpoint
-  has already moved past, so they are dropped by name — `reason="superseded"` —
-  instead of being offered in a request that would then discard everything else
-  in it.
-- one sender goroutine owns the endpoint, so two requests can never be in flight
-  with nothing deciding which arrives first. That ordering is the property the
-  admission check is measured against.
-
-## Reproducing it
+## Tests
 
 ```
 make integration-test-ordering
 ```
 
-Four tests in `test/integration/ordering_test.go`, against the real Prometheus
-in the integration stack. Nothing touches a live device.
+The tests run against the Prometheus of the integration stack and contact no
+device. They build two polls with fixed timestamps and export them in completion
+order, so each run has the same disorder.
 
-| Test | Asks |
+| Test | Proves |
 |---|---|
-| `TestDisorderInsideOneRequestIsDiscardedWithoutASound` | what the receiver does with disorder inside one request |
-| `TestOneReadingBehindTheHeadIsRefusedAtItsMeasuredCost` | what it does with a reading behind its head, and what the refusal costs |
-| `TestOverlappingPollsAreRepairedAndNothingIsLost` | whether the exporter delivers both of two overlapping polls |
-| `TestAPollTheEndpointHasMovedPastIsDroppedNotRetriedForever` | whether a superseded poll is given up on rather than retried |
-
-The disorder is **produced**, not waited for. Two polls of one device are built
-with per-reading timestamps — which is how `snmp.Client` stamps them — so that
-the poll starting first finishes second, and they are exported in completion
-order. That is what the overlap produces; stating it directly makes every run
-drive the same disorder, where racing a real reconfiguration would reproduce it
-only sometimes.
-
-### What it is worth
-
-Both halves fail without their fix. Measured on this stack when the tests were
-written (figures are as recorded then, not re-measured):
-
-- with the per-series sort removed, `TestOverlappingPollsAreRepairedAndNothing
-  IsLost` stores **10 of 20** readings for every one of its 64 series — 640
-  readings gone, with every flush reporting success;
-- with `partition` removed, `TestAPollTheEndpointHasMovedPastIsDroppedNot
-  RetriedForever` turns one late poll into a 400 and 64 samples dropped as
-  `rejected`, instead of 64 dropped by name at no other cost.
-
-This is a separate exercise from `scripts/measure-export-health.sh`, which
-answers "did this deploy break anything" — a different question with a different
-acceptable runtime.
-
-## Counters
-
-| Counter | Means |
-|---|---|
-| `gonetmon_export_repaired_order_total` | readings that arrived out of order for their series and were sorted before sending. The write succeeds. Above zero says something upstream — usually two overlapping polls of one device — is producing one series' readings out of order |
-| `gonetmon_export_out_of_order_total` | readings the endpoint would refuse: behind their series' head, or a different value at an instant it already holds |
-| `gonetmon_export_dropped_samples_total{reason="superseded"}` | those readings, given up on before the request rather than in it |
-| `gonetmon_export_dropped_samples_total{reason="rejected"}` | a batch the endpoint refused for a reason not predicted. Above zero means readings that could have landed were lost with one that could not |
-
-Every child publishes 0 from the first scrape, so absence means the build does
-not have the counter — not that nothing has happened.
+| `TestDisorderInsideOneRequestIsDiscardedWithoutASound` | disorder inside a request loses samples with a 200 |
+| `TestOneReadingBehindTheHeadIsRefusedAtItsMeasuredCost` | the cost of a sample behind the head |
+| `TestOverlappingPollsAreRepairedAndNothingIsLost` | the exporter delivers both of two overlapping polls |
+| `TestAPollTheEndpointHasMovedPastIsDroppedNotRetriedForever` | a superseded poll is dropped, not retried |

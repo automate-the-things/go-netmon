@@ -1,11 +1,12 @@
 # Cutting a release
 
-> **Status: REFERENCE** · Scope: go-netmon
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How a version is cut, tagged and published.
 
 Every release is a tag on `main`, of one of three kinds. `main` takes changes
 only through pull requests, so a release is a pull request too: a release
 target prepares it, merging it is the release, and the workflows tag and
-publish it. Nothing is tagged or published by hand.
+publish it.
 
 | Kind | Tag | Target |
 |---|---|---|
@@ -22,7 +23,7 @@ cutting the next one.
 ## Recording a change
 
 A change never edits `CHANGELOG.md`. It adds a fragment,
-`changelog.d/<issue>-<slug>.md`, holding only its entry under the Keep a
+`changelog.d/<feature>.md`, holding only its entry under the Keep a
 Changelog headings it lands under; [changelog.d/README.md](../../changelog.d/README.md)
 has the format.
 

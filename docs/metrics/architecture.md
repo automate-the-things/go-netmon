@@ -1,0 +1,183 @@
+# Metrics architecture
+
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+How a poll becomes Prometheus series, and how a consumer learns what each
+series means without parsing a MIB. Names, labels and the list of self metrics
+are in [engineering.md](engineering.md).
+
+## Data flow
+
+```
+poll results -> converter -> buffer -> queue -> one sender goroutine -> remote write
+MIB store    -> index     -> catalog emitter (timer) ------------------> remote write
+collector state -> /metrics endpoint, scraped by Prometheus
+```
+
+- The converter (`internal/metrics/table_index_cache.go:897`) names and labels
+  every sample of a poll against one immutable MIB index.
+- The exporter buffers samples and hands them to a queue. One goroutine writes
+  the queue in order (`internal/metrics/sender.go:411`).
+- The catalog emitter runs on its own timer
+  (`internal/metrics/catalog_emitter.go:162`).
+- Metrics about the collector itself are scraped, not remote-written.
+
+## Delivery
+
+| Property | Value | Source |
+|---|---|---|
+| Hand-over to the queue | at `prometheus.batch_size` samples (default 1000), or every `prometheus.flush_interval` (default 10 s) | `internal/config/config.go:109` |
+| Request bound | `batch_size` series and 4 MiB encoded; a larger batch is split | `prometheus.go:431` |
+| Memory bound | 10 batches, at least 100000 samples | `prometheus.go:26` |
+| Age horizon | 6 flush intervals, at least 1 minute | `sender.go:52` |
+| Send timeout | 30 s per batch | `sender.go:48` |
+| Retried | transport errors, 429 and 5xx | `sender.go:23` |
+| Not retried | any other response; the unsent rest of the batch is dropped as `rejected` | `sender.go:23` |
+
+Before a send, `partition` (`sender.go:312`) removes the samples the endpoint
+would refuse: older than the newest accepted sample of their series, or a
+different value at an instant already taken. They are dropped as `superseded`
+and the rest of the batch is sent. Samples out of order inside the batch are
+sorted, not dropped.
+
+The check knows only what this process has sent. It starts empty at every
+process start, and is cleared when it reaches 50000 series
+(`sender.go:309`). Until a series is sent again, a sample older than the
+endpoint's head is not detected, and the endpoint can refuse its whole request.
+See [export-ordering.md](export-ordering.md).
+
+### Writers
+
+The sender goroutine is the only writer of device samples. `SendCatalog`
+(`prometheus.go:844`) is a second writer: the catalog emitter calls it from its
+own goroutine. It writes only the two catalog families, so the two writers never
+share a series. This is tracked in
+[#2](https://github.com/jeremyhahn/go-netmon/issues/2).
+
+A catalog write does not use the buffer or the queue. A refused catalog write
+therefore cannot delay or drop a device sample. It is not counted in
+`gonetmon_exports_total`, and it does not pass the ordering check.
+
+## The metric catalog
+
+Remote write v1 does not deliver metric metadata, so descriptions, units and
+enumerations travel as ordinary series with the constant value 1:
+
+```
+snmp_metric_catalog{
+  metric="snmp_ifInOctets", module="IF-MIB", object="ifInOctets",
+  oid="...", kind="counter", description="...",
+  identity_info_metric="snmp_ifname_info", index_labels="ifindex"
+} 1
+
+snmp_metric_enum{metric="snmp_ifOperStatus", value="1", label="up"} 1
+```
+
+| Label | Meaning |
+|---|---|
+| `metric` | the published metric name; the primary key |
+| `module`, `object`, `oid` | the MIB object; absent for derived families |
+| `unit` | the declared UNITS; absent when the MIB declares none |
+| `kind` | `counter`, `gauge`, `enum`, `string` or `unknown` |
+| `description` | the full DESCRIPTION text |
+| `identity_label` | a label on the series that names the row |
+| `identity_info_metric` | an info metric to join for the row's name |
+| `index_labels` | the row's index labels |
+
+An empty label is omitted. Neither family has a `device` label, so the size of
+the catalog does not depend on the number of devices.
+
+### Rows
+
+There is one row per published name, not per MIB object
+(`internal/metrics/catalog.go:237`):
+
+| Object | Published as |
+|---|---|
+| numeric column or scalar | `snmp_<Name>` |
+| text object | `snmp_<name>_info` |
+| status column with a numeric value | both |
+
+The derived families, `snmp_system_info` and `snmp_entity_sensor_*`, have rows
+too (`catalog.go:337`). When two objects claim one name, the first definition
+wins and `gonetmon_catalog_name_collisions` counts the other.
+
+### Kind
+
+| Kind | Rule (`catalog.go:131`) |
+|---|---|
+| `unknown` | the type did not resolve, usually because an imported module is missing |
+| `enum` | the object has enumeration values |
+| `counter` | `Counter32`, `Counter64`, `TimeTicks` |
+| `string` | text and address types |
+| `gauge` | every other numeric type |
+
+A renderer selects a chart by `kind`. `unit` is optional: a missing unit never
+hides a panel.
+
+### Identity
+
+`identityInfoMetric` (`catalog.go:311`) selects the column that names a row.
+It takes the table's status columns in sorted order, without the enumerated
+ones, and picks the first name that ends in `Name`, then `Descr`, then
+`Description`, then `Alias`. With no match the row has no identity, and a
+renderer uses the index. Entity sensor families use `identity_label`, because
+the name is on the series.
+
+### Scope and emission
+
+- The catalog describes every family the loaded MIBs can produce, not only those
+  this collector published. One emitter can then describe the whole fleet.
+- `prometheus.emit_metric_catalog` designates the emitter. An unset key means
+  false (`internal/config/types.go:142`). `deploy/config.yaml` and
+  `config.example.yaml` set it to true.
+- Set it on exactly one collector. The rows carry no device label, so two
+  emitters would write the same series.
+- The emitter writes at start and then every 2 minutes
+  (`catalog_emitter.go:40`), inside Prometheus's 5-minute lookback. The first
+  failed request ends that emission.
+
+The exporter also records which names reached Prometheus in the last 24 hours
+(`internal/metrics/catalog_registry.go:10`). That set feeds the coverage gauges
+only. It does not limit what the catalog describes.
+
+### Reading the catalog
+
+A consumer makes two reads per family and lets the second win
+(`internal/webui/api/catalog.go`):
+
+1. `last_over_time(snmp_metric_catalog[1h])`, so a missed emission is not
+   visible.
+2. `snmp_metric_catalog`, the rows still being written, laid over the first.
+
+Catalog rows are keyed by `metric`. Enumeration rows are keyed by `metric` and
+`value`.
+
+A MIB reload that changes a label creates a new series. For the length of the
+Prometheus lookback, both the old and the new row answer the second read. The
+consumer then orders the rows on their full label set, so the result is stable
+but can be the old row.
+
+Do not compare rows with `timestamp()` over a range function: Prometheus stamps
+that output with the evaluation time.
+
+### Alerts
+
+`deploy/rules/catalog.yml` holds `MetricCatalogWriteFailing`,
+`MetricCatalogNotBeingPublished` and `MetricCatalogCoverageDropped`. The shipped
+`deploy/prometheus.yml` has no Alertmanager target, so they notify nobody until
+one is configured.
+
+## Entity sensors
+
+Sensor readings are scaled into base units and named after the unit. No sensor
+metadata is kept between polls. See [entity-sensors.md](entity-sensors.md).
+
+## What it does not do
+
+- It has no authentication or TLS setting for the remote-write endpoint
+  (`internal/config/types.go`).
+- It does not persist samples. Samples not delivered when the process stops are
+  lost.
+- It does not elect a catalog emitter.

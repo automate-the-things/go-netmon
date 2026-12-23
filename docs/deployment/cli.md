@@ -1,10 +1,10 @@
 # Deployment — CLI
 
-> **Status: NORMATIVE** · Scope: go-netmon native deployment · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Throughout, `HOST` is the appliance's hostname or address and `USER` is an SSH
-account on it that can `sudo` without a password prompt.
+`HOST` is the appliance's hostname or address. `USER` is an SSH account on it
+that can `sudo` without a password prompt. The appliance is x86-64.
 
 ## 1. `make` targets
 
@@ -45,23 +45,30 @@ deploy.sh --host HOST [options]
 | `--no-start` | `NO_START` | off | Install and enable the units without starting them. |
 | `--dry-run` | `DRY_RUN` | off | Print the plan; change nothing. |
 | — | `SSH_OPTS` | empty | Extra arguments for `ssh`. |
+| — | `WEBUI_READY_TIMEOUT` | `900` | Seconds to wait for the web UI to answer 200. |
 
-Exit status is 0 only if every unit is active afterwards. On failure the last
-30 journal lines of each dead unit are printed to stderr.
+| Exit | Meaning |
+|---|---|
+| 0 | Every unit is active and the web UI answers 200. |
+| 1 | A step failed. The last 30 journal lines of each failed unit go to stderr. |
+| 2 | Usage error. |
+
+A dry run contacts no host. With `--with-prometheus` it still needs the
+Prometheus binary, so run `make prometheus-bin` first.
 
 ```sh
 # First deployment of a self-contained appliance
 make prometheus-bin
-make deploy HOST=monitor.example USER=ops
+make deploy HOST=monitor.example.com USER=ops
 
 # Redeploy new binaries, leaving configuration alone
-make deploy HOST=monitor.example USER=ops
+make deploy HOST=monitor.example.com USER=ops
 
 # Stage everything but leave the services down for a maintenance window
-./scripts/deploy.sh --host monitor.example --user ops --with-prometheus --no-start
+./scripts/deploy.sh --host monitor.example.com --user ops --with-prometheus --no-start
 
 # Deploy against a Prometheus that lives elsewhere
-make deploy HOST=monitor.example USER=ops WITH_PROMETHEUS=
+make deploy HOST=monitor.example.com USER=ops WITH_PROMETHEUS=
 ```
 
 ## 3. `scripts/migrate.sh`
@@ -78,7 +85,20 @@ migrate.sh --host HOST --backup DIR [options]
 | `--remote-backup` | `REMOTE_BACKUP` | off | `DIR` is a path **on the target**; skip the upload. |
 | `--replace` | `REPLACE` | off | Overwrite target data that is already present. |
 | `--keep-going` | `KEEP_GOING` | off | Restore what is present instead of requiring every member. |
-| `--dry-run` | `DRY_RUN` | off | Print the plan; change nothing. |
+| `--dry-run` | `DRY_RUN` | off | Print the plan; change nothing. It reads the target's state over SSH. |
+| — | `SSH_OPTS` | empty | Extra arguments for `ssh`. |
+
+`migrate.sh` stops all three units, restores, and starts them again. It refuses
+to touch a destination that is not empty unless `--replace` is given. A
+`make deploy` starts the services, which creates data, so a migration onto a
+deployed appliance needs `--replace`. The old directories are kept as
+`<dir>.replaced`.
+
+Exit status 0 means the restore finished. It does not mean every unit is
+active; check the unit states it prints.
+
+The uploaded backup stays in `/tmp` on the target. It holds SNMP credentials;
+delete it when the migration is confirmed.
 
 The backup directory is the format `netmon-backup` writes: a `manifest.json`,
 a `checksums.sha256`, and `volumes/*.tar.gz`. Checksums are verified before
@@ -86,14 +106,11 @@ anything is stopped, and again after upload.
 
 ```sh
 # Migrate from a backup on this machine
-make migrate HOST=monitor.example FROM=backups/prod-premigration
+make migrate HOST=monitor.example.com FROM=backups/premigration MIGRATE_ARGS=--replace
 
 # The backup is already staged on the appliance
-./scripts/migrate.sh --host monitor.example \
-    --remote-backup --backup /var/backups/go-netmon-migration/prod-premigration
-
-# Re-run onto an appliance that already holds data
-make migrate HOST=monitor.example FROM=backups/prod MIGRATE_ARGS=--replace
+./scripts/migrate.sh --host monitor.example.com \
+    --remote-backup --backup /var/backups/premigration --replace
 ```
 
 ## 4. Operating the installed services
@@ -116,16 +133,14 @@ services; its own verbs are documented in [../cli.md](../cli.md).
 
 ## 5. Uninstalling
 
-There is no `make uninstall`: removing a monitoring appliance's data is not
-something to make one keystroke away.
+There is no `make uninstall`.
 
 ```sh
 systemctl disable --now go-netmon go-netmon-webui prometheus
 rm /etc/systemd/system/{go-netmon,go-netmon-webui,prometheus}.service
 systemctl daemon-reload
 rm /usr/local/bin/{go-netmon,go-netmon-webui,netmon,netmon-backup,mib-importer,prometheus}
-# Data and configuration are left deliberately. Remove them only when you are
-# certain, and after a backup:
+# Data and configuration are left in place. To remove them, after a backup:
 #   rm -rf /var/lib/go-netmon /var/lib/prometheus /etc/go-netmon
 #   userdel go-netmon && userdel prometheus
 ```

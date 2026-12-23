@@ -1,17 +1,14 @@
 # Logging
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-10-09
+> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-23
 
 `internal/logging` builds the application's `*slog.Logger` from the `logging`
-section of `config.yaml`. Before this package the section was validated but
-never read: `log.Printf("DEBUG: ...")` statements in the web UI and the poller
-fired unconditionally, several hundred lines a second with a dashboard open.
-The tracing in the components listed below is now level-gated, so the default
-level of `info` produces none of it.
+section of `config.yaml`.
 
-One exception remains: `GetMIB` in `internal/webui/provider/provider.go` still
-prints two `DEBUG GetMIB(...)` lines with the standard `log` package,
-regardless of the configured level.
+Not all output obeys this section. Some components still write with the standard
+`log` package, and those lines appear at every level. Examples are the
+exporter's flush messages, and the two `DEBUG GetMIB` lines in
+`internal/webui/provider/provider.go`.
 
 ## Configuration
 
@@ -28,10 +25,10 @@ logging:
 | `level`  | Lowest severity kept. `debug` turns on the tracing below.        |
 | `format` | `json` for machine consumption, `text` for a terminal.           |
 | `output` | `stdout`, or `file` to append to the path in `file`.             |
-| `file`   | Log file path. Required when `output` is `file`; there is no default, because a log landing somewhere the operator did not choose is worse than a startup failure naming the key to set. |
+| `file`   | Log file path. Required when `output` is `file`; there is no default. The file is created with mode 0640. |
 
-All four are validated by `config.Config.Validate`, so a bad value fails at
-startup rather than at the first record.
+All four are validated by `config.Config.Validate`, so a bad value stops
+the start.
 
 ## Use
 

@@ -221,8 +221,8 @@ const (
 ## Architecture
 
 ### Design Documents
-- [MIB Dashboard Redesign](/docs/architecture/mib-dashboard-redesign.md)
-- [Implementation Guide](/docs/architecture/implementation-guide.md)
+- [MIB architecture](/docs/mibs/architecture.md)
+- [Dashboard generation](/docs/dashboard-generation/architecture.md)
 
 ### Implementation Phases
 1. **Phase 1** (CURRENT): Enhanced Parser

@@ -1,6 +1,6 @@
 # go-netmon specification
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-11-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Purpose
@@ -25,30 +25,37 @@ The system overview is [architecture/system-architecture.md](architecture/system
 
 | Feature | Status | Requirements | Detail |
 |---|---|---|---|
-| snmp-polling | shipped | Polls each enabled device on its own interval over SNMPv1, v2c or v3, in parallel across devices. A poll that fails is reported as a failed poll, and an unreachable device is reported as unreachable. One device is owned by one worker at a time. | none |
-| web-ui | shipped | Serves the device, profile and MIB management pages and a live dashboard. The browser subscribes per tab over a WebSocket. A row table drives the charts, and its selection filters every chart. | none |
-| dashboard-generation | shipped | Builds dashboard panels from a device's assigned MIBs and the metric catalog. Resolves MIBs from the directory that holds them. | none |
-| deployment | shipped | Deploys the poller, the web UI and Prometheus as native systemd services onto a host with SSH, sudo and systemd. A unit reports active only when it is serving. Migrates a containerised deployment by copying it, leaving the source untouched. | [docs/deployment/](deployment/) |
-| backup-restore | shipped | Backs up a deployed stack's volumes and config, verifies an archive without changing anything, and restores it. Restore prints its plan unless confirmed, and overwrites a MIB tree only with a second flag. | [docs/operations/](operations/) |
-| devices | in progress | Registers, updates and deletes SNMP devices through the API. Registering a device that is already registered is not a failure. Deleting a device stops its poller before removing it from storage, and reports a failure instead of swallowing it. A device's enabled flag is settable from the UI. | none |
-| mibs | in progress | Imports MIB modules from files, including a file whose name differs from its module name, without reparsing it on every start. A module with unresolved IMPORTS is reported as a typed result, not a successful parse. | none |
-| config-export-import | in progress | Exports devices, profiles and per-assignment rules as one archive and imports it, showing the change before applying it. The export carries the MIB sources, with each source path derived at read time. An export holds credentials and is written mode 0600. | [docs/operations/](operations/) |
-| snmp-credentials | in progress | Holds SNMP credentials in protected memory through go-enclave's interface, not in clear-text process memory. | none |
-| fips | in progress | Builds with the `fips` tag and runs under `fips140=only`. The FIPS profile disables SNMPv1 and v2c and allows SNMPv3 with SHA and AES only. | none |
-| metrics | in progress | Writes samples to Prometheus by remote-write in bounded batches, and one out-of-order sample does not reject a batch. Export counters exist from start, so alerts can fire. The remote-write sender is the only writer to the endpoint. Entity sensor metadata stays bounded by inventory, not history. | [docs/metrics/](metrics/) |
-| api | in progress | Serves device, MIB, profile and monitoring state over HTTP to the web UI and the CLI. Endpoints serve poller-updated state rather than querying devices per request. | none |
-| release | in progress | Cuts alpha, release-candidate and final releases with `make` targets and a release workflow, with changes recorded in `changelog.d`. A release publishes Linux amd64 and arm64 archives (ordinary and FIPS), `SHA256SUMS`, build provenance attestations and multi-arch container images, and every binary reports the version it was built from. | [operations/releasing.md](operations/releasing.md) |
-| ci | in progress | `make security` scans dependencies with trivy as well as the linked standard library. A check's human-readable and machine-readable layers report the same result. | none |
-| testing | in progress | Unit tests need no Docker. The integration suite builds every helper image it uses instead of pulling it, and runs the same Prometheus major version as production. Nothing in the test suites touches a production device; the e2e suite is removed. | none |
+| snmp-polling | shipped | Polls each enabled device on its own interval over SNMPv1, v2c or v3, in parallel across devices. A poll that fails is reported as a failed poll, and an unreachable device is reported as unreachable. An unreachable device is polled less often, up to every 15 minutes, until it answers. One device is owned by one worker at a time. | [snmp-polling/](snmp-polling/engineering.md) |
+| web-ui | shipped | Serves the device, profile and MIB management pages and a live dashboard. The browser subscribes per tab over a WebSocket; FIPS builds have no live stream. A table's row selection filters that table's charts. | [web-ui/](web-ui/) |
+| dashboard-generation | shipped | Builds a device's panels from the metrics it reports and the metric catalog, grouped by assigned MIB. Generates Grafana dashboard files per MIB module from the MIB store. | [dashboard-generation/](dashboard-generation/) |
+| deployment | shipped | Deploys the poller, the web UI and Prometheus as native systemd services onto a host with SSH, sudo and systemd. The web UI unit reports active only when it is serving. Migrates a containerised deployment by copying it, leaving the source untouched. | [deployment/](deployment/) |
+| backup-restore | shipped | Backs up a deployed stack's volumes and config, verifies an archive without changing anything, and restores it. Restore prints its plan unless confirmed, and overwrites a MIB tree only with a second flag. | [operations/backup-restore.md](operations/backup-restore.md) |
+| release | shipped | Cuts alpha, release-candidate and final releases with `make` targets and a release workflow, with changes recorded in `changelog.d`. A release publishes Linux amd64 and arm64 archives (ordinary and FIPS), `SHA256SUMS`, a CycloneDX SBOM, build provenance attestations and multi-arch container images. Every binary reports the version it was built from. | [operations/releasing.md](operations/releasing.md) |
+| alarms | shipped | Raises an alarm in the web UI for each series a configured PromQL rule returns. A rule has a severity and an optional hold time. A rule that cannot be evaluated is reported. | [operations/alarms.md](operations/alarms.md) |
+| snmp-walk | shipped | Tests SNMP access to a device, stored or not. Walks a device's subtree on request, from the CLI or the API, and names each object an imported MIB describes. A walk stops at an object limit. | [operations/walking-a-device.md](operations/walking-a-device.md) |
+| series-cost | shipped | Estimates how many series a MIB adds to a device before it is enabled. The CLI refuses a costly MIB unless confirmed. | [cli.md](cli.md#series-cost) |
+| cli | shipped | The `netmon` command manages devices, MIBs, profiles and configuration through the HTTP API. The Go client in `pkg/client` is public and backs it. | [cli.md](cli.md), [Go client](api/sdk.md) |
+| logging | shipped | Writes structured logs at a configured level, as JSON or text, to standard output or a file. A bad logging setting stops the start. | [logging.md](logging.md) |
+| devices | in progress | Registers, updates and deletes SNMP devices through the API. A device the poller already holds counts as registered. Deleting a device stops its poller before removing it from storage, and reports a failure. A device's enabled flag is settable from the UI and the API. | [devices/](devices/) |
+| startup-sync | in progress | The poller reads its devices and MIBs from the web UI at start, for every SNMP version. Later changes reach it through the poller control API. | [CONFIG_SYNC.md](CONFIG_SYNC.md) |
+| mibs | in progress | Imports MIB modules from files, including a file whose name differs from its module name. A restart parses a module again only when its file has changed. A module with unresolved IMPORTS loads degraded, and the parser, the import API and `netmon mib validate` report it. A module assigned to a device is loaded on demand. | [mibs/](mibs/) |
+| config-export-import | in progress | Exports devices, profiles and per-assignment rules as one archive and imports it, showing the change before applying it. The export carries the MIB sources, with each source path derived at read time. An export holds community strings and is written mode 0600. An import keeps stored SNMPv3 credentials. | [config-export-import/](config-export-import/) |
+| snmp-credentials | in progress | The poller holds SNMP credentials sealed with go-enclave and opens them only during a request. No API response returns a credential, and credentials are encrypted at rest ([#1](../../../issues/1)). | [snmp-credentials/](snmp-credentials/) |
+| fips | in progress | Builds with the `fips` tag and runs under `fips140=only`. Refuses MD5, SHA-1 and DES. Refuses SNMPv1 and v2c, and supports SNMPv3 `authPriv` ([#4](../../../issues/4)). | [fips.md](fips.md) |
+| metrics | in progress | Writes samples to Prometheus by remote write in bounded batches. A sample older than one already sent does not reject its batch. Export counters exist from start, so alerts can fire. One sender is the only writer to the endpoint ([#2](../../../issues/2)). Entity sensor metadata is kept for one poll only. | [metrics/](metrics/) |
+| api | in progress | Serves device, MIB, profile, alarm and configuration state over HTTP to the web UI and the CLI. Endpoints serve poller-updated state rather than querying per request ([#3](../../../issues/3)). Only the SNMP test and walk endpoints contact a device during a request. | [api/](api/) |
+| ci | in progress | `make security` scans dependencies with trivy as well as the linked standard library. Every CI template file is current ([#12](../../../issues/12)). No job path prunes a shared Docker daemon ([#10](../../../issues/10)). | [testing.md](testing.md) |
+| testing | in progress | Unit tests need no Docker. The integration suite builds its volume helper image and runs production's Prometheus major version. Browser specs run against a throwaway stack. No test touches a production device. | [testing.md](testing.md) |
 | docs | in progress | Every page carries a status banner and a `Last verified:` stamp, and the docs index lists every page. SPEC.md and ROADMAP.md agree. | none |
 | qrdb-storage | planned | Moves the store onto go-qrdb as a client, with tenant DEKs and a barrier seal. Shelved. | none |
 
 ## Interfaces
 
-- Web UI and HTTP management API, served by `cmd/webui`; [webui.md](webui.md).
-- Poller control API and Prometheus metrics endpoint, served by `cmd/go-netmon`; [architecture/system-architecture.md](architecture/system-architecture.md).
+- Web UI and HTTP management API, served by `cmd/webui`; [web-ui/](web-ui/), [api/api.md](api/api.md).
+- Poller control API and Prometheus metrics endpoint, served by `cmd/go-netmon`; [api/api.md](api/api.md#poller-control-api).
 - `netmon` CLI, a client of the management API (`cmd/netmon`); [cli.md](cli.md).
-- `mib-importer` tool (`cmd/mib-importer`); [mib-importer.md](mib-importer.md).
+- Go client for the management API (`pkg/client`); [api/sdk.md](api/sdk.md).
+- `mib-importer` tool (`cmd/mib-importer`); [mibs/cli.md](mibs/cli.md).
 - `netmon-backup` tool behind `make backup` and `make restore` (`cmd/netmon-backup`); [operations/backup-restore.md](operations/backup-restore.md).
 - `make deploy` and `make migrate`; [deployment/cli.md](deployment/cli.md).
 
