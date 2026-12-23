@@ -21,11 +21,11 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/gosnmp/gosnmp"
-	"github.com/jeremyhahn/go-netmon/internal/webui/alarm"
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
 	"github.com/jeremyhahn/go-netmon/internal/promname"
 	"github.com/jeremyhahn/go-netmon/internal/testsupport"
+	"github.com/jeremyhahn/go-netmon/internal/webui/alarm"
 	"github.com/jeremyhahn/go-netmon/internal/webui/client"
 	webuistorage "github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
@@ -33,6 +33,10 @@ import (
 // auditDocument holds the endpoint audit. Its route table is what the tests in
 // this file check the server against, so the two cannot drift apart.
 const auditDocument = "../../../docs/api/engineering.md"
+
+// auditHeading opens the section of the web UI's routes. The poller's have a
+// section of their own, which no test walks.
+const auditHeading = "\n## Management API routes\n"
 
 // auditRow is one row of the audit's route table: a route, or one form of a
 // route whose cost depends on what the request asks for.
@@ -54,6 +58,9 @@ type auditCall struct {
 	// answer is text of the fixture's data that the reply must hold. Every
 	// live route has one: a request counted is not yet an answer returned.
 	answer string
+
+	// background marks a route that goes on working after it has replied.
+	background bool
 }
 
 const (
@@ -69,7 +76,7 @@ var auditCalls = []auditCall{
 	{row: "GET /api/poller/config", path: "/api/poller/config"},
 	{row: "GET /api/config/export", path: "/api/config/export"},
 	{row: "POST /api/config/import", path: "/api/config/import", body: "{bundle}"},
-	{row: "POST /api/config/import?apply=true", path: "/api/config/import?apply=true", body: "{bundle}"},
+	{row: "POST /api/config/import?apply=true", path: "/api/config/import?apply=true", body: "{bundle}", background: true},
 
 	{row: "GET /api/devices", path: "/api/devices"},
 	{row: "POST /api/devices", path: "/api/devices", body: strings.Replace(auditDeviceBody, "core-01", "core-02", 1)},
@@ -87,7 +94,7 @@ var auditCalls = []auditCall{
 	{row: "POST /api/snmp/walk", path: "/api/snmp/walk", body: auditDirectSNMPBody, answer: auditSysDescr},
 
 	{row: "GET /api/devices/{id}/mibs", path: "/api/devices/1/mibs"},
-	{row: "POST /api/devices/{id}/mibs", path: "/api/devices/1/mibs", body: `{"mib_id":2}`},
+	{row: "POST /api/devices/{id}/mibs", path: "/api/devices/1/mibs", body: `{"mib_id":1}`, answer: `"series":1000`},
 	{row: "DELETE /api/devices/{id}/mibs/{mibId}", path: "/api/devices/1/mibs/1"},
 	{row: "GET /api/devices/{id}/mibs/{mibId}/assignment", path: "/api/devices/1/mibs/1/assignment"},
 	{row: "PUT /api/devices/{id}/mibs/{mibId}/assignment", path: "/api/devices/1/mibs/1/assignment", body: auditEstimate},
@@ -112,7 +119,7 @@ var auditCalls = []auditCall{
 
 	{row: "GET /api/alarms", path: "/api/alarms"},
 
-	{row: "POST /api/mibs/import", path: "/api/mibs/import", body: "{module}"},
+	{row: "POST /api/mibs/import", path: "/api/mibs/import", body: "{module}", background: true},
 	{row: "GET /api/mibs", path: "/api/mibs"},
 	{row: "GET /api/mibs?filter=available", path: "/api/mibs?filter=available", answer: auditModule},
 	{row: "GET /api/mibs?filter=available&device=", path: "/api/mibs?filter=available&device=core-01", answer: auditModule},
@@ -123,10 +130,10 @@ var auditCalls = []auditCall{
 	{row: "GET /api/mibs/{id}/dashboard", path: "/api/mibs/1/dashboard?device=core-01", answer: "snmp_testFanHours"},
 	{row: "GET /api/mibs/{name}", path: "/api/mibs/IF-MIB"},
 
-	{row: "POST /api/dashboards/generate", path: "/api/dashboards/generate", body: `{"device":"core-01"}`, answer: "snmp_testFanHours"},
+	{row: "POST /api/dashboards/generate", path: "/api/dashboards/generate", body: `{"device_id":1,"mib_ids":[1]}`, answer: "snmp_testFanHours"},
 	{row: "GET /api/devices/{id}/dashboard", path: "/api/devices/1/dashboard", answer: "snmp_testFanHours"},
 
-	{row: "POST /api/metrics/query", path: "/api/metrics/query", body: `{"query":"snmp_testPortSpeed","duration":"6h"}`, answer: `"testportindex":"125"`},
+	{row: "POST /api/metrics/query", path: "/api/metrics/query", body: `{"metric":"snmp_testPortSpeed","time_range":"6h"}`, answer: `"testportindex":"125"`},
 	{row: "POST /api/metrics/instant", path: "/api/metrics/instant", body: `{"query":"snmp_testPortSpeed"}`, answer: `"testportindex":"125"`},
 	{row: "POST /api/metrics/instant (label_values)", path: "/api/metrics/instant", body: `{"query":"label_values({device=\"core-01\"}, testportindex)"}`, answer: `"testportindex":"125"`},
 	{row: "POST /api/metrics/system-info", path: "/api/metrics/system-info", body: `{"device":"core-01"}`, answer: auditSysDescr},
@@ -138,13 +145,18 @@ var auditCalls = []auditCall{
 // The fixture's module: two tables of four columns, 125 rows each, which is
 // the 1,000 series the audit's figures are measured with.
 const (
-	auditModule        = "TEST-AUDIT-MIB"
-	auditRoot          = "1.3.6.1.4.1.99997"
-	auditDevice        = "core-01"
-	auditSysDescr      = "endpoint audit agent"
-	auditRowsPerTable  = 125
-	auditCatalogReads  = 4
-	auditAsyncDeadline = 5 * time.Second
+	auditModule       = "TEST-AUDIT-MIB"
+	auditRoot         = "1.3.6.1.4.1.99997"
+	auditDevice       = "core-01"
+	auditSysDescr     = "endpoint audit agent"
+	auditRowsPerTable = 125
+	auditCatalogReads = 4
+
+	auditSettleDeadline = 5 * time.Second
+	auditSettleTime     = 200 * time.Millisecond
+
+	// auditCells is how many cells a row of the audit has.
+	auditCells = 8
 )
 
 // auditTables names each table's index and value columns.
@@ -283,14 +295,14 @@ func (u *upstream) reset() {
 	u.bytes.Store(0)
 }
 
-// awaitRequests waits for work a handler left running after its reply, and
-// returns the count. It returns at once when the count is already there.
-func (u *upstream) awaitRequests(want int64) int64 {
-	deadline := time.Now().Add(auditAsyncDeadline)
+// settle waits for the work a handler left running after its reply: until the
+// wanted count is there, and then long enough to see a request too many.
+func (u *upstream) settle(want int64) {
+	deadline := time.Now().Add(auditSettleDeadline)
 	for u.requests.Load() < want && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	return u.requests.Load()
+	time.Sleep(auditSettleTime)
 }
 
 // auditPrometheus answers the queries the web UI makes with the fixture's
@@ -365,7 +377,7 @@ func auditPrometheus(t *testing.T) *upstream {
 			return vector(rows, one)
 		case strings.HasPrefix(query, "snmp_system_info"):
 			return vector([]map[string]string{{
-				promname.NameLabel: "snmp_system_info", "device": auditDevice, "sysdescr": auditSysDescr,
+				promname.NameLabel: "snmp_system_info", "device": auditDevice, "sys_descr": auditSysDescr,
 			}}, one)
 		default:
 			found := named(query)
@@ -554,8 +566,8 @@ func newAuditServer(t *testing.T) *auditServer {
 		}
 	}
 
-	// A running server's catalog is filled by the first round of its refresh
-	// loop, so the routes are measured with it filled.
+	// The first dashboard a server draws fills its catalog. The routes are
+	// measured after that, and what the fill costs is counted here.
 	a.server.RefreshCatalog(ctx)
 	a.catalogFill = a.prometheus.requests.Load()
 	a.reset()
@@ -621,10 +633,8 @@ var (
 	routePattern   = regexp.MustCompile(`\{(\w+):[^}]*\}`)
 )
 
-// readAudit reads the route table out of the audit document. A table row
-// belongs to it when its first cell is a method and path in backquotes; the
-// poller's own routes are tabulated under paths without a method and so are not
-// taken for the web UI's.
+// readAudit reads the route tables under auditHeading. A table row is a route
+// when its first cell is a method and path in backquotes.
 func readAudit(t *testing.T) []auditRow {
 	t.Helper()
 
@@ -635,17 +645,19 @@ func readAudit(t *testing.T) []auditRow {
 
 	var rows []auditRow
 	seen := map[string]bool{}
-	for _, line := range strings.Split(string(document), "\n") {
-		if !strings.HasPrefix(line, "| `") {
-			continue
-		}
+	_, section, found := strings.Cut(string(document), auditHeading)
+	if !found {
+		t.Fatalf("no section %q in %s", strings.TrimSpace(auditHeading), auditDocument)
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, line := range strings.Split(section, "\n") {
 		cells := strings.Split(strings.Trim(line, "| "), " | ")
 		match := auditRouteCell.FindStringSubmatch(cells[0])
 		if match == nil {
 			continue
 		}
-		if len(cells) != 8 {
-			t.Fatalf("the audit row for %s has %d cells, want 8", cells[0], len(cells))
+		if len(cells) != auditCells {
+			t.Fatalf("the audit row for %s has %d cells, want %d", cells[0], len(cells), auditCells)
 		}
 
 		row := auditRow{
@@ -736,6 +748,7 @@ func TestARouteMakesTheRequestsItsAuditStates(t *testing.T) {
 	for _, row := range readAudit(t) {
 		rows[row.name] = row
 	}
+	var figures strings.Builder
 
 	for _, call := range auditCalls {
 		t.Run(call.row, func(t *testing.T) {
@@ -752,10 +765,13 @@ func TestARouteMakesTheRequestsItsAuditStates(t *testing.T) {
 			}
 			reply := a.send(t, call)
 
-			if got := a.prometheus.awaitRequests(wantPrometheus); got != wantPrometheus {
+			if call.background {
+				a.prometheus.settle(wantPrometheus)
+			}
+			if got := a.prometheus.requests.Load(); got != wantPrometheus {
 				t.Errorf("%d Prometheus requests, the audit states %d", got, wantPrometheus)
 			}
-			if got := a.poller.awaitRequests(wantPoller); got != wantPoller {
+			if got := a.poller.requests.Load(); got != wantPoller {
 				t.Errorf("%d poller requests, the audit states %d", got, wantPoller)
 			}
 
@@ -778,11 +794,12 @@ func TestARouteMakesTheRequestsItsAuditStates(t *testing.T) {
 				t.Errorf("the reply does not hold %q: %.300s", call.answer, reply.Body)
 			}
 
-			t.Logf("audit: %s | prometheus %d, %d B | poller %d, %d B | snmp %d | reply %d B",
+			fmt.Fprintf(&figures, "\n%s | prometheus %d, %d B | poller %d, %d B | snmp %d | reply %d B",
 				call.row, a.prometheus.requests.Load(), a.prometheus.bytes.Load(),
 				a.poller.requests.Load(), a.poller.bytes.Load(), a.agent.Requests(), reply.Body.Len())
 		})
 	}
+	t.Logf("the figures the audit states:%s", &figures)
 }
 
 // auditCount reads a request count out of a cell of the audit.
