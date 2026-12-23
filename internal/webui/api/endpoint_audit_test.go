@@ -21,6 +21,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/gosnmp/gosnmp"
+
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
 	"github.com/jeremyhahn/go-netmon/internal/promname"
@@ -476,12 +477,14 @@ func newAuditServer(t *testing.T) *auditServer {
 	t.Helper()
 	ctx := t.Context()
 
-	objects := []gosnmp.SnmpPDU{
+	seriesSet := auditSeriesSet()
+	objects := make([]gosnmp.SnmpPDU, 0, 3+len(seriesSet))
+	objects = append(objects,
 		testsupport.OctetString("1.3.6.1.2.1.1.1.0", auditSysDescr),
 		testsupport.TimeTicks("1.3.6.1.2.1.1.3.0", 100),
 		testsupport.OctetString("1.3.6.1.2.1.1.5.0", auditDevice),
-	}
-	for _, series := range auditSeriesSet() {
+	)
+	for _, series := range seriesSet {
 		objects = append(objects, testsupport.Integer(series.labels[promname.OIDLabel], series.value))
 	}
 	agent, err := testsupport.NewSNMPAgent(objects...)
@@ -497,7 +500,7 @@ func newAuditServer(t *testing.T) *auditServer {
 
 	root := t.TempDir()
 	uploaded := filepath.Join(root, "uploaded")
-	if err := os.MkdirAll(uploaded, 0o755); err != nil {
+	if err = os.MkdirAll(uploaded, 0o755); err != nil {
 		t.Fatalf("create upload directory: %v", err)
 	}
 	mibLoader, err := loader.New(&config.MIBConfig{
