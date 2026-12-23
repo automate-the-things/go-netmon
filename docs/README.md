@@ -81,3 +81,7 @@ Every page under `docs/`, by subject.
 - [release/engineering.md](release/engineering.md) — cutting a release
 - [reference/README.md](reference/README.md) — the SNMP and MIB RFCs the code uses
 - [plans/](plans/) — implementation plans, one per issue
+- [plans/2.md](plans/2.md) — one remote-write sender for readings and the catalog
+- [plans/3.md](plans/3.md) — bounded, shared metric reads
+- [plans/4.md](plans/4.md) — SNMP policy of the FIPS build
+- [plans/15.md](plans/15.md) — signed SBOMs and licence checks

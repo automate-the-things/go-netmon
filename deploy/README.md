@@ -1,69 +1,69 @@
 # Deploying go-netmon
 
-`scripts/deploy.sh <host>` builds the binaries, stages them with the MIBs, the
-configuration, the alert rules and the unit files, ships the lot over SSH and
-runs `install.sh` on the far side. `make deploy` is the same thing.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> What `scripts/deploy.sh` installs on a host, and how to check the result.
 
-To install from a published release instead of a checkout, see
-[docs/deployment/user.md](../docs/deployment/user.md#8-installing-a-release):
-each release archive carries the same binaries and the unit files in
-`deploy/`.
+`scripts/deploy.sh` builds the binaries, copies them to the host over SSH with
+the files below, and runs `install.sh` there. `make deploy` calls the same
+script:
 
-## What the payload contains
+```sh
+scripts/deploy.sh --host monitor.example.com --user ops
+make deploy HOST=monitor.example.com USER=ops
+```
 
-| | |
+- All options: [docs/deployment/cli.md](../docs/deployment/cli.md)
+- First install, upgrades and troubleshooting:
+  [docs/deployment/user.md](../docs/deployment/user.md)
+- Install from a published release instead of a checkout:
+  [Installing a release](../docs/deployment/user.md#8-installing-a-release)
+
+## What is installed
+
+| Payload | Contents |
 |---|---|
-| `bin/` | the binaries, built `CGO_ENABLED=0` so they do not care what libc the host has |
-| `mibs/standard` | the IETF base set, so a fresh install can parse the standard modules |
-| `config.yaml` | seeded on first install only; an existing one is left alone unless `--force-config` |
-| `prometheus.yml`, `rules/` | rules are replaced wholesale — they carry no site-specific settings |
-| `*.service` | the unit files |
+| `bin/` | `go-netmon`, `go-netmon-webui`, `netmon`, `netmon-backup` and `mib-importer`, static linux/amd64 builds |
+| `mibs/standard` | the standard modules, so a new install can parse them |
+| `config.yaml` | installed only when the host has none |
+| `*.service` | the systemd units |
+| `prometheus.yml` | only with `--with-prometheus`; installed only when the host has none |
+| `rules/` | only with `--with-prometheus`; each deploy replaces the shipped rule files |
 
-The web page is **not** in the payload. It is inside the binary.
+`--force-config` replaces an existing `config.yaml` and `prometheus.yml`. The
+old file is kept beside the new one as `<file>.replaced-<timestamp>`.
 
-`go-netmon.service` and `go-netmon-webui.service` set `LimitMEMLOCK=16M`: the
-locked memory the sealed SNMP credentials are opened into, The Compose files set the same through
-`ulimits: memlock`. How it is sized, and what too small looks like:
-[docs/deployment/user.md](../docs/deployment/user.md#locked-memory).
+The web page is built into the `go-netmon-webui` binary, so it is not a separate
+file.
+
+Both go-netmon units set `LimitMEMLOCK=16M`, and the Compose files set the same
+limit with `ulimits: memlock`. See
+[Locked memory](../docs/deployment/user.md#locked-memory).
 
 ## After a deploy
 
-The web UI loads every imported MIB module before it binds, which can take
-minutes. Until then `systemctl is-active` says `activating`. The poller keeps
-running with the device list it already has.
+The web UI reads its MIB catalog before it serves. The first start can take
+minutes, and `systemctl is-active go-netmon-webui` says `activating` until it is
+done. See
+[Restarting the web UI](../docs/deployment/user.md#restarting-the-web-ui).
 
-An empty dashboard with `catalog_unavailable` set means the metric catalog has
-not been read yet. To wait for a dashboard rather than for the port:
+A dashboard with `catalog_unavailable` set means the web UI could not read the
+metric catalog. To wait for a dashboard rather than for the port:
 
-```
+```sh
 until out=$(curl -fsS --max-time 20 http://127.0.0.1:8080/api/devices/1/dashboard) \
   && ! grep -q catalog_unavailable <<<"$out"; do sleep 10; done
 ```
 
-## Reloading without a restart
+To apply a change to the `alarms:` section without a restart, run
+`systemctl reload go-netmon-webui`. See
+[docs/alarms/user.md](../docs/alarms/user.md).
 
-```
-systemctl reload go-netmon-webui
-```
+## Checking that samples arrive
 
-Re-reads `/etc/go-netmon/config.yaml` and applies the `alarms:` section. Nothing
-else in the file is re-applied — everything else is bound at startup — and a
-file that will not parse or will not validate leaves the running rules exactly
-as they were, with the reason in the journal. See `docs/alarms/user.md`.
-
-## Checking that samples are actually arriving
-
-```
+```sh
 curl -s localhost:9100/metrics | grep gonetmon_export
 ```
 
-`gonetmon_export_dropped_samples_total{reason=...}` is the one to read first:
-non-zero means samples were collected from a device and never delivered, and the
-reason says which fault it is — a clock step, an endpoint that cannot keep up,
-one the poller is producing out of order, or a shutdown that gave up. A count
-against `superseded` after a device edit is expected and costs one sample; the
-same count against `aged` across the whole fleet at once usually means the
-poller's clock moved.
-
-`docs/metrics/user.md` has the table, including what a device edit
-should and should not move.
+Read `gonetmon_export_dropped_samples_total` first. A value above zero means
+samples were collected and not delivered, and the `reason` label says why.
+[docs/metrics/user.md](../docs/metrics/user.md) explains each reason.

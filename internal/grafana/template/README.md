@@ -1,249 +1,82 @@
-# Grafana Template Engine
+# Grafana template package
 
-The Grafana Template Engine provides a type-safe, programmatic way to generate Grafana dashboards from SNMP MIB metadata.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Turns a dashboard specification into Grafana dashboard JSON, checks it and writes it to disk.
 
-## Overview
+The dashboard builder (`internal/grafana/builder`), the poller and
+`mib-importer dashboard` use this package. What the dashboards contain and how
+Grafana loads them is in
+[docs/dashboard-generation/engineering.md](../../../docs/dashboard-generation/engineering.md).
 
-This package consists of three main components:
+## Files
 
-1. **Types** (`types.go`) - Complete Grafana dashboard JSON structure
-2. **Specification** (`spec.go`) - High-level dashboard builder
-3. **Template Engine** (`template.go`) - Rendering and validation
-4. **Writer** (`writer.go`) - File I/O and management
+| File | Contents |
+|---|---|
+| `types.go` | the Grafana JSON types: `Dashboard`, `Panel`, `Target`, `Variable`, `Datasource` |
+| `spec.go` | `Spec`, the input: a MIB module, panels, variables, title, description and tags |
+| `template.go` | `Engine`, which renders and validates |
+| `writer.go` | `Writer`, which writes, lists, loads and cleans dashboard files |
 
-## Usage
-
-### Basic Example
-
-```go
-package main
-
-import (
-    "time"
-    "github.com/jeremyhahn/go-netmon/internal/grafana/template"
-    "github.com/jeremyhahn/go-netmon/internal/mib"
-)
-
-func main() {
-    // Create module info
-    module := &mib.ModuleInfo{
-        Name:        "IF-MIB",
-        Description: "Interfaces MIB",
-        OIDCount:    25,
-        LoadedAt:    time.Now(),
-    }
-
-    // Create dashboard specification
-    spec := template.NewDashboardSpec(module)
-
-    // Add panels
-    spec.AddPanel(template.Panel{
-        ID:    1,
-        Type:  "graph",
-        Title: "Interface Traffic",
-        GridPos: &template.GridPos{
-            H: 8,
-            W: 12,
-            X: 0,
-            Y: 0,
-        },
-        Targets: []template.Target{
-            {
-                Expr:         "rate(ifInOctets{device=~\"$device\"}[5m])",
-                RefID:        "A",
-                LegendFormat: "{{interface}} In",
-            },
-        },
-    })
-
-    // Create engine and render
-    engine := template.New()
-    data, err := engine.Render(spec)
-    if err != nil {
-        panic(err)
-    }
-
-    // Write to file
-    writer := template.NewWriter("./grafana/provisioning/dashboards/_generated")
-    if err := writer.WriteSpec(spec, "if-mib.json"); err != nil {
-        panic(err)
-    }
-}
-```
-
-### Dashboard Specification
-
-The `DashboardSpec` provides a high-level interface for building dashboards:
+## Example
 
 ```go
+module := &mib.ModuleInfo{Name: "IF-MIB", Description: "Interfaces"}
+
 spec := template.NewDashboardSpec(module)
-
-// Customize dashboard
-spec.SetTitle("Custom Title")
-spec.SetDescription("Custom description")
-spec.AddTag("monitoring")
-
-// Add variables
-spec.AddVariable(template.Variable{
-    Name:       "interface",
-    Type:       "query",
-    Datasource: "Prometheus",
-    Query:      "label_values(ifIndex)",
-    Multi:      true,
-    IncludeAll: true,
+spec.AddPanel(template.Panel{
+	ID:      1,
+	Type:    "timeseries",
+	Title:   "Inbound traffic",
+	GridPos: &template.GridPos{H: 8, W: 12, X: 0, Y: 0},
+	Targets: []template.Target{{
+		Expr:  `rate(snmp_ifHCInOctets{device=~"$device"}[5m])`,
+		RefID: "A",
+	}},
 })
 
-// Add panels
-spec.AddPanel(panel)
-```
-
-### Validation
-
-The engine validates dashboards before rendering:
-
-```go
-engine := template.New()
-
-// Validate spec
-if err := spec.Validate(); err != nil {
-    // Handle validation error
-}
-
-// Render (includes validation)
-data, err := engine.Render(spec)
-```
-
-### File Management
-
-The `Writer` provides file management operations:
-
-```go
-writer := template.NewWriter("./output")
-
-// Write single dashboard
-writer.Write(dashboard, "dashboard.json")
-
-// Write multiple dashboards
-writer.WriteAll(dashboards, "")
-
-// Generate index
-writer.GenerateIndex(dashboards)
-
-// List dashboards
-dashboards, _ := writer.ListDashboards()
-
-// Load dashboard
-dashboard, _ := writer.LoadDashboard("if-mib.json")
-
-// Clean generated files (except index.json)
-writer.Clean("")
-```
-
-## Dashboard Structure
-
-### Default Settings
-
-Generated dashboards include:
-- Schema version: 39 (Grafana 10+)
-- Timezone: "browser"
-- Editable: true
-- Refresh: "30s"
-- Time range: last 6 hours
-- Device variable (auto-added)
-
-### Grid Layout
-
-Panels use Grafana's 24-column grid system:
-- Width: 1-24 columns
-- Height: 1+ rows
-- Position: (x, y) coordinates
-
-### Variables
-
-Device variable is automatically added:
-- Name: "device"
-- Type: query
-- Datasource: Prometheus
-- Multi-select: enabled
-- Include all: enabled
-- Query: `label_values(snmp_up, device)`
-
-## Testing
-
-Run tests:
-```bash
-make test-grafana-template
-```
-
-Generate coverage:
-```bash
-make coverage-grafana-template
-```
-
-## File Structure
-
-```
-grafana/provisioning/dashboards/
-├── _generated/              # Auto-generated dashboards
-│   ├── .gitignore          # Ignore all *.json except index
-│   ├── index.json          # Dashboard catalog
-│   ├── if-mib.json         # Example dashboard
-│   └── ip-mib.json         # Example dashboard
-└── dashboard.yml           # Grafana provisioning config
-```
-
-## Index Format
-
-The `index.json` provides a catalog of all dashboards:
-
-```json
-{
-  "dashboards": [
-    {
-      "uid": "if-mib",
-      "title": "IF-MIB - Network Interfaces",
-      "module": "IF-MIB",
-      "panels": 15,
-      "generated": "2025-10-23T17:00:00Z"
-    }
-  ]
+w := template.NewWriter("grafana/provisioning/dashboards/_generated")
+if err := w.WriteSpec(spec, "if-mib.json"); err != nil {
+	return err
 }
 ```
 
-## Error Handling
+## Defaults
 
-All functions return errors for:
-- Invalid dashboard structure
-- Missing required fields
-- Duplicate IDs/names
-- Grid layout violations
-- File I/O failures
+`Spec.ToGrafanaDashboard` sets:
 
-Always check errors:
-```go
-if err := engine.Validate(dashboard); err != nil {
-    log.Fatalf("validation failed: %v", err)
-}
-```
+| Field | Value |
+|---|---|
+| UID | the module name in lower case, with `_` and spaces changed to `-` |
+| Title | the spec title, or `<module> - <description>` cut to 100 characters |
+| Tags | the spec tags, or `snmp`, `mib` and the module name in lower case |
+| Schema version | 39 |
+| Refresh and time range | 30 s, last 6 hours, browser time zone |
+| `device` variable | added when the spec has none: `label_values(snmp_up, device)`, with multi-select and All, on the datasource with UID `prometheus` |
 
-## Best Practices
+## Validation
 
-1. **Validate early**: Check specs before rendering
-2. **Use descriptive titles**: Make dashboards easy to identify
-3. **Follow grid conventions**: Use standard panel sizes
-4. **Add meaningful tags**: Help with organization
-5. **Document panels**: Add descriptions for complex visualizations
-6. **Test thoroughly**: Validate generated JSON before deployment
+`Engine.Validate` checks a `Dashboard`; `Engine.ValidateJSON` checks its JSON
+form. Among the rules:
 
-## Integration with Grafana
+- Panel IDs are at least 1 and unique, and each panel has a type.
+- A grid position fits in Grafana's 24 columns.
+- Variable names are unique.
 
-The generated dashboards are automatically provisioned when:
-1. Files are placed in `_generated/` directory
-2. Grafana provisioning is configured (via `dashboard.yml`)
-3. Grafana service is restarted or reloads configuration
+## Writer
 
-Grafana will:
-- Load dashboards from `_generated/` directory
-- Place them in the "SNMP" folder
-- Allow UI updates (configurable)
-- Refresh every 10 seconds (configurable)
+| Method | Does |
+|---|---|
+| `Write`, `WriteSpec` | writes one dashboard to the given file name |
+| `WriteAll`, `WriteAllSpecs` | writes each dashboard to `<uid>.json`, or `<module>.json` for specs |
+| `GenerateIndex`, `GenerateIndexFromSpecs` | writes `index.json`, a catalog of the dashboards |
+| `ListDashboards` | returns the dashboard file names |
+| `LoadDashboard`, `LoadIndex` | reads a file back |
+| `Clean` | removes every `.json` file in the directory except `index.json` |
+
+`WriteAll` and `Clean` take a directory. A non-empty one replaces the writer's
+output directory for later calls too.
+
+## Tests
+
+`make test-grafana-template` runs the tests and
+`make coverage-grafana-template` writes an HTML coverage report.
