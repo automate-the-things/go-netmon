@@ -1391,3 +1391,610 @@ func assertSharedChildrenPublished(t *testing.T) {
 		}
 	}
 }
+
+// heldEndpoint is a recorder that holds every request until the test answers it.
+type heldEndpoint struct {
+	recorder
+	arrived  chan int
+	answers  chan int
+	released chan struct{}
+}
+
+// newHeldExporter returns an exporter writing to a held endpoint in requests of
+// ten samples. Nothing is flushed by the clock, so a test decides every step.
+func newHeldExporter(t *testing.T) (*PrometheusExporter, *heldEndpoint) {
+	t.Helper()
+	endpoint := &heldEndpoint{
+		arrived:  make(chan int),
+		answers:  make(chan int),
+		released: make(chan struct{}),
+	}
+	endpoint.refuse = func(index int) int {
+		select {
+		case endpoint.arrived <- index:
+		case <-endpoint.released:
+			return 0
+		}
+		select {
+		case status := <-endpoint.answers:
+			return status
+		case <-endpoint.released:
+			return 0
+		}
+	}
+	server := httptest.NewServer(endpoint.handler(t))
+	exporter, err := NewPrometheusExporter(server.URL, 10, time.Hour, nil)
+	if err != nil {
+		t.Fatalf("NewPrometheusExporter: %v", err)
+	}
+	t.Cleanup(func() {
+		// Released first: Close waits for the request the endpoint is holding.
+		close(endpoint.released)
+		_ = exporter.Close()
+		server.Close()
+	})
+	return exporter, endpoint
+}
+
+// waitRequest waits for the next request to reach the endpoint and returns it.
+func (h *heldEndpoint) waitRequest(t *testing.T) receivedRequest {
+	t.Helper()
+	index := receive(t, h.arrived, "a request to reach the endpoint")
+	return h.taken()[index]
+}
+
+// answer lets the held request go with status.
+func (h *heldEndpoint) answer(t *testing.T, status int) {
+	t.Helper()
+	select {
+	case h.answers <- status:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no request was waiting for an answer")
+	}
+}
+
+// receive waits for a value, and fails the test when none comes.
+func receive[T any](t *testing.T, from <-chan T, what string) T {
+	t.Helper()
+	select {
+	case value := <-from:
+		return value
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+// catalogBase is the first series number of a test catalog; telemetry starts at 0.
+const catalogBase = 1000
+
+// samplesFrom returns n samples of consecutive series starting at first.
+func samplesFrom(first, n int, at time.Time) []*Sample {
+	samples := make([]*Sample, 0, n)
+	for i := first; i < first+n; i++ {
+		samples = append(samples, sample(i, at))
+	}
+	return samples
+}
+
+// carriesCatalog reports whether a request held catalog rows, and fails the
+// test when they shared it with telemetry.
+func carriesCatalog(t *testing.T, request receivedRequest) bool {
+	t.Helper()
+	rows := 0
+	for key := range request.series {
+		if i, err := strconv.Atoi(key); err == nil && i >= catalogBase {
+			rows++
+		}
+	}
+	if rows != 0 && rows != len(request.series) {
+		t.Errorf("a request carried %d catalog series of %d: the catalog shared it with telemetry",
+			rows, len(request.series))
+	}
+	return rows > 0
+}
+
+// startCatalog calls SendCatalog on its own goroutine and returns its answer.
+func startCatalog(ctx context.Context, e *PrometheusExporter, rows []*Sample) <-chan error {
+	answer := make(chan error, 1)
+	go func() { answer <- e.SendCatalog(ctx, rows) }()
+	return answer
+}
+
+// startFlush calls Flush on its own goroutine and returns its answer.
+func startFlush(e *PrometheusExporter) <-chan error {
+	answer := make(chan error, 1)
+	go func() { answer <- e.Flush(context.Background()) }()
+	return answer
+}
+
+// queuedEntries counts the queue entries of one kind.
+func queuedEntries(e *PrometheusExporter, kind func(*pending) bool) int {
+	e.queueMu.Lock()
+	defer e.queueMu.Unlock()
+	count := 0
+	for _, entry := range e.queue {
+		if kind(entry) {
+			count++
+		}
+	}
+	return count
+}
+
+func isCatalog(p *pending) bool { return len(p.catalog) > 0 }
+
+// waitQueued waits until the queue holds an entry of one kind.
+func waitQueued(t *testing.T, e *PrometheusExporter, kind func(*pending) bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for queuedEntries(e, kind) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s was never queued", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// mustExport exports samples and fails the test when they are refused.
+func mustExport(t *testing.T, e *PrometheusExporter, samples []*Sample) {
+	t.Helper()
+	if err := e.Export(context.Background(), samples); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+}
+
+// assertNothingDropped checks that no telemetry was counted as discarded.
+func assertNothingDropped(t *testing.T, own *counters) {
+	t.Helper()
+	for _, reason := range dropReasons {
+		if got := testutil.ToFloat64(own.dropped.WithLabelValues(reason)); got != 0 {
+			t.Errorf("counted %v telemetry samples dropped as %s, want 0", got, reason)
+		}
+	}
+}
+
+// TestTheCatalogAndTelemetryNeverOverlapOnTheWire checks the catalog has no second path to the endpoint.
+func TestTheCatalogAndTelemetryNeverOverlapOnTheWire(t *testing.T) {
+	var inFlight, overlaps atomic.Int32
+	endpoint := &recorder{refuse: func(int) int {
+		if inFlight.Add(1) > 1 {
+			overlaps.Add(1)
+		}
+		time.Sleep(5 * time.Millisecond)
+		inFlight.Add(-1)
+		return 0
+	}}
+	server := httptest.NewServer(endpoint.handler(t))
+	defer server.Close()
+
+	exporter, err := NewPrometheusExporter(server.URL, 10, 5*time.Millisecond, nil)
+	if err != nil {
+		t.Fatalf("NewPrometheusExporter: %v", err)
+	}
+	defer func() { _ = exporter.Close() }()
+
+	const rounds = 10
+	var wg sync.WaitGroup
+	for producer := 0; producer < 4; producer++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for round := 0; round < rounds; round++ {
+				if err := exporter.Export(context.Background(), samplesFrom(producer*10, 10, time.Now())); err != nil {
+					t.Errorf("Export: %v", err)
+				}
+				if err := exporter.Flush(context.Background()); err != nil {
+					t.Errorf("Flush: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for round := 0; round < rounds; round++ {
+			if err := exporter.SendCatalog(context.Background(), samplesFrom(catalogBase, 30, time.Now())); err != nil {
+				t.Errorf("SendCatalog: %v", err)
+			}
+		}
+	}()
+	wg.Wait()
+
+	catalogs, telemetry := 0, 0
+	for _, request := range endpoint.taken() {
+		if carriesCatalog(t, request) {
+			catalogs++
+		} else {
+			telemetry++
+		}
+	}
+	if catalogs == 0 || telemetry == 0 {
+		t.Fatalf("%d catalog and %d telemetry requests reached the endpoint, want some of both", catalogs, telemetry)
+	}
+	if got := overlaps.Load(); got != 0 {
+		t.Errorf("%d requests started while another was in flight, want 0", got)
+	}
+}
+
+// TestAStaleCatalogRowDoesNotCostTheCatalog checks only the rows the endpoint would refuse are left out.
+func TestAStaleCatalogRowDoesNotCostTheCatalog(t *testing.T) {
+	endpoint := &recorder{}
+	server := httptest.NewServer(endpoint.handler(t))
+	defer server.Close()
+	exporter, err := NewPrometheusExporter(server.URL, 10, time.Hour, nil)
+	if err != nil {
+		t.Fatalf("NewPrometheusExporter: %v", err)
+	}
+	defer func() { _ = exporter.Close() }()
+	own := privateCounters(exporter)
+
+	at := time.Now()
+	if err := exporter.SendCatalog(context.Background(), samplesFrom(catalogBase, 2, at)); err != nil {
+		t.Fatalf("SendCatalog: %v", err)
+	}
+
+	// The first row is behind its head, the second differs at an instant already taken.
+	next := samplesFrom(catalogBase, 4, at)
+	next[0].Timestamp = at.Add(-time.Minute)
+	next[1].Value++
+	var dropped *DroppedError
+	if err := exporter.SendCatalog(context.Background(), next); !errors.As(err, &dropped) {
+		t.Fatalf("SendCatalog = %v, want a *DroppedError for the rows it left out", err)
+	}
+	if dropped.Samples != 2 || dropped.Reason != dropSuperseded {
+		t.Errorf("SendCatalog reported %d rows dropped as %q, want 2 as %q", dropped.Samples, dropped.Reason, dropSuperseded)
+	}
+
+	requests := endpoint.taken()
+	if len(requests) != 2 {
+		t.Fatalf("the endpoint saw %d requests, want 2", len(requests))
+	}
+	sent := slices.Sorted(maps.Keys(requests[1].series))
+	if want := []string{"1002", "1003"}; !slices.Equal(sent, want) {
+		t.Errorf("the second catalog carried series %v, want %v", sent, want)
+	}
+	if got := testutil.ToFloat64(own.outOfOrder); got != 2 {
+		t.Errorf("counted %v out-of-order rows, want 2", got)
+	}
+	assertNothingDropped(t, own)
+}
+
+// TestARefusedCatalogCostsNoTelemetry checks a refusal stays with the catalog's caller.
+func TestARefusedCatalogCostsNoTelemetry(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusBadRequest} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			exporter, endpoint := newHeldExporter(t)
+			own := privateCounters(exporter)
+			at := time.Now()
+
+			// The catalog is on the wire with a telemetry batch and a Flush behind it.
+			answer := startCatalog(context.Background(), exporter, samplesFrom(catalogBase, 5, at))
+			if !carriesCatalog(t, endpoint.waitRequest(t)) {
+				t.Fatal("the first request was not the catalog")
+			}
+			mustExport(t, exporter, samplesFrom(0, 10, at))
+			flushed := startFlush(exporter)
+			waitQueued(t, exporter, (*pending).isBarrier, "the Flush barrier")
+
+			endpoint.answer(t, status)
+			var refused *RemoteWriteError
+			if err := receive(t, answer, "SendCatalog"); !errors.As(err, &refused) || refused.StatusCode != status {
+				t.Errorf("SendCatalog = %v, want the endpoint's %d", err, status)
+			}
+
+			// The next request is the telemetry, whole, and not the catalog again.
+			request := endpoint.waitRequest(t)
+			if carriesCatalog(t, request) || request.samples != 10 {
+				t.Errorf("the next request carried series %v, want the 10 queued readings", request.series)
+			}
+			if got := exporter.BufferedSamples(); got != 10 {
+				t.Errorf("%d samples are undelivered, want 10", got)
+			}
+			endpoint.answer(t, 0)
+			if err := receive(t, flushed, "Flush"); err != nil {
+				t.Errorf("Flush = %v, want nil: all of its samples were delivered", err)
+			}
+
+			// Another pass of the sender finds nothing left of the catalog.
+			select {
+			case err := <-startFlush(exporter):
+				if err != nil {
+					t.Errorf("second Flush = %v, want nil", err)
+				}
+			case <-endpoint.arrived:
+				t.Fatal("a third request reached the endpoint: the refused catalog was sent again")
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for the second Flush")
+			}
+			if got := len(endpoint.taken()); got != 2 {
+				t.Errorf("the endpoint saw %d requests, want 2", got)
+			}
+			assertNothingDropped(t, own)
+			if got := testutil.ToFloat64(own.exports.WithLabelValues(exportError)); got != 0 {
+				t.Errorf("counted %v failed exports, want 0", got)
+			}
+			if got := testutil.ToFloat64(own.exports.WithLabelValues(exportSuccess)); got != 1 {
+				t.Errorf("counted %v successful exports, want 1 for the telemetry", got)
+			}
+		})
+	}
+}
+
+// TestACatalogIsNeverReportedDeliveredAsABarrier checks nil waits for the endpoint's last answer.
+func TestACatalogIsNeverReportedDeliveredAsABarrier(t *testing.T) {
+	exporter, endpoint := newHeldExporter(t)
+	answer := startCatalog(context.Background(), exporter, samplesFrom(catalogBase, 25, time.Now()))
+
+	for request := 0; request < 3; request++ {
+		endpoint.waitRequest(t)
+		select {
+		case err := <-answer:
+			t.Fatalf("SendCatalog returned %v while request %d of 3 was unanswered", err, request+1)
+		case <-time.After(20 * time.Millisecond):
+		}
+		endpoint.answer(t, 0)
+	}
+	if err := receive(t, answer, "SendCatalog"); err != nil {
+		t.Errorf("SendCatalog = %v, want nil once every row was taken", err)
+	}
+}
+
+// TestAnOutageReleasesTheCatalogWaiter checks a catalog does not wait out an outage behind telemetry.
+func TestAnOutageReleasesTheCatalogWaiter(t *testing.T) {
+	exporter, endpoint := newHeldExporter(t)
+	own := privateCounters(exporter)
+	at := time.Now()
+
+	mustExport(t, exporter, samplesFrom(0, 10, at))
+	endpoint.waitRequest(t)
+	answer := startCatalog(context.Background(), exporter, samplesFrom(catalogBase, 5, at))
+	waitQueued(t, exporter, isCatalog, "the catalog")
+	endpoint.answer(t, http.StatusServiceUnavailable)
+
+	var refused *RemoteWriteError
+	if err := receive(t, answer, "SendCatalog"); !errors.As(err, &refused) || refused.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("SendCatalog = %v, want the refusal of the batch ahead of it", err)
+	}
+	if got := exporter.BufferedSamples(); got != 10 {
+		t.Errorf("%d samples are queued for retry, want 10", got)
+	}
+	// The sender may already be retrying the telemetry; the catalog is not sent.
+	for _, request := range endpoint.taken() {
+		if carriesCatalog(t, request) {
+			t.Error("the catalog reached the endpoint past the refused batch ahead of it")
+		}
+	}
+	assertNothingDropped(t, own)
+}
+
+// TestACancelledCatalogLeavesTheQueue checks a caller that gives up holds nothing up.
+func TestACancelledCatalogLeavesTheQueue(t *testing.T) {
+	t.Run("queued", func(t *testing.T) {
+		exporter, endpoint := newHeldExporter(t)
+		at := time.Now()
+		mustExport(t, exporter, samplesFrom(0, 10, at))
+		endpoint.waitRequest(t)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		answer := startCatalog(ctx, exporter, samplesFrom(catalogBase, 5, at))
+		waitQueued(t, exporter, isCatalog, "the catalog")
+		cancel()
+		if err := receive(t, answer, "SendCatalog"); !errors.Is(err, context.Canceled) {
+			t.Errorf("SendCatalog = %v, want context.Canceled", err)
+		}
+		if got := queuedEntries(exporter, isCatalog); got != 0 {
+			t.Errorf("%d catalogs are queued after the cancel, want 0", got)
+		}
+
+		endpoint.answer(t, 0)
+		assertTelemetryIsNext(t, exporter, endpoint)
+	})
+
+	t.Run("on the wire", func(t *testing.T) {
+		exporter, endpoint := newHeldExporter(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		answer := startCatalog(ctx, exporter, samplesFrom(catalogBase, 5, time.Now()))
+		endpoint.waitRequest(t)
+		cancel()
+		if err := receive(t, answer, "SendCatalog"); !errors.Is(err, context.Canceled) {
+			t.Errorf("SendCatalog = %v, want context.Canceled", err)
+		}
+
+		endpoint.answer(t, 0)
+		assertTelemetryIsNext(t, exporter, endpoint)
+	})
+}
+
+// assertTelemetryIsNext exports a batch and checks that the next request carries it and is delivered.
+func assertTelemetryIsNext(t *testing.T, e *PrometheusExporter, endpoint *heldEndpoint) {
+	t.Helper()
+	mustExport(t, e, samplesFrom(100, 10, time.Now()))
+	if request := endpoint.waitRequest(t); carriesCatalog(t, request) || request.samples != 10 {
+		t.Errorf("the next request carried series %v, want the 10 new readings", request.series)
+	}
+	endpoint.answer(t, 0)
+	if err := receive(t, startFlush(e), "Flush"); err != nil {
+		t.Errorf("Flush = %v, want nil", err)
+	}
+}
+
+// TestSendCatalogAfterCloseIsRefused checks a catalog is not queued where no sender is left to take it.
+func TestSendCatalogAfterCloseIsRefused(t *testing.T) {
+	exporter, _ := newHeldExporter(t)
+	if err := exporter.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var refused *ClosedError
+	if err := exporter.SendCatalog(ctx, samplesFrom(catalogBase, 5, time.Now())); !errors.As(err, &refused) {
+		t.Fatalf("SendCatalog after Close = %v, want a *ClosedError", err)
+	}
+	if refused.Samples != 5 {
+		t.Errorf("ClosedError named %d samples, want 5", refused.Samples)
+	}
+}
+
+// TestShutdownFinishesACatalogWithNoTelemetryQueued checks giveUp leaves no waiter unanswered.
+func TestShutdownFinishesACatalogWithNoTelemetryQueued(t *testing.T) {
+	// giveUpOn queues entries without waking the sender, then gives up on them.
+	giveUpOn := func(t *testing.T, entries ...*pending) (*PrometheusExporter, *counters) {
+		t.Helper()
+		exporter, _ := newHeldExporter(t)
+		own := privateCounters(exporter)
+		exporter.queueMu.Lock()
+		for _, entry := range entries {
+			exporter.queue = append(exporter.queue, entry)
+			exporter.queued += len(entry.samples)
+		}
+		exporter.queueMu.Unlock()
+		exporter.giveUp()
+		return exporter, own
+	}
+	assertShutdown := func(t *testing.T, err error, samples int) {
+		t.Helper()
+		var dropped *DroppedError
+		if !errors.As(err, &dropped) || dropped.Samples != samples || dropped.Reason != dropShutdown {
+			t.Errorf("the waiter was told %v, want %d samples dropped as %s", err, samples, dropShutdown)
+		}
+	}
+	at := time.Now()
+
+	t.Run("a lone catalog", func(t *testing.T) {
+		done := make(chan error, 1)
+		exporter, own := giveUpOn(t, &pending{catalog: samplesFrom(catalogBase, 5, at), done: done})
+		assertShutdown(t, receive(t, done, "the catalog's answer"), 5)
+		assertNothingDropped(t, own)
+		if err := exporter.Close(); err != nil {
+			t.Errorf("Close = %v, want nil: no telemetry was lost", err)
+		}
+	})
+
+	t.Run("a lone barrier", func(t *testing.T) {
+		done := make(chan error, 1)
+		giveUpOn(t, &pending{done: done})
+		if err := receive(t, done, "the barrier's answer"); err != nil {
+			t.Errorf("the Flush was told %v, want nil: nothing was queued ahead of it", err)
+		}
+	})
+
+	t.Run("with telemetry", func(t *testing.T) {
+		catalog, barrier := make(chan error, 1), make(chan error, 1)
+		giveUpOn(t,
+			&pending{samples: samplesFrom(0, 3, at)},
+			&pending{catalog: samplesFrom(catalogBase, 5, at), done: catalog},
+			&pending{done: barrier})
+		assertShutdown(t, receive(t, catalog, "the catalog's answer"), 5)
+		assertShutdown(t, receive(t, barrier, "the barrier's answer"), 3)
+	})
+}
+
+// TestAFullQueueKeepsTheCatalogWaiter checks the depth and age bounds see telemetry only.
+func TestAFullQueueKeepsTheCatalogWaiter(t *testing.T) {
+	exporter, _ := newHeldExporter(t)
+	own := privateCounters(exporter)
+	at := time.Now()
+	const bound, excess = 20, 7
+	done := make(chan error, 1)
+
+	exporter.queueMu.Lock()
+	exporter.maxBufferSize = bound
+	// Older than the age horizon as well, which a catalog is not held to.
+	exporter.queue = append(exporter.queue,
+		&pending{catalog: samplesFrom(catalogBase, 5, at.Add(-time.Hour)), done: done})
+	for i := 0; i < bound+excess; i++ {
+		exporter.queue = append(exporter.queue, &pending{samples: samplesFrom(i, 1, at)})
+		exporter.queued++
+	}
+	exporter.boundQueueLocked()
+	queued := exporter.queued
+	exporter.queueMu.Unlock()
+
+	if got := queuedEntries(exporter, isCatalog); got != 1 {
+		t.Errorf("%d catalogs are queued after depth eviction, want 1", got)
+	}
+	if queued != bound {
+		t.Errorf("%d samples are queued, want the bound of %d", queued, bound)
+	}
+	if got := testutil.ToFloat64(own.dropped.WithLabelValues(dropDepth)); got != excess {
+		t.Errorf("counted %v samples dropped for depth, want the %d readings over the bound", got, excess)
+	}
+	if got := testutil.ToFloat64(own.dropped.WithLabelValues(dropAged)); got != 0 {
+		t.Errorf("counted %v samples dropped for age, want 0", got)
+	}
+	select {
+	case err := <-done:
+		t.Errorf("depth eviction answered the catalog's waiter with %v", err)
+	default:
+	}
+}
+
+// TestASecondConcurrentCatalogIsRefused checks one catalog at most is held outside the sample bound.
+func TestASecondConcurrentCatalogIsRefused(t *testing.T) {
+	exporter, endpoint := newHeldExporter(t)
+	at := time.Now()
+	assertBusy := func(when string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		var busy *CatalogBusyError
+		if err := exporter.SendCatalog(ctx, samplesFrom(catalogBase, 5, at)); !errors.As(err, &busy) {
+			t.Errorf("SendCatalog while another is %s = %v, want a *CatalogBusyError", when, err)
+		}
+	}
+
+	mustExport(t, exporter, samplesFrom(0, 10, at))
+	endpoint.waitRequest(t)
+	first := startCatalog(context.Background(), exporter, samplesFrom(catalogBase, 5, at))
+	waitQueued(t, exporter, isCatalog, "the catalog")
+	assertBusy("queued")
+
+	endpoint.answer(t, 0)
+	endpoint.waitRequest(t)
+	assertBusy("on the wire")
+
+	endpoint.answer(t, 0)
+	if err := receive(t, first, "the first SendCatalog"); err != nil {
+		t.Errorf("the first SendCatalog = %v, want nil", err)
+	}
+
+	next := startCatalog(context.Background(), exporter, samplesFrom(catalogBase, 5, at.Add(time.Second)))
+	endpoint.waitRequest(t)
+	endpoint.answer(t, 0)
+	if err := receive(t, next, "the next SendCatalog"); err != nil {
+		t.Errorf("SendCatalog after the first ended = %v, want nil", err)
+	}
+}
+
+// TestCatalogSeriesDoNotFillTheTelemetryOrderingCheck checks the two head sets are separate.
+func TestCatalogSeriesDoNotFillTheTelemetryOrderingCheck(t *testing.T) {
+	endpoint := &recorder{}
+	server := httptest.NewServer(endpoint.handler(t))
+	defer server.Close()
+	exporter, err := NewPrometheusExporter(server.URL, 10, time.Hour, nil)
+	if err != nil {
+		t.Fatalf("NewPrometheusExporter: %v", err)
+	}
+	defer func() { _ = exporter.Close() }()
+
+	at := time.Now()
+	mustExport(t, exporter, samplesFrom(0, 10, at))
+	if err := exporter.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if err := exporter.SendCatalog(context.Background(), samplesFrom(catalogBase, 50, at)); err != nil {
+		t.Fatalf("SendCatalog: %v", err)
+	}
+
+	exporter.sentMu.Lock()
+	defer exporter.sentMu.Unlock()
+	if got := len(exporter.lastSent); got != 10 {
+		t.Errorf("the telemetry check tracks %d series, want its own 10", got)
+	}
+	if got := len(exporter.catalogSent); got != 50 {
+		t.Errorf("the catalog check tracks %d series, want its 50 rows", got)
+	}
+}

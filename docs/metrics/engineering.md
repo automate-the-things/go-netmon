@@ -280,21 +280,23 @@ snmp_entity_sensor_dbm - snmp_entity_sensor_dbm offset 7d
 
 | Method | Contract |
 |---|---|
-| `Export` (:354) | buffers samples; does not wait for the endpoint |
-| `Flush` (:393) | hands the buffer to the queue |
-| `SendCatalog` (:844) | writes catalog rows directly, outside the queue |
-| `Close` (:719) | drains for a bounded time; returns `DroppedError` when samples were lost |
+| `Export` (:361) | buffers samples; does not wait for the endpoint |
+| `Flush` (:400) | hands the buffer to the queue |
+| `SendCatalog` (:851) | queues the catalog for the sender and waits; nil only when the endpoint took every row |
+| `Close` (:726) | drains for a bounded time; returns `DroppedError` when samples were lost, a catalog not included |
 
 Invariants:
 
 - A delivered sample is never sent again. When a batch is partly delivered, only
-  the remainder is retried (`keepWhatLanded`, `sender.go:449`).
+  the remainder is retried (`keepWhatLanded`, `sender.go:485`).
 - Every sample that is given up on is counted, with a reason.
+- A catalog is never retried. What `SendCatalog` returns is the only report of
+  its loss to the caller; see [writers](architecture.md#writers).
 - One stale sample does not reject a batch, for series this process has already
   sent. See [export ordering](architecture.md#export-ordering).
 
 Errors are typed: `ConfigError`, `ClosedError`, `MarshalError`, `RequestError`,
-`SendError`, `RemoteWriteError`, `DroppedError`.
+`SendError`, `RemoteWriteError`, `DroppedError`, `CatalogBusyError`.
 
 ### Configuration
 
@@ -350,8 +352,8 @@ in [user.md](user.md).
 | Counter | Meaning |
 |---|---|
 | `gonetmon_export_repaired_order_total` | samples that arrived out of order and were sorted; nothing is lost. The usual cause is two overlapping polls of one device |
-| `gonetmon_export_out_of_order_total` | samples the endpoint would refuse: behind the head, or a different value at the same instant |
-| `gonetmon_export_dropped_samples_total{reason="superseded"}` | those samples, dropped before the request |
+| `gonetmon_export_out_of_order_total` | samples the endpoint would refuse: behind the head, or a different value at the same instant. Catalog rows are included |
+| `gonetmon_export_dropped_samples_total{reason="superseded"}` | those samples, dropped before the request. Catalog rows are not included |
 | `gonetmon_export_dropped_samples_total{reason="rejected"}` | samples lost to a refusal the exporter did not predict |
 
 ### Conversion
@@ -399,6 +401,17 @@ above zero means that a module has an unresolved import.
 
 `friendly_names_test.go` and `internal/poller/forget_test.go` cover the
 retention of friendly names.
+
+### Catalog delivery tests
+
+These are in `internal/metrics/sender_test.go` and use a local endpoint.
+
+| Test | Guards |
+|---|---|
+| `TestTheCatalogAndTelemetryNeverOverlapOnTheWire` | one writer to the endpoint |
+| `TestARefusedCatalogCostsNoTelemetry` | a refusal drops no sample and changes no telemetry counter |
+| `TestAStaleCatalogRowDoesNotCostTheCatalog` | only the rows the endpoint would refuse are left out |
+| `TestAnOutageReleasesTheCatalogWaiter`, `TestShutdownFinishesACatalogWithNoTelemetryQueued` | `SendCatalog` always gets an answer |
 
 ### Ordering tests
 

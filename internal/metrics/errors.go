@@ -92,6 +92,17 @@ func (e *ClosedError) Error() string {
 	return fmt.Sprintf("metrics: exporter is closed; refused %d sample(s) rather than queue them where nothing can send them", e.Samples)
 }
 
+// CatalogBusyError reports a catalog refused because another is still queued or
+// being written. One is held at a time, since a catalog is outside the queue's
+// sample bound.
+type CatalogBusyError struct {
+	Samples int
+}
+
+func (e *CatalogBusyError) Error() string {
+	return fmt.Sprintf("metrics: a catalog is already being sent; refused another of %d sample(s)", e.Samples)
+}
+
 // DroppedError reports samples discarded before they were ever written. It is
 // what a caller waiting on a batch is told when its batch never reached the
 // endpoint, and what Close returns when shutdown gave up on one.
