@@ -44,13 +44,6 @@ func (refusingSealer) Seal(_ context.Context, b []byte) (enclave.Sealed, error) 
 	return nil, errors.New("provider down")
 }
 
-func v2cSealedAgent(t *testing.T, sysName string) *testsupport.SNMPAgent {
-	t.Helper()
-	agent := pollingAgent(t, sysName)
-	agent.RequireCommunity(sealedCommunity)
-	return agent
-}
-
 // sealedV3AuthPriv reports whether the v3 device runs at authPriv, which
 // seals a privacy passphrase as well. Under fips140=only no SNMPv3 privacy
 // protocol can run (see testsupport.SNMPv3PrivacyRefused), and the device
@@ -79,13 +72,6 @@ func v3SealedAgent(t *testing.T, sysName string) *testsupport.SNMPAgent {
 	}
 	t.Cleanup(func() { _ = agent.Close() })
 	return agent
-}
-
-func v2cSealedDevice(name string, agent *testsupport.SNMPAgent) config.Device {
-	device := agentDevice(name, agent)
-	device.Community = sealedCommunity
-	device.PollInterval = 3600 // one poll is all these tests need
-	return device
 }
 
 func v3SealedDevice(name string, agent *testsupport.SNMPAgent) config.Device {
@@ -118,17 +104,35 @@ func liveCreds(t *testing.T, p *Poller, name string) *snmp.Credentials {
 	return w.creds
 }
 
-func TestPollerPollsV2cAndV3WithSealedCredentials(t *testing.T) {
+func TestPollerPollsV3WithSealedCredentials(t *testing.T) {
 	t.Parallel()
 
-	v2c := v2cSealedAgent(t, "v2c-device")
-	v3 := v3SealedAgent(t, "v3-device")
+	agent := v3SealedAgent(t, "v3-device")
+	pollWithSealedCredentials(t,
+		map[string]*testsupport.SNMPAgent{"v3-device": agent},
+		v3SealedDevice("v3-device", agent))
+}
+
+// pollWithSealedCredentials polls every device once and checks that its
+// credentials work sealed, are shown nowhere, and are gone after Stop. agents is
+// keyed by device name, which is also the sysName each one reports.
+func pollWithSealedCredentials(t *testing.T, agents map[string]*testsupport.SNMPAgent, devices ...config.Device) {
+	t.Helper()
+
+	// Counted before New, which takes the credentials off the configuration.
+	var names []string
+	var want int64
+	for _, d := range devices {
+		names = append(names, d.Name)
+		for _, secret := range []string{d.Community, d.AuthPassword, d.PrivPassword} {
+			if secret != "" {
+				want++
+			}
+		}
+	}
 
 	cfg := getTestConfig(t)
-	cfg.Devices = []config.Device{
-		v2cSealedDevice("v2c-device", v2c),
-		v3SealedDevice("v3-device", v3),
-	}
+	cfg.Devices = devices
 
 	sealer := &countingSealer{}
 	p := New(cfg, nil, WithSealer(sealer))
@@ -138,17 +142,11 @@ func TestPollerPollsV2cAndV3WithSealedCredentials(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	// The community, the v3 auth passphrase and, at authPriv, the privacy
-	// passphrase.
-	want := int64(2)
-	if sealedV3AuthPriv() {
-		want = 3
-	}
 	if got := sealer.seals.Load(); got != want {
 		t.Errorf("the injected sealer sealed %d secrets, want %d", got, want)
 	}
 
-	results := awaitPollResults(t, p, []string{"v2c-device", "v3-device"}, 10*time.Second)
+	results := awaitPollResults(t, p, names, 10*time.Second)
 	for name, result := range results {
 		if result.Error != nil {
 			t.Errorf("%s: poll with sealed credentials failed: %v", name, result.Error)
@@ -158,9 +156,11 @@ func TestPollerPollsV2cAndV3WithSealedCredentials(t *testing.T) {
 			t.Errorf("%s read sysName %q", name, got)
 		}
 	}
-	if v2c.Rejected() != 0 || v3.Rejected() != 0 {
-		t.Errorf("agents rejected %d (v2c) and %d (v3) requests: the sealed credentials did not reach the wire intact",
-			v2c.Rejected(), v3.Rejected())
+	for name, agent := range agents {
+		if rejected := agent.Rejected(); rejected != 0 {
+			t.Errorf("the agent of %s rejected %d requests: the sealed credentials did not reach the wire intact",
+				name, rejected)
+		}
 	}
 
 	// What the control API sees of a device carries no credential.
@@ -170,7 +170,10 @@ func TestPollerPollsV2cAndV3WithSealedCredentials(t *testing.T) {
 		}
 	}
 
-	creds := []*snmp.Credentials{liveCreds(t, p, "v2c-device"), liveCreds(t, p, "v3-device")}
+	var creds []*snmp.Credentials
+	for _, name := range names {
+		creds = append(creds, liveCreds(t, p, name))
+	}
 	if err := p.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
@@ -188,7 +191,7 @@ func TestPollerPollsV2cAndV3WithSealedCredentials(t *testing.T) {
 func TestRemovingADeviceDestroysItsSealedCredentials(t *testing.T) {
 	t.Parallel()
 
-	agent := v2cSealedAgent(t, "removed")
+	agent := pollingAgent(t, "removed")
 	cfg := getTestConfig(t)
 	cfg.Devices = nil
 	p := New(cfg, nil)
@@ -199,11 +202,13 @@ func TestRemovingADeviceDestroysItsSealedCredentials(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Stop() })
 
-	device := v2cSealedDevice("removed", agent)
+	device := agentDevice("removed", agent)
+	device.PollInterval = 3600
+	given := device
 	if err := p.AddDevice(ctx, &device); err != nil {
 		t.Fatalf("AddDevice: %v", err)
 	}
-	if device.Community != sealedCommunity {
+	if !reflect.DeepEqual(device, given) {
 		t.Error("AddDevice modified the caller's device")
 	}
 

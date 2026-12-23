@@ -182,10 +182,16 @@ func (a *SNMPAgent) serve() {
 		var wire []byte
 		if a.usm != nil {
 			wire, err = a.usm.Answer(buf[:n], func(request *gosnmp.SnmpPacket) *gosnmp.SnmpPacket {
+				if a.silencedBy(request) {
+					return nil
+				}
 				return a.respond(request)
 			})
 			if err != nil {
 				a.rejected.Add(1)
+				continue
+			}
+			if wire == nil {
 				continue
 			}
 		} else {

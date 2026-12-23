@@ -35,7 +35,7 @@ const systemOID = "1.3.6.1.2.1.1"
 func answeringAgent(t *testing.T) *testsupport.SNMPAgent {
 	t.Helper()
 
-	agent, err := testsupport.NewSNMPAgent(
+	agent, err := testsupport.NewPollableAgent(
 		testsupport.OctetString(sysDescrOID, "go-netmon in-process test agent"),
 		testsupport.TimeTicks(sysUpTimeOID, 4242),
 		testsupport.OctetString(sysNameOID, "agent"),
@@ -79,14 +79,8 @@ func tableColumns(n int) []*mib.OIDMetadata {
 func pollingWorker(t *testing.T, addr string, interval time.Duration, oids ...*mib.OIDMetadata) (*worker, <-chan *PollResult) {
 	t.Helper()
 
-	device := &config.Device{
-		Name:         t.Name(),
-		Address:      addr,
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: int(interval.Seconds()),
-		Enabled:      true,
-	}
+	device := pollableDevice(t.Name(), addr)
+	device.PollInterval = int(interval.Seconds())
 
 	// One attempt per operation. gosnmp's retries multiply the budget and are
 	// not what is being measured here; the count of operations is.
@@ -243,8 +237,9 @@ func TestPartiallyAnsweringDeviceKeepsCollecting(t *testing.T) {
 		t.Errorf("a device answering 3 of its objects was reported unreachable: %v", result.Error)
 	}
 
-	// Every wedged walk was still attempted: one scalar chunk plus five walks.
-	if got, want := agent.Requests(), int64(1+wedged); got != want {
+	// Every wedged walk was still attempted: one scalar chunk plus five walks,
+	// after whatever discovery the SNMP version needs.
+	if got, want := agent.Requests(), int64(testsupport.PollableDiscoveryRequests+1+wedged); got != want {
 		t.Errorf("the device received %d requests, want %d: part of its selection was skipped", got, want)
 	}
 

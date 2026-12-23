@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/gosnmp/gosnmp"
+
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 )
 
 // SNMPv3 user-based security, in one place.
@@ -127,11 +129,6 @@ var (
 		"AES192C": gosnmp.AES192C,
 		"AES256C": gosnmp.AES256C,
 	}
-
-	// omittedProtocols names protocols this build knows about and does not
-	// provide, mapped to the explanation the operator gets. Empty in an
-	// ordinary build: nothing is omitted there.
-	omittedProtocols = map[string]string{}
 )
 
 // acceptedNames lists a registry's keys, sorted, with the empty key described in words.
@@ -149,8 +146,8 @@ func acceptedNames[T comparable](m map[string]T) string {
 
 // protocolError reports a protocol this build cannot use, distinguishing a
 // name that is wrong from one that is merely absent here.
-func protocolError[T comparable](field, name, key string, accepted map[string]T) error {
-	if reason, ok := omittedProtocols[key]; ok {
+func protocolError[T comparable](field, name string, accepted map[string]T) error {
+	if reason, refused := snmppolicy.Refusal(field, name); refused {
 		return &V3ConfigError{Field: field, Value: name, Reason: reason}
 	}
 	return &V3ConfigError{Field: field, Value: name, Reason: "want " + acceptedNames(accepted)}
@@ -167,7 +164,7 @@ func authProtocol(name string) (gosnmp.SnmpV3AuthProtocol, error) {
 	if p, ok := authProtocols[key]; ok {
 		return p, nil
 	}
-	return gosnmp.NoAuth, protocolError("auth_protocol", name, key, authProtocols)
+	return gosnmp.NoAuth, protocolError(snmppolicy.FieldAuthProtocol, name, authProtocols)
 }
 
 // privProtocol maps a name to gosnmp's constant; empty means no privacy, AES means AES128.
@@ -176,7 +173,7 @@ func privProtocol(name string) (gosnmp.SnmpV3PrivProtocol, error) {
 	if p, ok := privProtocols[key]; ok {
 		return p, nil
 	}
-	return gosnmp.NoPriv, protocolError("priv_protocol", name, key, privProtocols)
+	return gosnmp.NoPriv, protocolError(snmppolicy.FieldPrivProtocol, name, privProtocols)
 }
 
 // V3ConfigError reports a v3 setting this cannot use.
