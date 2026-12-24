@@ -1,6 +1,6 @@
 # Endpoint audit
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-24
 
 Where each HTTP endpoint gets its answer, and what one request costs. The
 endpoints themselves are described in [api.md](api.md).
@@ -232,4 +232,16 @@ queries against the tables above and logs the bytes and the duration of each
 request. It runs with the integration stack (`make test-integration`), which
 needs Docker.
 
-Durations and sizes against a real Prometheus: not measured.
+One run in CI, with one simulated device of two interfaces:
+
+| Method and path | Queries | From Prometheus | Reply | Duration |
+|---|---|---|---|---|
+| `POST /api/metrics/query` | 1 | 570 B | 506 B | 1.2 ms |
+| `POST /api/metrics/instant` | 1 | 572 B | 532 B | 0.6 ms |
+| `POST /api/metrics/system-info` | 1 | 589 B | 501 B | 0.7 ms |
+| `GET /api/devices/{id}/dashboard` | 2 | 11,153 B | 23,816 B | 2.2 ms |
+| `GET /api/mibs/{id}/dashboard` | 2 | 11,153 B | 23,320 B | 1.9 ms |
+
+The device had been polled once, so the range query returns few points. The
+sizes grow with the device as the tables above state. The durations are those of
+a small Prometheus on the same host, not of a deployed one.
