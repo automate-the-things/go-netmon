@@ -1,6 +1,6 @@
 # MIB files
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-24
 > The MIB files in this repository, what they are for, and their license terms.
 
 | Directory | Contents | Shipped |
@@ -11,26 +11,11 @@
 | `r640/` | Dell, Broadcom and QLogic server modules | no |
 | `vendor/` | ATEN and Raritan modules | no |
 
-Only `standard/` is in the container images and in what `scripts/deploy.sh`
-installs. Import the other modules you need.
-
-## Using a MIB
-
 - Import a module and assign it to a device:
   [docs/mibs/user.md](../docs/mibs/user.md)
 - Commands: [docs/mibs/cli.md](../docs/mibs/cli.md)
-- How files are found and parsed:
+- How files are found and parsed, and how to add one to this repository:
   [docs/mibs/engineering.md](../docs/mibs/engineering.md)
-
-## Adding a file to this repository
-
-1. Check that its terms permit redistribution.
-2. Name the file after the module it declares, with the extension `.txt`, `.my`
-   or `.mib`, and put it in the matching directory.
-3. Add every module it imports that is not here yet.
-4. Run `make validate-mibs`. It checks two sets, and each must resolve without
-   the other: `asr1001/`, `standard/`, `cisco/` and `vendor/`, then `r640/` and
-   `standard/`.
 
 ## License
 

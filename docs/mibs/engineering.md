@@ -1,6 +1,6 @@
 # MIBs — Engineering
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 The contracts of the MIB packages: what the parser returns, how objects are
@@ -428,3 +428,17 @@ OIDs.
 | `internal/mib/loader/revision_test.go` | The revision moves only when the store changes |
 | `internal/metrics/mib_index_test.go` | Late-loaded modules, failed rebuilds, concurrent poll and refresh, allocation-free lookups |
 | `internal/poller/metric_metadata_test.go` | One rebuild per device, none when nothing loaded, retry after failure |
+
+## 10. Adding a MIB file to the repository
+
+The directories are listed in [mibs/README.md](../../mibs/README.md). Only
+`mibs/standard` is in the container images and in what `scripts/deploy.sh`
+installs.
+
+1. Check that the file's terms permit redistribution.
+2. Name the file after the module it declares, with the extension `.txt`, `.my`
+   or `.mib`, and put it in the matching directory.
+3. Add every module it imports that is not in the repository yet.
+4. Run `make validate-mibs`. It checks two sets, and each must resolve without
+   the other: `asr1001`, `standard`, `cisco` and `vendor`, then `r640` and
+   `standard`.

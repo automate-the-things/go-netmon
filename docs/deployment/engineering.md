@@ -1,6 +1,6 @@
 # Deployment — engineering contract
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## 1. Artifacts
@@ -16,6 +16,19 @@
 | `deploy/config.yaml` | Seed configuration, native paths. |
 | `deploy/prometheus.yml` | Seed scrape configuration. |
 | `deploy/rules/` | Prometheus alert rules, installed to `/etc/go-netmon/rules`. |
+
+`deploy.sh` copies a payload to the target, and `install.sh` installs from it:
+
+| Payload | Installed |
+|---|---|
+| `bin/` | Always: `go-netmon`, `go-netmon-webui`, `netmon`, `netmon-backup` and `mib-importer`, static linux/amd64 builds. `prometheus` only with `--with-prometheus`. |
+| `mibs/standard/` | Always, so a new install can parse the standard modules. |
+| `config.yaml` | When the target has none, or with `--force-config`. |
+| `go-netmon.service`, `go-netmon-webui.service` | When they differ from the installed units. |
+| `prometheus.service`, `prometheus.yml`, `rules/` | Only with `--with-prometheus`. The unit and `prometheus.yml` follow the rules above; the rule files are replaced each time. |
+
+The web pages are built into `go-netmon-webui`, so the payload has no files for
+them.
 
 ## 2. Invariants
 

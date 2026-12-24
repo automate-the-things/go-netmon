@@ -1,6 +1,6 @@
 # Deployment — user guide
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 How to put go-netmon on a machine and keep it there. `HOST` is the appliance
@@ -154,9 +154,19 @@ curl -s http://127.0.0.1:8080/api/devices | jq '.devices | length'
 curl -s http://127.0.0.1:9090/api/v1/status/tsdb | jq '.data.headStats'
 ```
 
-Compare the device count with the old deployment, and open a chart that spans
-the time before the migration. Then clean up. The uploaded backup holds SNMP
-credentials:
+To check that samples reach Prometheus, read the poller's export counters:
+
+```sh
+curl -s http://127.0.0.1:9100/metrics | grep gonetmon_export
+```
+
+Read `gonetmon_export_dropped_samples_total` first. A value above zero means that
+samples were collected and not delivered. The `reason` label says why; see
+[Reading the export counters](../metrics/user.md#is-anything-lost).
+
+After a migration, compare the device count with the old deployment, and open a
+chart that spans the time before the migration. Then clean up. The uploaded
+backup holds SNMP credentials:
 
 ```sh
 sudo sh -c 'rm -rf /var/lib/go-netmon/*.replaced /var/lib/prometheus.replaced'
@@ -196,6 +206,15 @@ To wait for it:
 
 ```sh
 until curl -fsS -o /dev/null http://127.0.0.1:8080/; do sleep 5; done
+```
+
+A dashboard with `catalog_unavailable` set means that the web UI could not read
+the metric catalog from Prometheus. To wait for the dashboard of device 1, not
+only for the port:
+
+```sh
+until out=$(curl -fsS --max-time 20 http://127.0.0.1:8080/api/devices/1/dashboard) \
+  && ! grep -q catalog_unavailable <<<"$out"; do sleep 10; done
 ```
 
 `systemctl reload go-netmon-webui` re-reads the configuration and applies the

@@ -1,6 +1,6 @@
 # Web UI engineering
 
-> **Status: NORMATIVE** · Scope: `cmd/webui`, `internal/webui` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/webui`, `internal/webui` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## Configuration
@@ -34,9 +34,14 @@ in place. Readiness and progress are covered in
 [restart and startup](../deployment/user.md).
 
 The static files are compiled into the binary (`internal/webui/assets.go`). A
-binary whose `index.html` is missing or empty does not start.
+binary whose `index.html` is missing or empty does not start. Do not run a
+formatter on `internal/webui/static/js/app.js`; see
+[CONTRIBUTING.md](../../CONTRIBUTING.md#testing).
 
 ## Server construction
+
+The routes are registered in `internal/webui/api/server.go`. A FIPS build
+compiles `websocket_fips.go` in that directory in place of `websocket.go`.
 
 `api.NewServer` takes an `api.Config` (`internal/webui/api/server.go`):
 
@@ -228,6 +233,6 @@ answer are JSON.
 | `make test-webui-storage` | Record store |
 | `make test-webui-websocket` | Hub and frame protocol |
 
-`make coverage-webui` reports coverage. `TestTimeoutBudgetOrdering` pins the
+`make coverage-webui` writes an HTML coverage report. `TestTimeoutBudgetOrdering` pins the
 budget's order, and `TestServerTimeoutsComeFromTheBudget` ties the listener to
 it (`internal/webui/api/timeouts_test.go`).

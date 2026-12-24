@@ -1,6 +1,6 @@
 # Testing
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 How to run the test suites, how the integration stack works, and what a test here
@@ -96,8 +96,68 @@ Never remove a test stack with a bare `docker compose down -v`: without `-p` it
 acts on the deployed stack. Use `make integration-down`.
 
 `make integration-test-ordering` runs only the remote-write ordering tests.
-`make integration-test-parser` runs the MIB parser tests against the MIB files in
-`mibs/`. It needs Go, not Docker.
+
+## MIB parser tests
+
+These tests parse the MIB files in `mibs/`. They carry the `integration` build
+tag, so `make test` does not run them. They need Go and a checkout, not Docker
+or a device.
+
+| Command | Runs |
+|---|---|
+| `make integration-test-parser` | Every test in `internal/mib/parser`, with the `integration` tag |
+| `make integration-test-parser-cisco-bgp` | The CISCO-BGP4-MIB test |
+| `make integration-test-parser-critical` | The critical modules test |
+| `make bench-parser-integration` | Every test, then the benchmarks |
+
+To run one test:
+
+```bash
+go test -tags=integration ./internal/mib/parser/ -run TestIntegration_EnumValues -v
+```
+
+The tests search `standard`, `cisco`, `asr1001`, `vendor` and `r640` under
+`mibs/`. A module that a test names and cannot find fails the test.
+
+### What the parser tests check
+
+`parser_integration_test.go`:
+
+| Test (`TestIntegration_...`) | Fails when |
+|---|---|
+| `LoadAllASR1001MIBs` | A file in `mibs/asr1001` does not load, has no nodes, or loads under another module name |
+| `ParseEveryASR1001Module` | Parsing a module in `mibs/asr1001` returns an error or panics |
+| `CISCO_BGP4_MIB_NoEmptyOIDs`, `IF_MIB_NoEmptyOIDs`, `BGP4_MIB_NoEmptyOIDs` | An object has no numeric OID, or the module has fewer objects than its minimum |
+| `TableStructureParsing` | IF-MIB does not have exactly five fully described tables |
+| `OIDHierarchy` | An IF-MIB column is not linked to its row and table |
+| `ObjectClassification` | IF-MIB has no scalar, table, entry, index or metric object, or an index column does not name its row |
+| `PollableOIDValidation` | A pollable object has no valid numeric OID, or under 10 percent of a module's objects are pollable |
+| `ChartabilityClassification` | A chartable IF-MIB object has no chart type, or an index column is chartable |
+| `EnumValues` | The labels of `ifAdminStatus` or `ifOperStatus` are wrong |
+| `CriticalMIBs` | One of the five critical modules does not resolve completely |
+| `DetailedOIDDump` | One of the first 20 CISCO-BGP4-MIB objects, which it prints, has no numeric OID |
+
+`parser_oid_integration_test.go`:
+
+| Test (`TestIntegration_...`) | Fails when |
+|---|---|
+| `MIBParsing_NoEmptyOIDs` | IF-MIB, CISCO-BGP4-MIB or SNMPv2-MIB has an empty OID, a known OID is wrong, or an object does not survive storage |
+| `StandardModulesParseCompletely` | SNMPv2-MIB, IF-MIB or IP-MIB loses objects, or a readable object has no type |
+
+### Minimum object counts
+
+| Module | Objects |
+|---|---|
+| IP-MIB | 293 |
+| CISCO-PROCESS-MIB | 190 |
+| CISCO-BGP4-MIB | 169 |
+| IF-MIB | 91 |
+| SNMPv2-MIB | 70 |
+| BGP4-MIB | 57 |
+| CISCO-MEMORY-POOL-MIB | 33 |
+
+When a count drops below its minimum, find out which objects were lost before you
+change the number.
 
 ## Browser specs
 

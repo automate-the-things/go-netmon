@@ -1,6 +1,6 @@
 # Dashboard generation engineering
 
-> **Status: NORMATIVE** · Scope: `internal/webui/api`, `internal/grafana`, `cmd/mib-importer` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `internal/webui/api`, `internal/grafana`, `cmd/mib-importer` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## Web UI dashboard
@@ -95,6 +95,43 @@ to give bits per second.
 - The range is the last 6 hours, refreshed every 30 seconds.
 - Units come from the object's UNITS clause, and otherwise from its name.
 
+### Template package
+
+`Spec` (`spec.go`) is the input: a MIB module, panels, variables, title,
+description and tags. `Spec.ToGrafanaDashboard` turns it into a `Dashboard`
+(`types.go`) and sets, besides the values above:
+
+| Field | Value |
+| --- | --- |
+| Schema version | 39 |
+| Time zone | The browser's |
+| Title, description, tags | The spec's own when set, otherwise made from the module |
+| `device` variable | Added when the spec has none: `label_values(snmp_up, device)`, several values or **All**, on the data source with UID `prometheus` |
+
+`Engine.Validate` (`template.go`) checks a `Dashboard`, and
+`Engine.ValidateJSON` checks its JSON form. A dashboard is refused when:
+
+- it has no UID, title, schema version, variable list or time range;
+- a panel ID is below 1 or used twice, or a panel has no type;
+- a panel has no grid position, or does not fit in Grafana's 24 columns;
+- a variable has no name, or two share one.
+
+`Writer` (`writer.go`) validates each dashboard before it writes the file, and
+creates the output directory when it is missing.
+
+| Method | Does |
+| --- | --- |
+| `Write`, `WriteSpec` | Writes one dashboard to the given file name |
+| `WriteAll` | Writes each dashboard to `<uid>.json` |
+| `WriteAllSpecs` | Writes each spec to `<module>.json`, in lower case with `_` as `-` |
+| `GenerateIndex`, `GenerateIndexFromSpecs` | Writes `index.json`, a list of the dashboards. No dashboards is an error |
+| `ListDashboards` | Returns the `.json` file names, without `index.json` |
+| `LoadDashboard`, `LoadIndex` | Reads a file back. A missing index is read as empty |
+| `Clean` | Removes every `.json` file in the directory except `index.json` |
+
+`WriteAll` and `Clean` take a directory. A non-empty name replaces the
+writer's output directory for later calls too.
+
 ### Prometheus filter
 
 With a Prometheus URL, only objects that have a series get a panel, and a module
@@ -128,4 +165,5 @@ Metric names follow [metric naming](../metrics/engineering.md).
 | --- | --- |
 | `make test-webui-api` | Panels, tables, coverage and the catalog cache |
 | `make test-grafana` | Builder and file writer |
+| `make test-grafana-template`, `make coverage-grafana-template` | The template package, and its HTML coverage report |
 | `make test-mib-importer` | The `dashboard` command |
