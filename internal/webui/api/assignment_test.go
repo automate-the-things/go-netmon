@@ -75,7 +75,7 @@ func newAssignmentServer(t *testing.T) (*Server, *recordingPollerClient) {
 func mustCreateDevice(t *testing.T, store *storage.Storage, name string) int64 {
 	t.Helper()
 
-	device := &storage.Device{Name: name, Address: "192.0.2.1", SNMPVersion: "v2c", Community: "public", Port: 161}
+	device := &storage.Device{Name: name, Address: "192.0.2.1", SNMPVersion: pollableVersionV, Community: "public", Port: 161}
 	if err := store.CreateDevice(context.Background(), device); err != nil {
 		t.Fatalf("failed to create device %s: %v", name, err)
 	}

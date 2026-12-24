@@ -354,7 +354,7 @@ func newObjectPlanServer(t *testing.T) *Server {
 
 	ctx := context.Background()
 	if err := webuiStore.CreateDevice(ctx, &webuistorage.Device{
-		Name: "core-01", Address: "192.0.2.1", SNMPVersion: "2c", Community: "public", Port: 161,
+		Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersion, Community: "public", Port: 161,
 	}); err != nil {
 		t.Fatalf("create device: %v", err)
 	}
@@ -514,7 +514,7 @@ func TestHandleGetDeviceMIBObjectsThroughAProfile(t *testing.T) {
 
 	// A second device that carries the MIB only through a profile.
 	if err := server.storage.CreateDevice(ctx, &webuistorage.Device{
-		Name: "core-02", Address: "192.0.2.2", SNMPVersion: "2c", Port: 161,
+		Name: "core-02", Address: "192.0.2.2", SNMPVersion: pollableVersion, Port: 161,
 	}); err != nil {
 		t.Fatalf("create device: %v", err)
 	}

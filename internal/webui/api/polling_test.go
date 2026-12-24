@@ -222,7 +222,7 @@ func TestNewDeviceView(t *testing.T) {
 func TestDeviceViewIsAdditive(t *testing.T) {
 	created := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
 	view := newDeviceView(storage.Device{
-		ID: 7, Name: "core-01", Address: "192.0.2.1", SNMPVersion: "v2c",
+		ID: 7, Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersionV,
 		Community: "public", Port: 161, CreatedAt: created,
 	}, shippedPolling)
 
@@ -299,7 +299,7 @@ func TestDevicePollIntervalOverHTTP(t *testing.T) {
 	s.pollerClient = poller
 
 	rec := do(t, s, http.MethodPost, "/api/devices",
-		`{"name":"core-01","address":"192.0.2.1","snmp_version":"v2c","community":"public","poll_interval":120}`)
+		`{"name":"core-01","address":"192.0.2.1","snmp_version":"`+pollableVersionV+`","community":"public","poll_interval":120}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201 (body %q)", rec.Code, rec.Body.String())
 	}
@@ -326,7 +326,7 @@ func TestDevicePollIntervalOverHTTP(t *testing.T) {
 
 	// Clearing it hands the device back to the global default.
 	rec = do(t, s, http.MethodPut, "/api/devices/"+itoa(created.ID),
-		`{"name":"core-01","address":"192.0.2.1","snmp_version":"v2c","community":"public"}`)
+		`{"name":"core-01","address":"192.0.2.1","snmp_version":"`+pollableVersionV+`","community":"public"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
@@ -376,19 +376,19 @@ func TestDeviceWriteRejectsAnUnschedulableInterval(t *testing.T) {
 	}{
 		{
 			"create with a zero interval", http.MethodPost, "/api/devices",
-			`{"name":"bastion","address":"192.0.2.14","snmp_version":"v2c","poll_interval":0}`,
+			`{"name":"bastion","address":"192.0.2.14","snmp_version":"` + pollableVersionV + `","poll_interval":0}`,
 		},
 		{
 			"create with a negative interval", http.MethodPost, "/api/devices",
-			`{"name":"bastion","address":"192.0.2.14","snmp_version":"v2c","poll_interval":-30}`,
+			`{"name":"bastion","address":"192.0.2.14","snmp_version":"` + pollableVersionV + `","poll_interval":-30}`,
 		},
 		{
 			"update with a zero interval", http.MethodPut, "/api/devices/" + itoa(existing),
-			`{"name":"core-01","address":"192.0.2.1","snmp_version":"v2c","poll_interval":0}`,
+			`{"name":"core-01","address":"192.0.2.1","snmp_version":"` + pollableVersionV + `","poll_interval":0}`,
 		},
 		{
 			"update with a negative interval", http.MethodPut, "/api/devices/" + itoa(existing),
-			`{"name":"core-01","address":"192.0.2.1","snmp_version":"v2c","poll_interval":-1}`,
+			`{"name":"core-01","address":"192.0.2.1","snmp_version":"` + pollableVersionV + `","poll_interval":-1}`,
 		},
 	}
 
@@ -424,7 +424,7 @@ func TestDeviceWriteWarnsBelowTheSNMPBudget(t *testing.T) {
 	s.pollerClient = poller
 
 	rec := do(t, s, http.MethodPost, "/api/devices",
-		`{"name":"bastion","address":"192.0.2.14","snmp_version":"v2c","poll_interval":5}`)
+		`{"name":"bastion","address":"192.0.2.14","snmp_version":"`+pollableVersionV+`","poll_interval":5}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; a short interval is a warning, not a refusal", rec.Code)
 	}
@@ -486,14 +486,14 @@ func TestFleetStatusCarriesTheInterval(t *testing.T) {
 	s.pollerClient = &recordingPoller{}
 
 	scheduled := &storage.Device{
-		Name: "core-01", Address: "192.0.2.1", SNMPVersion: "v2c",
+		Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersionV,
 		Community: "public", PollInterval: seconds(120),
 	}
 	if err := s.storage.CreateDevice(t.Context(), scheduled); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
 	inheriting := &storage.Device{
-		Name: "core-02", Address: "192.0.2.2", SNMPVersion: "v2c", Community: "public",
+		Name: "core-02", Address: "192.0.2.2", SNMPVersion: pollableVersionV, Community: "public",
 	}
 	if err := s.storage.CreateDevice(t.Context(), inheriting); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
@@ -543,7 +543,7 @@ func TestFleetStatusReportsTheIntervalOfAnUnknownDevice(t *testing.T) {
 	s.pollerClient = &recordingPoller{err: errors.New("connection refused")}
 
 	device := &storage.Device{
-		Name: "bastion", Address: "192.0.2.14", SNMPVersion: "v2c",
+		Name: "bastion", Address: "192.0.2.14", SNMPVersion: pollableVersionV,
 		Community: "public", PollInterval: seconds(300),
 	}
 	if err := s.storage.CreateDevice(t.Context(), device); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/gosnmp/gosnmp"
 
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
 
@@ -211,6 +212,10 @@ func (p snmpProbe) connection(ctx context.Context) (*gosnmp.GoSNMP, error) {
 			Value:  strconv.Itoa(port),
 			Reason: "must be between 1 and " + strconv.Itoa(math.MaxUint16),
 		}
+	}
+
+	if err := snmppolicy.Check(p.SNMPVersion, p.AuthProtocol, p.PrivProtocol); err != nil {
+		return nil, err
 	}
 
 	conn := &gosnmp.GoSNMP{
