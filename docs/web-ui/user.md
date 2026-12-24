@@ -1,6 +1,6 @@
 # Using the web UI
 
-> **Status: NORMATIVE** · Scope: the web UI's pages · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the web UI's pages · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 The web UI has no login. Keep its port on a trusted network. See
@@ -69,8 +69,9 @@ triggered alarms.
 ## Devices
 
 - For SNMPv3, give the username, the authentication protocol (SHA or MD5) and
-  the privacy protocol (AES or DES), with their passwords. When you edit a
-  device, a blank password keeps the stored one.
+  the privacy protocol (AES or DES), with their passwords. Enter the passwords
+  again each time you save the device: a blank password erases the stored one,
+  although the form says it is kept.
 - Turn **Polled** off to keep a device without polling it.
 - The form has no poll interval field. An interval set through the API is
   cleared when you save the device in the form.

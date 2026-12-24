@@ -1,6 +1,6 @@
 # MIBs — CLI
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 | Tool | Purpose | Documented |
@@ -11,6 +11,9 @@
 
 `mib-importer` downloads files. It does not import them into a catalog; see
 [user.md](user.md).
+
+A support list is the device's MIB support list page on Cisco's site, saved as
+HTML. In the examples, replace `<model>` with your device's model name.
 
 ## mib-importer
 
@@ -37,11 +40,11 @@ Takes one argument, the support list HTML file. Prints the number of MIBs and
 their names, in no particular order.
 
 ```bash
-mib-importer parse ./support-lists/asr1001-supportlist.html
+mib-importer parse './<model>-supportlist.html'
 ```
 
 ```
-Parsing support list: ./support-lists/asr1001-supportlist.html
+Parsing support list: ./<model>-supportlist.html
 Found 170 MIBs:
 
   CISCO-MEMORY-POOL-MIB
@@ -65,8 +68,8 @@ A file with no recognizable MIB name is an error.
 
 ```bash
 mib-importer download \
-  --device nexus9000 \
-  --support-list ./support-lists/nexus9000-supportlist.html \
+  --device '<model>' \
+  --support-list './<model>-supportlist.html' \
   --concurrency 20
 ```
 
@@ -80,7 +83,7 @@ Failed:           0
 Success Rate:     91.1%
 Duration:         12.3s
 
-Missing MIBs saved to: mibs/nexus9000/missing-mibs.txt
+Missing MIBs saved to: mibs/<model>/missing-mibs.txt
 ```
 
 The success rate is `(Downloaded + Already Exists) / Total`. Failures other than
@@ -130,16 +133,20 @@ patterns and are skipped. The repository ships them in `mibs/standard`.
 ## make import
 
 ```bash
-make import DEVICE=asr1001
+make import DEVICE='<model>'
 ```
 
-Create `mibs/cisco/support-list/<DEVICE>-supportlist.html` first. The repository
-does not contain it.
+Before you run it:
 
-The command downloads the MIBs in that file with
-`bin/mib-importer`, copies `mibs/<DEVICE>` into the `go-netmon` container as
-`/app/mibs/<DEVICE>`, and restarts it. It does not change the configuration, so
-add that directory to `mib.paths`.
+- Save the support list as `mibs/cisco/support-list/<model>-supportlist.html`.
+  The repository does not contain it.
+- Build `bin/mib-importer` with `make build-mib-importer`.
+- Start the Docker stack, so that the `go-netmon` container exists.
+
+The command downloads the MIBs in that file to `mibs/<model>`, copies that
+directory into the container as `/app/mibs/<model>`, and restarts the container.
+It does not change the configuration, so add `/app/mibs/<model>` to `mib.paths`.
+The copy is not on a volume: it is lost when the container is recreated.
 
 ## check-oid
 

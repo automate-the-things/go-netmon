@@ -1,6 +1,6 @@
 # MIBs — User guide
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 A MIB module tells go-netmon which values a device offers and what they mean.
@@ -75,11 +75,12 @@ assignment.
 
 ## Download Cisco MIBs
 
-Save the device's MIB support list from Cisco as HTML, then:
+Open the device's MIB support list page on Cisco's site and save it as HTML. Then
+run these commands, with `<model>` replaced by your device's model name:
 
 ```bash
-mib-importer download --device asr1001 --support-list ./asr1001-supportlist.html
-netmon mib import mibs/asr1001/*.my --tags cisco
+mib-importer download --device '<model>' --support-list './<model>-supportlist.html'
+netmon mib import 'mibs/<model>'/*.my --tags cisco
 ```
 
 The options are in [cli.md](cli.md).
