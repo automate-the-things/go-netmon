@@ -16,15 +16,10 @@ func TestAddDeviceReportsADuplicateAsAType(t *testing.T) {
 
 	address := unreachableSNMPAddress(t)
 	device := func() *config.Device {
-		return &config.Device{
-			Name:         "rtr-01",
-			Address:      address,
-			SNMPVersion:  "2c",
-			Community:    "public",
-			PollInterval: 60,
-			Profile:      "default",
-			Enabled:      true,
-		}
+		device := pollableDevice("rtr-01", address)
+		device.PollInterval = 60
+		device.Profile = "default"
+		return device
 	}
 
 	if err := p.AddDevice(context.Background(), device()); err != nil {
@@ -62,15 +57,12 @@ func TestAddDeviceDoesNotReportOtherFailuresAsDuplicates(t *testing.T) {
 	}{
 		{
 			name:   "an invalid device",
-			device: &config.Device{Name: "rtr-02", SNMPVersion: "2c", Community: "public"},
+			device: pollableDevice("rtr-02", ""),
 		},
 		{
-			name: "a poller that has stopped",
-			device: &config.Device{
-				Name: "rtr-03", Address: "192.0.2.10:161", SNMPVersion: "2c",
-				Community: "public", PollInterval: 60, Profile: "default", Enabled: true,
-			},
-			stop: true,
+			name:   "a poller that has stopped",
+			device: pollableDevice("rtr-03", "192.0.2.10:161"),
+			stop:   true,
 		},
 	}
 

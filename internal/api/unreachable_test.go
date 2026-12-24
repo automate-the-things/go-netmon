@@ -46,14 +46,7 @@ func fastFailConfig() *config.Config {
 func unreachableDevice(t *testing.T, name string) *config.Device {
 	t.Helper()
 
-	return &config.Device{
-		Name:         name,
-		Address:      deadAddress(t),
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 60,
-		Enabled:      true,
-	}
+	return pollableDevice(name, deadAddress(t))
 }
 
 // TestDeviceStatusReportsAnUnreachableDevice is the operator-facing half of the

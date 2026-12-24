@@ -144,10 +144,10 @@ func TestRequestWaitingForTheBudgetEndsWithItsContext(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			budget := withLockedBudget(t, credential.LimitFor(credential.LockedCost(len("public"))))
-			client, err := NewClient(&config.Device{
-				Name: "waiting", Address: "127.0.0.1:161", SNMPVersion: "2c", Community: "public",
-			}, agentTimeout, 0)
+			device := pollableDevice("waiting", "127.0.0.1:161")
+			cost := credential.LockedCost(len(device.Community)) + credential.LockedCost(len(device.AuthPassword))
+			budget := withLockedBudget(t, credential.LimitFor(cost))
+			client, err := NewClient(device, agentTimeout, 0)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = client.Close() })
 

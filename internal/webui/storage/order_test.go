@@ -33,12 +33,12 @@ func newOrderFixture(t *testing.T) *orderFixture {
 
 	ctx := context.Background()
 
-	device := &Device{Name: "zulu-router", Address: "198.51.100.101", SNMPVersion: "v2c"}
+	device := &Device{Name: "zulu-router", Address: "198.51.100.101", SNMPVersion: pollableVersionV}
 	if err := store.CreateDevice(ctx, device); err != nil {
 		t.Fatalf("create device: %v", err)
 	}
 	for _, name := range []string{"alpha-switch", "mike-router"} {
-		if err := store.CreateDevice(ctx, &Device{Name: name, Address: "198.51.100.102", SNMPVersion: "v2c"}); err != nil {
+		if err := store.CreateDevice(ctx, &Device{Name: name, Address: "198.51.100.102", SNMPVersion: pollableVersionV}); err != nil {
 			t.Fatalf("create device %s: %v", name, err)
 		}
 	}

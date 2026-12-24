@@ -141,7 +141,7 @@ func (f *configFixture) seed(t *testing.T) {
 
 	interval := 45
 	router := &webuistorage.Device{
-		Name: "core-01", Address: "192.0.2.252", SNMPVersion: "2c",
+		Name: "core-01", Address: "192.0.2.252", SNMPVersion: pollableVersion,
 		Community: "public", Port: 161, PollInterval: &interval,
 	}
 	if err := f.records.CreateDevice(ctx, router); err != nil {
@@ -154,7 +154,7 @@ func (f *configFixture) seed(t *testing.T) {
 		t.Fatalf("AssignMIBToDevice: %v", err)
 	}
 
-	bastion := &webuistorage.Device{Name: "bastion", Address: "192.0.2.14", SNMPVersion: "v2c"}
+	bastion := &webuistorage.Device{Name: "bastion", Address: "192.0.2.14", SNMPVersion: pollableVersionV}
 	if err := f.records.CreateDevice(ctx, bastion); err != nil {
 		t.Fatalf("CreateDevice(bastion): %v", err)
 	}
@@ -454,7 +454,7 @@ func TestImportPushesTheResultToThePoller(t *testing.T) {
 	bundle, _ := f.exportBundle(t, "")
 	bundle.Config.Devices = dropDevice(bundle.Config.Devices, "bastion")
 	bundle.Config.Devices = append(bundle.Config.Devices, webuistorage.ConfigDevice{
-		Name: "newswitch", Address: "192.0.2.9", SNMPVersion: "2c", Port: 161,
+		Name: "newswitch", Address: "192.0.2.9", SNMPVersion: pollableVersion, Port: 161,
 		MIBs: []webuistorage.ConfigAssignment{{
 			Module:        powerModule,
 			MIBAssignment: webuistorage.MIBAssignment{Enabled: true},
@@ -567,7 +567,7 @@ func TestImportRejectsAModuleNothingCanSupply(t *testing.T) {
 	document := &webuistorage.Config{
 		SchemaVersion: webuistorage.ConfigSchemaVersion,
 		Devices: []webuistorage.ConfigDevice{{
-			Name: "core-01", Address: "192.0.2.252", SNMPVersion: "2c", Port: 161,
+			Name: "core-01", Address: "192.0.2.252", SNMPVersion: pollableVersion, Port: 161,
 			MIBs: []webuistorage.ConfigAssignment{
 				{Module: "CISCO-MEMORY-POOL-MIB", MIBAssignment: webuistorage.MIBAssignment{Enabled: true}},
 				{Module: "ENTITY-MIB", MIBAssignment: webuistorage.MIBAssignment{Enabled: true}},
@@ -1390,7 +1390,7 @@ func TestPlanModulesDemandsAModuleTheDocumentAssignsButDoesNotList(t *testing.T)
 	doc := &webuistorage.Config{
 		SchemaVersion: webuistorage.ConfigSchemaVersion,
 		Devices: []webuistorage.ConfigDevice{{
-			Name: "d", Address: "192.0.2.1", SNMPVersion: "2c",
+			Name: "d", Address: "192.0.2.1", SNMPVersion: pollableVersion,
 			MIBs: []webuistorage.ConfigAssignment{
 				{Module: "IF-MIB", MIBAssignment: webuistorage.MIBAssignment{Enabled: true}},
 				{Module: "ENTITY-MIB", MIBAssignment: webuistorage.MIBAssignment{Enabled: true}},
@@ -1513,7 +1513,7 @@ func TestImportRejectsABundleCarryingAFileThatIsNotAMIB(t *testing.T) {
 			Name: "TEST-BROKEN-MIB", File: "mibs/TEST-BROKEN-MIB.my", SHA256: checksum(garbage),
 		}},
 		Devices: []webuistorage.ConfigDevice{{
-			Name: "core-01", Address: "192.0.2.252", SNMPVersion: "2c", Port: 161,
+			Name: "core-01", Address: "192.0.2.252", SNMPVersion: pollableVersion, Port: 161,
 			MIBs: []webuistorage.ConfigAssignment{{
 				Module:        "TEST-BROKEN-MIB",
 				MIBAssignment: webuistorage.MIBAssignment{Enabled: true},
