@@ -500,7 +500,7 @@ func newEstimateServer(t *testing.T) *Server {
 
 	ctx := context.Background()
 	if err := webuiStore.CreateDevice(ctx, &webuistorage.Device{
-		Name: "core-01", Address: "192.0.2.1", SNMPVersion: "2c", Community: "public", Port: 161,
+		Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersion, Community: "public", Port: 161,
 	}); err != nil {
 		t.Fatalf("create device: %v", err)
 	}

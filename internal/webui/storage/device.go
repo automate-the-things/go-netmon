@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/cockroachdb/pebble"
+
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 )
 
 // Device represents a monitored device
@@ -78,6 +80,9 @@ func (s *Storage) CreateDevice(ctx context.Context, d *Device) error {
 	}
 
 	if err := ValidatePollInterval(d.Name, d.PollInterval); err != nil {
+		return err
+	}
+	if err := snmppolicy.Check(d.SNMPVersion, d.AuthProtocol, d.PrivProtocol); err != nil {
 		return err
 	}
 
@@ -201,6 +206,9 @@ func (s *Storage) UpdateDevice(ctx context.Context, d *Device) error {
 	defer s.mu.Unlock()
 
 	if err := ValidatePollInterval(d.Name, d.PollInterval); err != nil {
+		return err
+	}
+	if err := snmppolicy.Check(d.SNMPVersion, d.AuthProtocol, d.PrivProtocol); err != nil {
 		return err
 	}
 

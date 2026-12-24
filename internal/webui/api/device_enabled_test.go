@@ -30,7 +30,7 @@ func decodeEnabledView(t *testing.T, body []byte) enabledView {
 
 func deviceBody(name string, extra map[string]any) map[string]any {
 	body := map[string]any{
-		"name": name, "address": "192.0.2.9", "snmp_version": "v2c",
+		"name": name, "address": "192.0.2.9", "snmp_version": pollableVersionV,
 		"community": "public", "port": 161,
 	}
 	for k, v := range extra {
@@ -123,7 +123,7 @@ func TestPollerConfigCarriesEnabled(t *testing.T) {
 	server := newTestServer(t)
 	off := false
 	if err := server.storage.CreateDevice(context.Background(), &storage.Device{
-		Name: "pdu-01", Address: "192.0.2.9", SNMPVersion: "v2c",
+		Name: "pdu-01", Address: "192.0.2.9", SNMPVersion: pollableVersionV,
 		Community: "public", Port: 161, Enabled: &off,
 	}); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
