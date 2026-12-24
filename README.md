@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/jeremyhahn/go-netmon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jeremyhahn/go-netmon/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/jeremyhahn/go-netmon?include_prereleases&sort=semver)](https://github.com/jeremyhahn/go-netmon/releases)
-[![License](https://img.shields.io/github/license/jeremyhahn/go-netmon)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Go Reference](https://pkg.go.dev/badge/github.com/jeremyhahn/go-netmon.svg)](https://pkg.go.dev/github.com/jeremyhahn/go-netmon)
 
 go-netmon is an SNMP network monitor written in Go. It polls routers, switches,
@@ -181,4 +181,10 @@ described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+go-netmon is dual-licensed:
+
+1. **GNU Affero General Public License v3.0 (AGPL-3.0)** - [LICENSE](LICENSE)
+2. **Commercial License** - Contact licensing@automatethethings.com
+
+The MIB files under `mibs/` keep their own terms; see
+[mibs/README.md](mibs/README.md).
