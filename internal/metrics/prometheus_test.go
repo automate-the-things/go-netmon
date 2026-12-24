@@ -630,16 +630,18 @@ func TestAStallIsReportedWhenNoWriteHasEverSucceeded(t *testing.T) {
 	defer exporter.Close()
 
 	ctx := context.Background()
-	export := func(value float64) {
+	// Explicit timestamps: two samples in one millisecond would be one point, and the second is dropped as superseded.
+	first := time.Now().Add(-time.Second)
+	export := func(value float64, at time.Time) {
 		t.Helper()
 		if err := exporter.Export(ctx, []*Sample{
-			{Name: "test_metric", Labels: map[string]string{"device": "r1"}, Value: value, Timestamp: time.Now()},
+			{Name: "test_metric", Labels: map[string]string{"device": "r1"}, Value: value, Timestamp: at},
 		}); err != nil {
 			t.Fatalf("Failed to export samples: %v", err)
 		}
 	}
 
-	export(1)
+	export(1, first)
 	if err := exporter.Flush(ctx); err == nil {
 		t.Fatal("Expected the endpoint to refuse the flush")
 	}
@@ -650,7 +652,7 @@ func TestAStallIsReportedWhenNoWriteHasEverSucceeded(t *testing.T) {
 
 	// Move the first sample past the threshold, then keep exporting as a running collector does.
 	exporter.firstAppendUnixNano.Store(time.Now().Add(-2 * exporter.stallThreshold).UnixNano())
-	export(2)
+	export(2, first.Add(time.Second))
 	exporter.checkStall()
 
 	if !exporter.Stalled() {
