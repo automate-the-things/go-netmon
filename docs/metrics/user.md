@@ -38,7 +38,7 @@ other.
 | Metric | Meaning |
 |---|---|
 | `gonetmon_export_repaired_order_total` | samples sorted before the send; nothing is lost. The usual cause is two overlapping polls of one device |
-| `gonetmon_export_out_of_order_total` | samples the endpoint would refuse; they are dropped as `superseded` |
+| `gonetmon_export_out_of_order_total` | samples the endpoint would refuse. Device samples are dropped as `superseded`; catalog rows are left out of the catalog and counted only here |
 
 See [export ordering](architecture.md#export-ordering).
 
@@ -49,14 +49,16 @@ See [export ordering](architecture.md#export-ordering).
 | `gonetmon_export_buffered_samples` | samples accepted and not yet delivered, including the batch being sent |
 | `gonetmon_export_consecutive_failures` | failed flushes since the last success |
 | `gonetmon_export_last_success_timestamp_seconds` | time of the last successful flush; 0 if there was none |
-| `gonetmon_export_stalled` | 1 when no flush has succeeded for five flush intervals, or one minute if that is longer |
+| `gonetmon_export_stalled` | 1 when no flush has succeeded for five flush intervals, or one minute if that is longer. Counted from the last successful flush, or from the first sample if there was none |
 
 A persistent `buffered_samples` with a rising `consecutive_failures` means that
 remote write fails. Collection still runs.
 
 **`gonetmon_export_stalled` can be 1 with nothing wrong.** After the first
 sample, it does not check whether samples are waiting. A collector whose polls
-are further apart than the threshold reports 1 between polls. Before you act,
+are further apart than the threshold reports 1 between polls. It stays 0 until
+the first sample arrives, so it does not show a collector that polls nothing. If
+no flush has ever succeeded, later samples do not restart the count. Before you act,
 check that `buffered_samples` or `consecutive_failures` is above zero. The
 shipped alarm `MetricsNotReachingPrometheus` uses this gauge.
 
@@ -104,7 +106,7 @@ are discarded.
 |---|---|
 | `repaired_order_total` | may rise by a few |
 | `superseded` | may rise by a few |
-| `out_of_order_total` | flat, or equal to `superseded` |
+| `out_of_order_total` | flat, or equal to `superseded` when no catalog row was left out |
 | `aged`, `depth`, `rejected` | no change |
 
 For any other result, read the collector's log.
