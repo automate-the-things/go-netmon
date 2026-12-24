@@ -18,6 +18,7 @@ Every page under `docs/`, by subject.
 
 - [api/api.md](api/api.md) — HTTP API reference
 - [api/sdk.md](api/sdk.md) — Go client
+- [api/engineering.md](api/engineering.md) — endpoint audit: where each answer comes from and what a request costs
 
 ## Devices and polling
 
