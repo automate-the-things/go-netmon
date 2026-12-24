@@ -610,6 +610,68 @@ func TestPrometheusExporter_StallWatchdogDetectsSilentStall(t *testing.T) {
 	}
 }
 
+// TestAStallIsReportedWhenNoWriteHasEverSucceeded checks samples that keep arriving do not reset a stall that began with the first one.
+func TestAStallIsReportedWhenNoWriteHasEverSucceeded(t *testing.T) {
+	var accepting atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !accepting.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	// The batch size and flush interval keep the background flusher out of the test.
+	exporter, err := NewPrometheusExporter(server.URL, 1000, time.Hour, nil)
+	if err != nil {
+		t.Fatalf("Failed to create exporter: %v", err)
+	}
+	defer exporter.Close()
+
+	ctx := context.Background()
+	export := func(value float64) {
+		t.Helper()
+		if err := exporter.Export(ctx, []*Sample{
+			{Name: "test_metric", Labels: map[string]string{"device": "r1"}, Value: value, Timestamp: time.Now()},
+		}); err != nil {
+			t.Fatalf("Failed to export samples: %v", err)
+		}
+	}
+
+	export(1)
+	if err := exporter.Flush(ctx); err == nil {
+		t.Fatal("Expected the endpoint to refuse the flush")
+	}
+	exporter.checkStall()
+	if exporter.Stalled() {
+		t.Fatal("Exporter should not be considered stalled before the threshold has passed")
+	}
+
+	// Move the first sample past the threshold, then keep exporting as a running collector does.
+	exporter.firstAppendUnixNano.Store(time.Now().Add(-2 * exporter.stallThreshold).UnixNano())
+	export(2)
+	exporter.checkStall()
+
+	if !exporter.Stalled() {
+		t.Error("Expected a stall: no write has succeeded since the first sample")
+	}
+	if got := testutil.ToFloat64(exportStalled); got != 1 {
+		t.Errorf("Expected gonetmon_export_stalled=1, got %v", got)
+	}
+
+	accepting.Store(true)
+	if err := exporter.Flush(ctx); err != nil {
+		t.Fatalf("Failed to flush: %v", err)
+	}
+	if exporter.Stalled() {
+		t.Error("Expected the stall to clear after a successful flush")
+	}
+	if got := testutil.ToFloat64(exportStalled); got != 0 {
+		t.Errorf("Expected gonetmon_export_stalled=0 after recovery, got %v", got)
+	}
+}
+
 // TestPrometheusExporter_ExportSNMPResults_NilAndEmptyInput is the
 // bad-input counterpart to TestPrometheusExporter_ExportSNMPResults: it
 // must handle nil/empty inputs without error or panic and must not touch
