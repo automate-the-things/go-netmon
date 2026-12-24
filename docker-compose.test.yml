@@ -164,7 +164,7 @@ services:
       - e2e-poller-data:/app/data/mibs
     # Fixed, unlike prometheus and the simulator: the browser runs on the host
     # and needs an address it can be told in advance. Loopback only -- the web
-    # UI is unauthenticated (docs/operations/security-posture.md).
+    # UI is unauthenticated (docs/deployment/architecture.md).
     ports:
       - "127.0.0.1:${NETMON_E2E_PORT:-8083}:8080"
     networks:

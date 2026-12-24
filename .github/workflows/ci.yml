@@ -360,7 +360,7 @@ jobs:
       # untagged. SNMPv3 itself is NOT removed: a FIPS build authenticates with
       # the SHA-2 family and encrypts with AES, and a deployment subject to
       # FIPS 140-3 could not lawfully have used MD5, SHA-1 or DES anyway.
-      # docs/fips.md carries the full statement of what is absent and why.
+      # docs/fips/engineering.md carries the full statement of what is absent and why.
       - name: Build all packages (FIPS mode)
         run: go build -tags fips ./...
       - name: Unit tests (FIPS mode)

@@ -76,7 +76,7 @@ internal/webui/
 └── static/               # Static files
 
 docs/
-└── webui-backend.md         # Complete documentation
+└── web-ui/api.md            # API reference
 ```
 
 ## API Endpoints
@@ -192,7 +192,7 @@ All endpoints return appropriate HTTP status codes:
 ## Documentation
 
 See `/docs` directory for:
-- `webui-backend.md` - Complete API documentation
+- `web-ui/api.md` - API reference
 
 ## Dependencies
 

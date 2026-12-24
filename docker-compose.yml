@@ -87,7 +87,7 @@ services:
         soft: 16777216
         hard: 16777216
     ports:
-      # Unauthenticated, and GET /api/devices returns community strings: keep the port internal; see docs/operations/security-posture.md.
+      # Unauthenticated, and GET /api/devices returns community strings: keep the port internal; see docs/deployment/architecture.md.
       - "8082:8080"  # Web UI
     volumes:
       # The poller's config, so both services agree; the web UI always overrides mib.storage_path from -mib-catalog.
