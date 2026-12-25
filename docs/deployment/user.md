@@ -232,8 +232,10 @@ Prometheus or point the URL at one that exists.
 
 **The poller runs but no device metrics appear.** The device list comes from
 the web UI. If `go-netmon-webui` is down, the poller starts with nothing to
-poll and logs `0 enabled devices`. Check `journalctl -u go-netmon-webui`, then
-restart the poller once the web UI is up.
+poll and logs `Continuing with local configuration...`. Check
+`journalctl -u go-netmon-webui`, then restart the poller once the web UI is up.
+A good start logs `Successfully synchronized N devices from WebUI`. The line
+`0 enabled devices` is normal: it counts the devices in `config.yaml` only.
 
 **Prometheus will not become ready after a migration.** WAL replay over a large
 restored TSDB takes minutes. `journalctl -u prometheus` reports replay

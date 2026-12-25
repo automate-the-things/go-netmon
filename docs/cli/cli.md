@@ -23,8 +23,9 @@ netmon device list
 ```
 
 The default server is `http://localhost:8081`. The web UI service listens on
-`:8080` unless configured otherwise, so set `--server` or `NETMON_SERVER` when
-the two differ.
+`:8080` unless configured otherwise, and `docker-compose.yml` publishes it on
+port 8082. Set `--server` or `NETMON_SERVER` to the address in use, for example
+`http://localhost:8082` for the Compose stack.
 
 ## Global flags
 

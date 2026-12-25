@@ -26,7 +26,8 @@ estimate its series and show its polling plan are in the
 
 `GET /api/mibs` and `GET /api/mibs/{id}` accept `search`, `limit` and `offset`.
 `limit` and `offset` are non-negative whole numbers; a `limit` of 0 means no
-limit. A request that narrows the list also gets a `page` object:
+limit. An `offset` above 0 that is not below `matched` is `400`. A request that
+narrows the list also gets a `page` object:
 
 | Field | Meaning |
 |---|---|

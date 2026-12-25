@@ -83,6 +83,9 @@ to give bits per second.
   shows data only while the variable is **All**.
 - The legend is `{{device}} - {{ifname}} [{{ifindex}}]`.
 - A column whose table is unknown is left out.
+- The rate of a column is multiplied by 8 under the same name rule as a scalar, but
+  only when its type is a counter. A column taken as a counter by its name alone is
+  not multiplied.
 
 ### Dashboard
 

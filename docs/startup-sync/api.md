@@ -14,8 +14,8 @@ storage and every MIB the web UI knows.
 
 - A device whose configuration cannot be built is left out, with a warning in the
   web UI's log.
-- When the MIBs cannot be listed, the answer is still `200`, with no
-  `mib_modules`.
+- When the MIBs cannot be listed, the answer is still `200`, with an
+  empty `mib_modules` list.
 - When the devices cannot be listed, the answer is `500`.
 
 **Response:** `200 OK`

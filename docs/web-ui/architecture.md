@@ -56,7 +56,7 @@ own records and reads all metrics from Prometheus.
 | Create or update a device | The record is saved. The push failure is logged. |
 | Change an assignment or profile | The record is saved. The push failure is logged. |
 | Delete a device | `503`, and nothing is deleted. |
-| Fleet status | Every device is listed as `unknown` with the reason. |
+| Fleet status | Every enabled device is listed as `unknown` with the reason, and a disabled one as `disabled`. |
 
 A delete detaches the device from the poller first
 (`internal/webui/api/device.go`). A record deleted while its polling continues

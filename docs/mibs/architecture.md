@@ -139,8 +139,8 @@ labels in [../metrics/engineering.md](../metrics/engineering.md).
   cannot escape through a path or a symbolic link.
 - The web UI API that accepts uploads has no authentication. See
   [security posture](../deployment/architecture.md#6-security-posture).
-- `mib-importer` downloads over HTTPS from the configured base URL. It does not
-  verify a checksum or a signature.
+- `mib-importer` downloads from the URL in `--base-url`. The default is HTTPS, but
+  the tool does not require it. It does not verify a checksum or a signature.
 
 ## Rejected alternatives
 

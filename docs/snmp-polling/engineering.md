@@ -64,7 +64,7 @@ open the credentials for a request are counted as an answer.
 
 ### Abandoning a silent device
 
-A cycle is abandoned when all of these hold (`internal/poller/reachability.go:16`):
+A cycle is abandoned when all of these hold (`internal/poller/reachability.go:64`):
 
 - nothing has answered in this cycle;
 - 3 operations in a row went unanswered;

@@ -108,8 +108,11 @@ The web UI must be serving before the poller starts.
   times over about 30 seconds, then logs
   `Continuing with local configuration...` and carries on.
 - The seeded local configuration lists no devices, so a poller that starts too
-  early runs and monitors nothing. The journal then shows
-  `Poller started successfully with 0 enabled devices`.
+  early runs and monitors nothing. The journal then has the
+  `Continuing with local configuration...` line and no
+  `Successfully synchronized N devices from WebUI`.
+- `Poller started successfully with 0 enabled devices` is normal. It counts the
+  devices in `config.yaml` only.
 - The web UI loads its MIB catalog before it listens, which can take minutes.
 
 The units enforce the order. `go-netmon-webui.service` is `Type=notify` with

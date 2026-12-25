@@ -41,7 +41,7 @@ Stops the stack, writes an archive and starts the services that were running.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `-o`, `--output` | string | `<repo>/backups` | Directory to create the backup in. |
+| `-o`, `--output` | string | `<repo>/backups` | Parent directory. The backup is a new directory in it, named by `--name`. |
 | `-n`, `--name` | string | `netmon-<UTC timestamp>` | Backup name. |
 | `--only`, `--skip` | string | all components | Comma-separated components. Use one or the other. |
 | `--mib-tree` | string | from the compose file | MIB source directory. |
