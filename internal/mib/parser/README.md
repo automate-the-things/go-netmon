@@ -1,6 +1,6 @@
 # MIB parser
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-24
 
 Package `parser` reads SMIv1 and SMIv2 modules with
 [gosmi](https://github.com/sleepinggenius2/gosmi) and returns the metadata of
@@ -108,12 +108,13 @@ object. The web UI chooses its panel types separately, in
 |---|---|
 | `make test-parser` | the package tests |
 | `make test-parser-enhanced` | the classification tests |
-| `make integration-test-parser` | the package tests with the integration tests, which read `mibs/asr1001/` |
+| `make integration-test-parser` | the package tests with the integration tests, which read the files in `mibs/` |
 | `make bench-parser` | the benchmarks |
 | `make coverage-parser` | the coverage report |
 
 The unit tests read `mibs/standard` from the repository.
-[INTEGRATION_TESTS.md](INTEGRATION_TESTS.md) describes the integration tests.
+The integration tests are described in
+[docs/testing/engineering.md](../../../docs/testing/engineering.md#mib-parser-tests).
 
 ## See also
 

@@ -1,5 +1,8 @@
 # changelog.d
 
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How to write a changelog entry for a change.
+
 A change records its CHANGELOG entry here instead of editing `CHANGELOG.md`: a
 shared `## [Unreleased]` section would make every open pull request conflict
 with its siblings.
@@ -20,8 +23,9 @@ they land under:
 - **BREAKING** api: <what stops working, and what to do instead>. ([#N](../../issues/N))
 ```
 
-- Only `### ` headings: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`,
-  `Security`. Every line belongs under a heading; text outside one is refused.
+- Use only these `### ` headings: `Added`, `Changed`, `Deprecated`, `Removed`,
+  `Fixed`, `Security`. The release script refuses `#` and `##` headings and text
+  outside a heading. It does not catch a misspelled `### ` heading.
 - One or two sentences per entry, describing the outcome for a user, not how it
   was built. End with a link to the issue.
 - A breaking change goes under `### Changed` and starts `**BREAKING** <feature>:`.

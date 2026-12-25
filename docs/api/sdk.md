@@ -184,7 +184,8 @@ An import is a dry run unless `ConfigImportOptions.Apply` is true.
 
 ## Types
 
-JSON names and field meanings are in [api.md](api.md).
+JSON names and field meanings are in [api.md](api.md). The API does not send
+`DeviceStatus.Address`; the client fills it in from the device record.
 
 | Type | Fields |
 |---|---|

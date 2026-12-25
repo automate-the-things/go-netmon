@@ -1,6 +1,6 @@
 # MIBs — Engineering
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 The contracts of the MIB packages: what the parser returns, how objects are
@@ -173,7 +173,8 @@ OIDs), `EntryOID`, `IndexColumns`, `Implied`.
 `IsCounter()`: `Counter32`, `Counter64`, `Counter`, `TimeTicks` (counter-like,
 monotonically increasing). `IsGauge()`: `Gauge32`, `Gauge`, `Integer32`,
 `Integer`, `Unsigned32`. `IsString()`: `OctetString`, `DisplayString`. The
-Prometheus exporter uses these for metric type mapping.
+parser uses all three to classify columns. The metric catalog uses only
+`IsCounter()`.
 
 `IsPollable()` is the per-object test used by storage queries. What a device
 actually polls is decided by the selection rules in section 5.
@@ -261,7 +262,7 @@ your hardware.
 | `Load()` | Loads the built-in profiles, then calls `EnsureModuleCurrent` for each `mib.auto_load` name. A module that fails is logged and skipped |
 | `LoadModule(name)` | Parses and replaces the stored module unconditionally |
 | `EnsureModule(name)` | Parses only a module the store does not hold. Ignores the file's age |
-| `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used at startup |
+| `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used for `mib.auto_load`, and by the web UI at startup |
 | `HasModule(name)` | Reports whether the store holds the module |
 | `Revision()` | A counter that increases after each completed load |
 
@@ -427,3 +428,17 @@ OIDs.
 | `internal/mib/loader/revision_test.go` | The revision moves only when the store changes |
 | `internal/metrics/mib_index_test.go` | Late-loaded modules, failed rebuilds, concurrent poll and refresh, allocation-free lookups |
 | `internal/poller/metric_metadata_test.go` | One rebuild per device, none when nothing loaded, retry after failure |
+
+## 10. Adding a MIB file to the repository
+
+The directories are listed in [mibs/README.md](../../mibs/README.md). Only
+`mibs/standard` is in the container images and in what `scripts/deploy.sh`
+installs.
+
+1. Check that the file's terms permit redistribution.
+2. Name the file after the module it declares, with the extension `.txt`, `.my`
+   or `.mib`, and put it in the matching directory.
+3. Add every module it imports that is not in the repository yet.
+4. Run `make validate-mibs`. It checks two sets, and each must resolve without
+   the other: `asr1001`, `standard`, `cisco` and `vendor`, then `r640` and
+   `standard`.

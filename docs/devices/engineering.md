@@ -41,7 +41,7 @@ Fields and status codes are in [api.md](../api/api.md#devices).
 | Poller start | Poller reads `GET /api/poller/config` when `WEBUI_URL` is set | See [startup sync](../startup-sync/engineering.md) |
 
 - **Already registered is success.** The poller answers `409` for a name it already
-  polls, and the client accepts it (`internal/webui/client/poller_client.go:188`).
+  polls, and the client accepts it (`internal/webui/client/poller_client.go:190`).
 - **Already gone is success.** On removal the client accepts `404`
   (`internal/webui/client/poller_client.go:248`).
 - **Delete order.** The poller is detached first, within 5 seconds
@@ -54,6 +54,8 @@ Fields and status codes are in [api.md](../api/api.md#devices).
 
 - Renaming a device registers the new name and leaves the old one polling until the
   poller restarts.
+- An API update without a port stores port 0, and the device is not polled until the
+  poller restarts or a port is sent.
 - Creating a device with a name already in use answers `500`, as do an update and a
   delete of an unknown ID.
 - The startup sync does not convert `v1`, so the poller skips an SNMPv1 device until

@@ -1,6 +1,6 @@
 # Deployment — engineering contract
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## 1. Artifacts
@@ -17,18 +17,32 @@
 | `deploy/prometheus.yml` | Seed scrape configuration. |
 | `deploy/rules/` | Prometheus alert rules, installed to `/etc/go-netmon/rules`. |
 
+`deploy.sh` copies a payload to the target, and `install.sh` installs from it:
+
+| Payload | Installed |
+|---|---|
+| `bin/` | Always: `go-netmon`, `go-netmon-webui`, `netmon`, `netmon-backup` and `mib-importer`, static linux/amd64 builds. `prometheus` only with `--with-prometheus`. |
+| `mibs/standard/` | Always, so a new install can parse the standard modules. |
+| `config.yaml` | When the target has none, or with `--force-config`. |
+| `go-netmon.service`, `go-netmon-webui.service` | When they differ from the installed units. |
+| `prometheus.service`, `prometheus.yml`, `rules/` | Only with `--with-prometheus`. The unit and `prometheus.yml` follow the rules above; the rule files are replaced each time. |
+
+The web pages are built into `go-netmon-webui`, so the payload has no files for
+them.
+
 ## 2. Invariants
 
 The scripts hold these properties. A change that breaks one is a defect.
 
-1. **Idempotent.** A second run changes nothing beyond replacing the binaries
-   and the alert rules and restarting the services. Units are compared before
-   they are written.
+1. **Idempotent.** A second run changes nothing beyond replacing the binaries,
+   the bundled standard MIBs and the alert rules and restarting the services.
+   Units are compared before they are written.
 2. **Operator data is never overwritten.** `/etc/go-netmon/config.yaml`,
    `/etc/go-netmon/prometheus.yml` and everything under `/var/lib` survive a
    redeploy. `FORCE_CONFIG=1` replaces the two configuration files and keeps
    each old one as `<file>.replaced-<timestamp>`. `/etc/go-netmon/rules` is not
-   operator data: every deploy replaces it whole.
+   operator data: a deploy with Prometheus overwrites the shipped rule files.
+   Other files in the directory stay.
 3. **The migration source is read-only.** `migrate.sh` never contacts the
    source host. It consumes a backup directory and nothing else.
 4. **Checksums are verified before anything is stopped**, and again after
@@ -94,8 +108,11 @@ The web UI must be serving before the poller starts.
   times over about 30 seconds, then logs
   `Continuing with local configuration...` and carries on.
 - The seeded local configuration lists no devices, so a poller that starts too
-  early runs and monitors nothing. The journal then shows
-  `Poller started successfully with 0 enabled devices`.
+  early runs and monitors nothing. The journal then has the
+  `Continuing with local configuration...` line and no
+  `Successfully synchronized N devices from WebUI`.
+- `Poller started successfully with 0 enabled devices` is normal. It counts the
+  devices in `config.yaml` only.
 - The web UI loads its MIB catalog before it listens, which can take minutes.
 
 The units enforce the order. `go-netmon-webui.service` is `Type=notify` with

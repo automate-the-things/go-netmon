@@ -1,7 +1,9 @@
 # Managing devices
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> Adding, changing and removing SNMP devices in the web UI and with the CLI.
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+Adding, changing and removing SNMP devices in the web UI and with the CLI.
 
 ## Add a device
 

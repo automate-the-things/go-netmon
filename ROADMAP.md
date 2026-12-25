@@ -1,6 +1,6 @@
 # go-netmon roadmap
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-24
 > Orders the features in [docs/SPEC.md](docs/SPEC.md) by priority. A linked GitHub issue holds the current status of its item.
 
 ## Mission
@@ -18,7 +18,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 
 - **snmp-polling** — devices are polled in parallel, one worker each — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **web-ui** — management pages and a live dashboard — [v0.2.0](../../releases/tag/v0.2.0) — done
-- **dashboard-generation** — panels and Grafana files built from the MIBs a device uses — [v0.2.0](../../releases/tag/v0.2.0) — done
+- **dashboard-generation** — web UI panels for a device's metrics, and one Grafana file per MIB module — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **deployment** — native systemd install and migration — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **backup-restore** — backup, verify and restore of a deployed stack — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **release** — archives with checksums and provenance, and multi-arch images — [v0.2.0](../../releases/tag/v0.2.0) — done
@@ -27,6 +27,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 - **series-cost** — a MIB's series are estimated before it is enabled — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **cli** — `netmon` and the Go client manage the service — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **logging** — structured, configurable logs — [v0.2.0](../../releases/tag/v0.2.0) — done
+- **docs-match-main** — the SPEC, feature folders, README and references describe what main does — [#23](../../pull/23) — done
 
 ## Now
 
@@ -48,7 +49,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 
 ## Later
 
-- **docs-match-main** — the SPEC, feature folders, README and references describe what main does — [#20](../../issues/20) — open
+- **sbom** — a signed SBOM for each released artifact, and a licence check on each pull request — [#15](../../issues/15) — open
 - **qrdb-storage** — the store moves onto go-qrdb as a client — no issue — open
 
 ## Future

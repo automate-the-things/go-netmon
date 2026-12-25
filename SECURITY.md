@@ -27,9 +27,9 @@ Read this before you expose go-netmon to any network.
 
 - **The HTTP API and web UI are unauthenticated by design.** There is no
   login, no token and no authorization on any endpoint.
-- **They listen on every interface by default.** The web UI and the poller
-  API default to `0.0.0.0:8080` and the poller's metrics endpoint to
-  `0.0.0.0:9100`.
+- **They listen on every interface by default.** The web UI defaults to
+  `:8080`, the poller API to `0.0.0.0:8080` and the poller's metrics endpoint
+  to `0.0.0.0:9100`.
 - **`GET /api/devices` returns SNMP credentials in clear text.** Anyone who
   can reach the web UI can read the communities and SNMPv3 passphrases of every
   monitored device, and can add, change or delete devices. The fix is tracked

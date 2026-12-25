@@ -8,22 +8,8 @@ when it starts. The sync runs once. Changes made in the web UI afterwards reach 
 running poller through the poller's control API (`syncDeviceWithPoller` in
 `internal/webui/api/device.go`).
 
-## Enable it
-
-Set `WEBUI_URL` in the poller's environment:
-
-```bash
-# Docker Compose
-environment:
-  - WEBUI_URL=http://webui:8080
-
-# Command line
-export WEBUI_URL=http://webui:8080
-./go-netmon
-```
-
-There is no configuration key or flag for it. Without `WEBUI_URL` the poller does
-not contact the web UI.
+Setup and troubleshooting are in [user.md](user.md), the endpoint in
+[api.md](api.md).
 
 ## What the poller polls
 
@@ -36,6 +22,9 @@ not contact the web UI.
 The local `devices` list is not replaced. Keep it empty (`devices: []`, as in
 `deploy/config.yaml`) when the web UI holds the devices. **Do not name one device
 in both places**: it is then polled twice.
+
+The sync sends MIB module names, not files. The poller must see the uploaded files
+in `MIB_UPLOADED_PATH`.
 
 If the sync fails, only the local devices are polled.
 
@@ -81,64 +70,6 @@ device is skipped, and the rest continue, when:
 `ConfigResponse.ToConfig` builds a whole `config.Config` from a response. Only
 tests call it.
 
-## Endpoint
-
-`GET /api/poller/config` is handled by `handleGetPollerConfig` in
-`internal/webui/api/poller_config.go`. It lists every device in the web UI's
-storage and every MIB the web UI knows.
-
-- A device whose configuration cannot be built is left out, with a warning in the
-  web UI's log.
-- When the MIBs cannot be listed, the answer is still `200`, with no
-  `mib_modules`.
-- When the devices cannot be listed, the answer is `500`.
-
-**Response:** `200 OK`
-
-```json
-{
-  "devices": [
-    {
-      "name": "router1",
-      "address": "203.0.113.1",
-      "snmp_version": "v2c",
-      "community": "public",
-      "poll_interval": 30,
-      "enabled": true,
-      "profile": "cisco",
-      "modules": ["IF-MIB", "CISCO-IF-MIB"],
-      "module_filters": {
-        "IF-MIB": { "include_names": ["^if"], "max_oids": 100 }
-      },
-      "tags": { "source": "webui" }
-    }
-  ],
-  "mib_modules": [
-    { "name": "IF-MIB", "enabled": true }
-  ],
-  "version": 1730000000
-}
-```
-
-**Device fields:**
-
-- `name`: unique device name
-- `address`: host, with `:port` appended unless the port is 0 or 161
-- `snmp_version`: the web UI's value (`v1`, `v2c` or `v3`); the poller converts `v2c` and `v3` to `2c` and `3`, but not `v1`
-- `community`: SNMP v1/v2c community string
-- `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password`: SNMPv3 credentials, omitted when empty
-- `poll_interval`: the device's own interval in seconds; 0 when it inherits, and the poller then applies `global.default_poll_interval`
-- `enabled`: the device's stored flag, true when it was never set; the poller skips a device sent with `false`
-- `profile`: name of the first assigned MIB profile, or empty
-- `modules`: the modules the device's assignments leave enabled; a paused MIB is not there
-- `module_filters`: per-module `include_oids`, `exclude_oids`, `include_names`, `exclude_names` and `max_oids`; a module with no entry is polled in full
-- `tags`: `{"source": "webui"}`. Tags become Prometheus labels, so only values that are stable for the life of the device belong in them
-
-**MIB module fields:** `name`, `enabled` (always `true`) and `oids` (omitted; the
-OIDs come from the poller's own MIB parser).
-
-**`version`:** Unix time at which the response was built.
-
 ## Log lines
 
 A successful sync logs, among other lines (timestamps trimmed):
@@ -182,21 +113,6 @@ Continuing with local configuration...
 - The endpoint has no authentication, like the rest of the web UI's API. The
   network is the access control; see
   [security posture](../deployment/architecture.md#6-security-posture).
-
-## Troubleshooting
-
-**The poller does not sync.** Check that `WEBUI_URL` is set in the poller's
-environment and that the web UI answers from there:
-
-```bash
-curl http://webui:8080/api/poller/config
-```
-
-Then look for `Configuration sync attempt` in the poller's log.
-
-**A device is not polled after the sync.** Look for the two warnings of
-`ApplyConfiguration` in the poller's log. Then check the device's SNMP credentials
-and the network path from the poller to the device.
 
 ## Tests
 

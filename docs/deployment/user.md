@@ -1,6 +1,6 @@
 # Deployment — user guide
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 How to put go-netmon on a machine and keep it there. `HOST` is the appliance
@@ -19,14 +19,13 @@ and `USER` is an SSH account on it that can `sudo` without a password.
 
 ### Locked memory
 
-The poller and the web UI keep every device's SNMP community string and v3
-passphrases sealed, and open them into locked memory only for the length of
-one request. One open locks at most 24 KiB: three secrets, each a 4 KiB
-plaintext page and its data key's page. The sealer keeps 12 KiB of keys locked
-for the life of the process. Both processes size a budget from the
-`RLIMIT_MEMLOCK` they start with, log it once
-(`credential locked-memory budget`), and make an open wait while the budget is
-in use rather than fail.
+The poller keeps every device's SNMP community string and SNMPv3 passphrases
+sealed, and opens them into locked memory only for the length of one request.
+The web UI holds them in clear text. One open locks at most 24 KiB, and the
+poller keeps 12 KiB locked for as long as it runs. The poller sizes a budget
+from `RLIMIT_MEMLOCK` when it seals the first credential, and logs it once
+(`credential locked-memory budget`). While the budget is in use, an open waits
+instead of failing.
 
 | Where | Setting | Holds at once |
 |---|---|---|
@@ -34,9 +33,10 @@ in use rather than fail.
 | Docker Compose files | `ulimits: memlock` of 16777216 | the same |
 | Docker default, or systemd before 253 | 64 KiB | two; every other poll waits |
 
-A limit too small to open even one device's credentials stops the service at
-startup with `RLIMIT_MEMLOCK is N bytes, below the M bytes opening a credential
-needs`. Raise it: `LimitMEMLOCK=` in the unit, `ulimits: memlock` in Compose,
+When the limit is too small to open a device's credentials, the poller does not
+poll that device and logs `RLIMIT_MEMLOCK is N bytes, below the M bytes opening
+a credential needs`. If the device is in the poller's own `config.yaml`, the
+poller does not start. Raise it: `LimitMEMLOCK=` in the unit, `ulimits: memlock` in Compose,
 `docker run --ulimit memlock=<bytes>`, or `ulimit -l`. To size it
 for a fleet that polls all at once, allow 24 KiB per device plus 12 KiB in all,
 and round up.
@@ -59,8 +59,8 @@ journal lines.
 
 Then open `http://HOST:8080` and add devices. **Read
 [security posture](architecture.md#6-security-posture) first**:
-the web UI is unauthenticated and returns SNMP community strings to anyone who
-reaches it.
+the web UI is unauthenticated and returns SNMP community strings and SNMPv3
+passwords to anyone who reaches it.
 
 To see what would happen without doing it:
 
@@ -70,10 +70,10 @@ make deploy-dry-run HOST=monitor.example.com USER=ops
 
 ## 3. Redeploying
 
-Use the same command. New binaries and alert rules replace the old ones, unit
-files are rewritten only if they changed, and your configuration and data are
-left alone. Put your own alert rules in the checkout's `deploy/rules/`, not on
-the appliance: a deploy replaces that directory.
+Use the same command. New binaries, bundled standard MIBs and alert rules replace
+the old ones, unit files are rewritten only if they changed, and your
+configuration and data are left alone. A deploy with Prometheus overwrites the
+shipped rule files in `/etc/go-netmon/rules`. Other files in the directory stay.
 
 ```sh
 make deploy HOST=monitor.example.com USER=ops
@@ -100,7 +100,8 @@ make backup BACKUP_ARGS='--name premigration'
 
 That stops the stack for the length of the copy, because Pebble and the
 Prometheus TSDB cannot be copied safely while they are written. It starts the
-stack again on every exit path.
+stack again when the copy ends, fails or is interrupted. If stopping the services
+fails or is interrupted, start them by hand.
 
 **Then, from anywhere that can reach both:**
 
@@ -121,6 +122,7 @@ What moves, and what it means if you skip it:
 | `webui` | `/var/lib/go-netmon/webui` | **Every device added through the web UI.** They live here, not in `config.yaml`. |
 | `poller` | `/var/lib/go-netmon/poller` | Uploaded MIB modules. You can import them again. |
 | `grafana` | not restored | Nothing. Dashboards regenerate from MIBs. |
+| `config.yaml`, `prometheus.yml`, the MIB tree | not moved | Copy your settings and your own MIB files by hand. |
 
 The migration verifies checksums before it stops anything, restores each
 component into `<dir>.incoming` and renames it into place, and keeps whatever
@@ -152,9 +154,19 @@ curl -s http://127.0.0.1:8080/api/devices | jq '.devices | length'
 curl -s http://127.0.0.1:9090/api/v1/status/tsdb | jq '.data.headStats'
 ```
 
-Compare the device count with the old deployment, and open a chart that spans
-the time before the migration. Then clean up. The uploaded backup holds SNMP
-credentials:
+To check that samples reach Prometheus, read the poller's export counters:
+
+```sh
+curl -s http://127.0.0.1:9100/metrics | grep gonetmon_export
+```
+
+Read `gonetmon_export_dropped_samples_total` first. A value above zero means that
+samples were collected and not delivered. The `reason` label says why; see
+[Reading the export counters](../metrics/user.md#is-anything-lost).
+
+After a migration, compare the device count with the old deployment, and open a
+chart that spans the time before the migration. Then clean up. The uploaded
+backup holds SNMP credentials:
 
 ```sh
 sudo sh -c 'rm -rf /var/lib/go-netmon/*.replaced /var/lib/prometheus.replaced'
@@ -196,6 +208,15 @@ To wait for it:
 until curl -fsS -o /dev/null http://127.0.0.1:8080/; do sleep 5; done
 ```
 
+A dashboard with `catalog_unavailable` set means that the web UI could not read
+the metric catalog from Prometheus. To wait for the dashboard of device 1, not
+only for the port:
+
+```sh
+until out=$(curl -fsS --max-time 20 http://127.0.0.1:8080/api/devices/1/dashboard) \
+  && ! grep -q catalog_unavailable <<<"$out"; do sleep 10; done
+```
+
 `systemctl reload go-netmon-webui` re-reads the configuration and applies the
 alarm rules without a restart. Every other setting needs a restart. A file that
 does not load leaves the running rules in place and logs the reason.
@@ -211,8 +232,10 @@ Prometheus or point the URL at one that exists.
 
 **The poller runs but no device metrics appear.** The device list comes from
 the web UI. If `go-netmon-webui` is down, the poller starts with nothing to
-poll and logs `0 enabled devices`. Check `journalctl -u go-netmon-webui`, then
-restart the poller once the web UI is up.
+poll and logs `Continuing with local configuration...`. Check
+`journalctl -u go-netmon-webui`, then restart the poller once the web UI is up.
+A good start logs `Successfully synchronized N devices from WebUI`. The line
+`0 enabled devices` is normal: it counts the devices in `config.yaml` only.
 
 **Prometheus will not become ready after a migration.** WAL replay over a large
 restored TSDB takes minutes. `journalctl -u prometheus` reports replay

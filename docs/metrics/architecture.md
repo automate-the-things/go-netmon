@@ -28,7 +28,7 @@ collector state -> /metrics endpoint, scraped by Prometheus
 | Property | Value | Source |
 |---|---|---|
 | Hand-over to the queue | at `prometheus.batch_size` samples (default 1000), or every `prometheus.flush_interval` (default 10 s) | `internal/config/config.go:109` |
-| Request bound | `batch_size` series and 4 MiB encoded; a larger batch is split | `prometheus.go:431` |
+| Request bound | `batch_size` samples and 4 MiB encoded; a larger batch is split | `request_bounds.go:10` |
 | Memory bound | 10 batches, at least 100000 samples | `prometheus.go:26` |
 | Age horizon | 6 flush intervals, at least 1 minute | `sender.go:52` |
 | Send timeout | 30 s per batch | `sender.go:48` |
@@ -132,7 +132,7 @@ wins and `gonetmon_catalog_name_collisions` counts the other.
 |---|---|
 | `unknown` | the type did not resolve, usually because an imported module is missing |
 | `enum` | the object has enumeration values |
-| `counter` | `Counter32`, `Counter64`, `TimeTicks` |
+| `counter` | `Counter32`, `Counter64`, `Counter`, `TimeTicks` |
 | `string` | text and address types |
 | `gauge` | every other numeric type |
 

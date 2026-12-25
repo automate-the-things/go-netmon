@@ -7,7 +7,8 @@
 
 **Backups are cold.** A backup stops every service in the compose project,
 copies the volumes, and starts the services that were running. It starts them
-again on every exit path. Downtime is the length of the copy.
+again when the copy ends, fails or is interrupted. If stopping the services fails
+or is interrupted, start them by hand. Downtime is the length of the copy.
 
 There is no hot mode. A live copy of a Pebble store or of a Prometheus TSDB can
 be corrupt without showing it. Stopping the whole project also gives one

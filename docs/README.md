@@ -24,7 +24,9 @@ Every page under `docs/`, by subject.
 - [devices/user.md](devices/user.md) — managing devices
 - [devices/engineering.md](devices/engineering.md) — device engineering
 - [snmp-polling/engineering.md](snmp-polling/engineering.md) — polling, timeouts and unreachable devices
+- [startup-sync/api.md](startup-sync/api.md) — the endpoint the poller reads at start
 - [startup-sync/engineering.md](startup-sync/engineering.md) — how the poller reads its devices at start
+- [startup-sync/user.md](startup-sync/user.md) — turning the start sync on, and what to check when it fails
 - [snmp-walk/user.md](snmp-walk/user.md) — walking a device
 - [snmp-credentials/architecture.md](snmp-credentials/architecture.md) — how credentials are held
 - [snmp-credentials/engineering.md](snmp-credentials/engineering.md) — credential engineering
@@ -80,4 +82,3 @@ Every page under `docs/`, by subject.
 - [logging/engineering.md](logging/engineering.md) — the logging package
 - [release/engineering.md](release/engineering.md) — cutting a release
 - [reference/README.md](reference/README.md) — the SNMP and MIB RFCs the code uses
-- [plans/](plans/) — implementation plans, one per issue

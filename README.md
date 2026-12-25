@@ -11,17 +11,6 @@ Prometheus over remote-write, and serves a web UI, an HTTP API and a `netmon`
 CLI for managing devices, MIBs and dashboards. Prometheus is its time-series
 store; go-netmon keeps only its configuration and MIB catalog, in PebbleDB.
 
-## Features
-
-- SNMPv1, v2c and v3 polling, per-device intervals, parallel across devices
-- MIB import from files, with on-demand parsing of the modules a device uses
-- Prometheus remote-write export with bounded batches and export-health counters
-- Web UI with live per-device dashboards, alarms and MIB management
-- Grafana dashboard generation from a device's assigned MIBs
-- Entity sensor and optical DOM readings, scaled to real units
-- Native systemd deployment, cold backup and restore, config export and import
-- An optional FIPS 140-3 build
-
 ## Status
 
 Pre-1.0. Configuration, the HTTP API and metric names can still change between
@@ -29,6 +18,19 @@ minor releases; read [CHANGELOG.md](CHANGELOG.md) before upgrading.
 
 > **Security:** the API and web UI have no authentication and return SNMP
 > credentials. Run them on a trusted network only; see [SECURITY.md](SECURITY.md).
+
+## Features
+
+- SNMPv1, v2c and v3 polling, per-device intervals, parallel across devices
+- MIB import from files, with on-demand parsing of the modules a device uses
+- Prometheus remote-write export with bounded batches and export-health counters
+- Web UI with live per-device dashboards, alarms and MIB management
+- Grafana dashboard generation, one file per imported MIB module
+- Entity sensor and optical DOM readings, scaled to real units
+- Native systemd deployment, cold backup and restore, config export and import
+- An optional FIPS 140-3 build
+
+The status of each feature is in [docs/SPEC.md](docs/SPEC.md).
 
 ## Install
 
@@ -88,7 +90,7 @@ cd go-netmon
 make build-all   # all five binaries into ./bin
 ```
 
-## Quickstart
+## Quick start
 
 The Docker Compose stack runs the poller, the web UI, Prometheus and Grafana. It
 needs Docker with the Compose plugin.
@@ -160,9 +162,10 @@ address or service URL is taken from the first of these that sets it:
 | `webui` | [cmd/webui](cmd/webui) | web UI and management API |
 | `netmon` | [cmd/netmon](cmd/netmon) | command-line client of the management API ([docs/cli/cli.md](docs/cli/cli.md)) |
 | `netmon-backup` | [cmd/netmon-backup](cmd/netmon-backup) | backs up, verifies and restores a deployment ([docs/backup-restore/](docs/backup-restore/user.md)) |
-| `mib-importer` | [cmd/mib-importer](cmd/mib-importer) | downloads and imports MIB files ([docs/mibs/cli.md](docs/mibs/cli.md)) |
+| `mib-importer` | [cmd/mib-importer](cmd/mib-importer) | downloads Cisco MIB files and generates dashboards ([docs/mibs/cli.md](docs/mibs/cli.md)) |
 
-`netmon version` prints the version a build was made from.
+`netmon version` prints the version a build was made from. A binary installed with
+`go install` prints `dev`.
 
 ## Documentation
 
@@ -170,14 +173,24 @@ address or service URL is taken from the first of these that sets it:
 - [docs/SPEC.md](docs/SPEC.md): features and their status
 - [docs/deployment/user.md](docs/deployment/user.md): install and upgrade as services
 - [docs/config-export-import/user.md](docs/config-export-import/user.md): move a configuration between instances
-- [docs/web-ui/user.md](docs/web-ui/user.md): the web UI and its API
+- [docs/web-ui/user.md](docs/web-ui/user.md): use the web UI
+- [docs/api/api.md](docs/api/api.md): the HTTP API
 - [docs/deployment/architecture.md](docs/deployment/architecture.md#6-security-posture): what is and is not defended
 - [ROADMAP.md](ROADMAP.md): planned work
 
-## Contributing
+## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as
-described in [SECURITY.md](SECURITY.md).
+```sh
+make install-tools      # golangci-lint, at the version the checks use
+make build-all          # all five binaries into ./bin
+make test               # unit tests with the race detector; no Docker needed
+make integration-test   # integration suite; needs Docker with the Compose plugin
+make ci-fast            # formatting, vet, lint, unit tests, build and MIB validation; no Docker needed
+make ci                 # ci-fast, then integration-test; needs Docker
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the full list and how to send a change.
+Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

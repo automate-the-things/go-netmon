@@ -24,7 +24,7 @@ seconds. A write may take 10 seconds.
 | --- | --- | --- |
 | `subscribe` | `queries`, optional `supports` | Adds PromQL queries to this client's subscriptions |
 | `unsubscribe` | `queries` | Removes them |
-| `resync` | `queries` | Sends a whole reading of the named queries in the next round |
+| `resync` | `queries` | Sends a whole reading of each named query in the next round that reads it. A query on the slower rate may take one round more |
 
 ```json
 { "type": "subscribe", "queries": ["snmp_ifOperStatus{device=\"router-01\"}"], "supports": ["all_steady"] }
@@ -42,7 +42,7 @@ seconds. A write may take 10 seconds.
 | --- | --- | --- |
 | `metric_snapshot` | `query`, `seq`, `metrics`, `timestamp` | The whole reading of one query |
 | `metric_delta` | `query`, `seq`, `base_seq`, `delta`, `timestamp` | The change since `base_seq` |
-| `metrics_unchanged` | `queries`, or `all_steady: true` | These queries, or all of the client's, were read and did not change |
+| `metrics_unchanged` | `queries`, or `all_steady: true` | These queries, or all of the client's, have no new reading. A query on the slower rate is named here even in a round that did not read it |
 | `error` | `error` | Subscriptions were refused |
 
 ```json
@@ -93,7 +93,8 @@ seconds. A write may take 10 seconds.
 - The hub re-reads every subscribed query once per stream interval: 5 seconds,
   or `webui.stream_interval`.
 - One query runs once per round, however many clients subscribe to it.
-- Rounds do not overlap. A tick during a running round is skipped.
+- Rounds do not overlap. If a round overruns, one tick is held and the next round
+  starts at once. Further ticks are dropped.
 - A query unchanged for 6 rounds is read every other round until it changes or
   gains a subscriber.
 - A failed Prometheus query is logged by the server. The client is not told.
@@ -104,4 +105,4 @@ seconds. A write may take 10 seconds.
 | --- | --- | --- |
 | Subscriptions per client | 2048 | An `error` frame gives the number refused. The rest are kept. |
 | Prometheus queries in flight | 32 | Further queries wait. |
-| Frames queued per client | 256 | The frame is dropped and the client gets a snapshot next round. |
+| Frames queued per client | 256 | The frame is dropped. The client gets a snapshot in the next round that reads the query. |

@@ -53,7 +53,8 @@ device route answers `405` with an empty body. The dashboard routes answer plain
 When any narrowing parameter is present, the response gains
 `page: {"total", "matched", "count", "offset", "limit"}`. A negative or
 non-numeric `limit` or `offset`, a non-boolean flag, or an `offset` past the end
-answers `400`.
+answers `400`. `GET /api/devices/status` differs: an `offset` past the end answers
+`200` with an empty list, and `offset` without `limit` is ignored.
 
 **Time limits.** The web UI server's read and write timeouts are 15 s
 (`internal/webui/api/server.go:492`). Configuration import extends its own
@@ -70,7 +71,7 @@ the line there. The Handler column is relative to `internal/webui/api/`.
 |---|---|---|---|---|---|
 | `GET /api/devices` | 200 `{"devices": [Device]}` | 500 | storage | 341 | `device.go:17` |
 | `POST /api/devices` | 201 Device | 400, 500 | storage, then poller | 342 | `device.go:30` |
-| `GET /api/devices/{id}` | 200 Device | 404 | storage | 343 | `device.go:79` |
+| `GET /api/devices/{id}` | 200 Device | 400, 404 | storage | 343 | `device.go:79` |
 | `PUT /api/devices/{id}` | 200 Device | 400, 500 | storage, then poller | 344 | `device.go:97` |
 | `DELETE /api/devices/{id}` | 204 | 400, 500, 503 | poller, then storage | 345 | `device.go:172` |
 
@@ -94,6 +95,7 @@ Device:
 - **Create** answers `400` for bad JSON, a missing required field or an invalid
   interval, and `500` for a name already in use. The device is stored even when the
   poller cannot be reached; that failure is logged and is not in the response.
+- **Get** answers `400` when the ID is too large.
 - **Update** replaces the record. An omitted `enabled` keeps the stored value.
   Every other omitted field is reset, including credentials, port and
   interval. Send the whole device. An unknown ID or a name already in use
@@ -256,7 +258,8 @@ first. Narrow the root or the limit for a slow device.
 - **List** is *paged* and accepts `tag` and `filter=available`, optionally with
   `device=<name>`.
 - **Detail** adds `objects` and is *paged* over them. It accepts
-  `pollable=true|false`. It omits `tags` and `refreshed_at`.
+  `pollable=true|false`. It omits `tags` and `refreshed_at`. If the
+  objects cannot be read, the stored record is returned without `objects`.
 - MIBObject: `oid`, `name`, `type`, `description`, `unit`, `pollable`, `access`,
   `status`, `display_hint`, `enum_values`, `is_scalar`, `is_column`, `is_table`,
   `is_index`, `table_oid`, `index`.
@@ -285,6 +288,8 @@ Dashboard: `{"device", "mib"?, "title", "panels", "tables"?, "mibs", "warnings",
 - Panel: `id`, `title`, `type` (`line`, `rate`, `state` or `text`), `metric`,
   `query`, and optionally `module`, `object`, `oid`, `kind`, `unit`,
   `description`, `series_labels`, `index_labels`, `enum`, `value_label`.
+- Table: `id`, `module`?, `index_labels`, `columns`. Column: `panel_id`, `metric`,
+  `kind`?, `value_label`?, `varies`, `value`?, `default`.
 - MIB entry: `mib`, `reporting`, `charts`, `undescribed`?, `note`?.
 
 ### Metrics
@@ -307,7 +312,10 @@ Dashboard: `{"device", "mib"?, "title", "panels", "tables"?, "mibs", "warnings",
   | `30d`, `1M` | 15 min |
   | `365d`, `1y` | 1 h |
 
-- **instant** takes `{"query"}`, any PromQL expression.
+- **instant** takes `{"query"}`, a PromQL expression that returns an instant
+  vector. A scalar or string result answers `500`. NaN and infinite values are
+  left out. `label_values({label="value"}, name)`, with at most one matcher,
+  returns one entry per instance with `metric` only.
 - **system-info** takes `{"device", "fields"?}`. A device with no data answers
   `200` with empty `values`.
 
@@ -340,7 +348,7 @@ Alarms: `{"alarms": [{"id", "rule", "severity", "summary"?, "description"?,
 - Import report: `{"applied", "schema_version", "changed", "counts", "mibs",
   "profiles", "devices", "safety_export"?}`.
 - **Poller configuration** is what the poller reads at start:
-  `{"devices", "mib_modules", "version"}`. See [startup sync](../startup-sync/engineering.md).
+  `{"devices", "mib_modules", "version"}`. See [startup sync](../startup-sync/api.md).
 
 The procedure is in [config-export-import/user.md](../config-export-import/user.md).
 
@@ -380,7 +388,7 @@ there. Device handlers are in `internal/api/poller_control.go`.
 | `GET /api/poller/devices` | 200 `{"devices", "count"}` | none | memory | 318 | line 238 |
 | `POST /api/poller/devices` | 201 | 400, 409, 500 | memory | 318 | line 86 |
 | `PUT /api/poller/devices/{name}` | 200 | 400, 500 | memory | 330 | line 140 |
-| `DELETE /api/poller/devices/{name}` | 200 `{"message", "device"}` | 404 | memory | 330 | line 205 |
+| `DELETE /api/poller/devices/{name}` | 200 `{"message", "device"}` | 400, 404 | memory | 330 | line 205 |
 | `GET /api/poller/devices/{name}/status` | 200 DeviceStatus | 404 | memory | 330 | line 283 |
 | any `/api/devices` | 200 `{"devices": <count>}` | none | configuration file | 353 | inline |
 | any `/api/oid-learner/tables` | 200 `{"tables", "stats"}` | none | memory | 360 | inline |
@@ -409,7 +417,12 @@ Registration body:
 - **PUT** removes the device, then adds the new definition. It adds a device that
   was not held. The name in the body must match the path. If the add fails, the
   device is left unpolled.
+- **DELETE** answers `400` for an empty name.
 - Registrations are held in memory only.
+
+A device in the list, `POST` and `PUT` answers has `name`, `address`,
+`snmp_version`, `poll_interval`, `enabled`, `profile`, `modules`?, `tags`? and
+`status`?. Only the list fills `status`.
 
 ### DeviceStatus
 
@@ -430,4 +443,4 @@ Registration body:
 ### Metrics listener
 
 A separate listener, `0.0.0.0:9100` by default, serves Prometheus metrics on
-every path (`cmd/go-netmon/main.go:278`).
+every path (`cmd/go-netmon/main.go:280`).

@@ -195,10 +195,10 @@ modules. `TestSensorScaleExponentDiffersOnlyAtFourteenAndFifteen` guards this.
 
 #### Refused values
 
-A scale or precision outside its range is refused. The values `1000000000` and
-`-1000000000` mean overflow and underflow and are refused, and a value beyond them
-is malformed. For `other`, `unknown` and `specialEnum` all of these are ordinary
-readings.
+A scale or precision outside its range is refused, for every type. The values
+`1000000000` and `-1000000000` mean overflow and underflow and are refused, and a
+value beyond them is malformed. For `other`, `unknown` and `specialEnum`, every
+32-bit integer is an ordinary reading, and a value outside that range is malformed.
 
 A reading that cannot be interpreted is dropped and counted, never published.
 
@@ -281,7 +281,7 @@ snmp_entity_sensor_dbm - snmp_entity_sensor_dbm offset 7d
 | Method | Contract |
 |---|---|
 | `Export` (:354) | buffers samples; does not wait for the endpoint |
-| `Flush` (:393) | hands the buffer to the queue |
+| `Flush` (:393) | hands the buffer to the queue, waits for it to be sent, and returns the error |
 | `SendCatalog` (:844) | writes catalog rows directly, outside the queue |
 | `Close` (:719) | drains for a bounded time; returns `DroppedError` when samples were lost |
 
@@ -300,8 +300,8 @@ Errors are typed: `ConfigError`, `ClosedError`, `MarshalError`, `RequestError`,
 
 | Key under `prometheus` | Default | Meaning |
 |---|---|---|
-| `remote_write_url` | none | the remote-write endpoint |
-| `batch_size` | 1000 | series per request, and the flush trigger |
+| `remote_write_url` | none; required | the remote-write endpoint |
+| `batch_size` | 1000 | samples per request, and the flush trigger |
 | `flush_interval` | 10 | seconds between flushes |
 | `emit_metric_catalog` | false | this collector writes the metric catalog |
 

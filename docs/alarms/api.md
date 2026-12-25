@@ -26,6 +26,7 @@ parameters.
 }
 ```
 
-`since` is when the alarm was first raised. An alarm that clears and returns gets
+`since` is when the rule first returned the series, before any `for` period ends.
+An alarm that clears and returns gets
 a new one. `unevaluated` is the number of rules that failed in the last round,
 and is absent when it is zero.

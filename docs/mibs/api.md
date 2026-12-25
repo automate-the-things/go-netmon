@@ -18,14 +18,16 @@ authentication. Errors are plain text. A malformed ID or query parameter is
 | `GET /api/mibs/{id}/dashboard` | A dashboard for one device |
 | `GET /api/mibs/{name}` | Legacy lookup by module name |
 
-Assigning a module to a device or a profile, its filters, its series estimate
-and its per-object polling plan are described in [../web-ui/user.md](../web-ui/user.md).
+The endpoints that assign a module to a device or a profile, set its filters,
+estimate its series and show its polling plan are in the
+[HTTP API reference](../api/api.md#device-mibs).
 
 ## Paging
 
 `GET /api/mibs` and `GET /api/mibs/{id}` accept `search`, `limit` and `offset`.
 `limit` and `offset` are non-negative whole numbers; a `limit` of 0 means no
-limit. A request that narrows the list also gets a `page` object:
+limit. An `offset` above 0 that is not below `matched` is `400`. A request that
+narrows the list also gets a `page` object:
 
 | Field | Meaning |
 |---|---|
@@ -110,7 +112,8 @@ defines.
 
 A file that does not parse is rolled back: a file it overwrote is restored. The
 rollback does not cover a `409` or a storage failure. In those cases the
-uploaded file stays in the upload directory.
+uploaded file stays in the upload directory. It replaces an earlier file of the
+same name, and the web UI parses it at its next start.
 
 ## GET /api/mibs/{id}
 

@@ -1,6 +1,6 @@
 # Web UI engineering
 
-> **Status: NORMATIVE** · Scope: `cmd/webui`, `internal/webui` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/webui`, `internal/webui` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## Configuration
@@ -34,9 +34,14 @@ in place. Readiness and progress are covered in
 [restart and startup](../deployment/user.md).
 
 The static files are compiled into the binary (`internal/webui/assets.go`). A
-binary whose `index.html` is missing or empty does not start.
+binary whose `index.html` is missing or empty does not start. Do not run a
+formatter on `internal/webui/static/js/app.js`; see
+[CONTRIBUTING.md](../../CONTRIBUTING.md#testing).
 
 ## Server construction
+
+The routes are registered in `internal/webui/api/server.go`. A FIPS build
+compiles `websocket_fips.go` in that directory in place of `websocket.go`.
 
 `api.NewServer` takes an `api.Config` (`internal/webui/api/server.go`):
 
@@ -136,7 +141,8 @@ The frames, the round rules and the limits are in [api.md](api.md). The hub is
   `metrics_unchanged` frame per client. The browser replays the reading it holds,
   so charts keep advancing.
 - **Change detection is per client.** A new subscriber gets a whole reading in the
-  next round. A reading that cannot be delivered is sent whole in the next round.
+  next round. A reading that cannot be delivered is sent whole in the next round
+  that reads the query. A query on the slower rate may take one round more.
   An unchanged notice that cannot be delivered is not repeated.
 - **A steady query is read less often** (`SteadyRoundsBeforeBackoff`), and returns
   to every round when its value moves or it gains a subscriber.
@@ -182,7 +188,8 @@ PollerRequestTimeout                  < FleetStatusBudget <= HandlerBudget < Ser
 | `PollerRequestTimeout` | 3s | One call to the poller |
 | `PollerSyncBudget` | 5s | An assignment push or a detach, with retries |
 | `FleetStatusBudget` | 8s | A fleet status request |
-| `HandlerBudget` | 10s | All outbound work of one handler |
+| `HandlerBudget` | 10s | The upper limit for the budgets above. A walk is outside it |
+| `WalkBudget` | 60s | An SNMP walk (`snmp_walk.go`) |
 | `ServerWriteTimeout` | 15s | The connection's write deadline |
 | `ServerReadTimeout` | 15s | Reading a request and its body |
 | `ConfigImportBudget` | 10m | A configuration import |
@@ -190,6 +197,9 @@ PollerRequestTimeout                  < FleetStatusBudget <= HandlerBudget < Ser
 The import handler extends its own connection deadline, so it sits outside the
 chain. The create and update handlers push on the request context, without
 `PollerSyncBudget`. Prometheus queries time out after 10 seconds.
+
+A walk does not extend its connection deadline, so the 15-second write timeout
+ends it first.
 
 A probe of an unreachable device answers with a structured body:
 
@@ -223,6 +233,6 @@ answer are JSON.
 | `make test-webui-storage` | Record store |
 | `make test-webui-websocket` | Hub and frame protocol |
 
-`make coverage-webui` reports coverage. `TestTimeoutBudgetOrdering` pins the
+`make coverage-webui` writes an HTML coverage report. `TestTimeoutBudgetOrdering` pins the
 budget's order, and `TestServerTimeoutsComeFromTheBudget` ties the listener to
 it (`internal/webui/api/timeouts_test.go`).

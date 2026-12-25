@@ -22,7 +22,7 @@ netmon device walk <device> [oid]
 is an error.
 
 ```
-$ netmon device walk bastion 1.3.6.1.4.1.21317.1.3.1.13.1.9
+$ netmon device walk access-01 1.3.6.1.4.1.21317.1.3.1.13.1.9
 OID                                    NAME         MODULE         TYPE         VALUE
 1.3.6.1.4.1.21317.1.3.1.13.1.9.1.0     PSU1Status   KNGeneric-MIB  OctetString  PSU1 is on
 1.3.6.1.4.1.21317.1.3.1.13.1.9.2.0     PSU2Status   KNGeneric-MIB  OctetString  PSU2 is abnormal, please check the device
@@ -43,7 +43,8 @@ The OID defaults to `1.3.6.1`, everything the device exposes. A leading dot is
 accepted.
 
 `NAME` and `MODULE` are filled in from the imported MIBs where they are known and
-left as a dash where they are not. Walk first, then find the MIB for what you
+left as a dash where they are not. A row with more than 24 index numbers is not
+named. Walk first, then find the MIB for what you
 saw.
 
 ## Reading the result
@@ -51,12 +52,13 @@ saw.
 **Objects listed** — the device implements them. Anything with a name is already
 understood by an imported MIB and can be polled today.
 
-**Nothing listed** — a successful walk with no objects. The device does not
-implement that subtree, and a MIB rooted there will produce no metrics:
+**Nothing listed** — a successful walk with no objects. Usually the device does not
+implement that subtree, and a MIB rooted there will produce no metrics. An agent
+that answers with an SNMP error looks the same:
 
 ```
-$ netmon device walk bastion 1.3.6.1.2.1.2.2
-bastion (198.51.100.14) answered nothing under 1.3.6.1.2.1.2.2.
+$ netmon device walk access-01 1.3.6.1.2.1.2.2
+access-01 (198.51.100.14) answered nothing under 1.3.6.1.2.1.2.2.
 
 The device does not implement anything in that subtree, so a MIB
 rooted there would produce no metrics.
@@ -86,24 +88,8 @@ netmon device walk core-01 1.3.6.1.2.1.2.2 --limit 5000   # on a large device
 
 ## The HTTP API
 
-```
-GET  /api/devices/{id}/walk?oid=<root>&limit=<n>
-POST /api/snmp/walk          {"address": "...", "snmp_version": "...", "oid": "..."}
-```
-
-The `POST` form walks an address that is not a registered device. It requires
-`snmp_version`, and takes the credential fields of `POST /api/snmp/test` and
-`limit`. Both forms answer the same body. A `limit` above 20000 is lowered to
-20000, not refused.
-
-| Status | Meaning |
-|---|---|
-| `400` | the request was refused |
-| `404` | no registered device has that id (`GET` only) |
-| `504` | the device did not answer |
-| `502` | any other failure |
-
-The fields are in the [HTTP API reference](../api/api.md#snmp-test-and-walk).
+The endpoints, fields and status codes are in the
+[HTTP API reference](../api/api.md#snmp-test-and-walk).
 
 The API has no authentication, so anyone who reaches it can make the server send
 SNMP traffic. See

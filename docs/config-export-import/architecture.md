@@ -70,9 +70,11 @@ empty. Step 3 is not. If a module fails
 to parse, the import stops before step 4, the configuration is unchanged, and
 modules already imported stay in the catalog.
 
-Step 5 is best effort. The configuration is already durable, and the poller picks
-up a missed push at its next [configuration sync](../startup-sync/engineering.md). No restart
-is needed.
+Step 5 is best effort. The configuration is already durable, but a failed push is
+only logged. The poller reads the configuration again only
+[when it starts](../startup-sync/engineering.md). To repair a missed push, save the
+device again or restart the poller. A deleted device whose removal failed is polled
+until the poller restarts.
 
 ## Compared with a backup
 

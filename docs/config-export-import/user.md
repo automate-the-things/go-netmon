@@ -34,8 +34,8 @@ that is not in the file is deleted.** MIB modules are never deleted.
 3. Run step 1 again. The plan must be empty, apart from MIB modules it would
    refresh.
 
-You do not need to import the MIB files first, and you do not need to restart
-anything.
+You do not need to import the MIB files first. You need to restart the poller only
+if the web UI log reports that a push to it failed.
 
 ## After an import: re-enter SNMPv3 credentials
 

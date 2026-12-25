@@ -14,7 +14,9 @@ registered device over SNMPv1, v2c or v3. Devices come from its
   how many run at once.
 - The first poll runs at once. Each later poll waits the device's interval, or a
   longer [backoff](#backoff) while the device is unreachable.
-- A name is owned by one worker at a time. Adding a live name returns
+- A name is owned by one worker at a time, except when the same name is in the
+  configuration file and in the web UI: it is then polled twice. See
+  [startup sync](../startup-sync/engineering.md#what-the-poller-polls). Adding a live name returns
   `DeviceExistsError`. Adding a name that is being removed waits for the removal.
 - Removing a device stops its worker, deletes its unreachable gauge, tells the
   exporter to forget it, closes its SNMP client and destroys its credentials. A
@@ -33,11 +35,14 @@ Built-in profiles (`internal/mib/profiles/builtin.go`): `default`, `cisco-ios`,
 `cisco-ios-with-tables`, `cisco-nexus`, `juniper-mx`, `arista-eos`,
 `generic-router`, `generic-switch`, `interfaces-only`. These are not the MIB
 profiles of the web UI. An unknown name fails the device's registration when
-`modules` is empty.
+`modules` is empty. For a device in the configuration file, the poller does not
+start.
 
 - Scalars are read with GET, 25 at a time. A `tooBig` answer halves the batch.
+  Any other error status loses the batch. On SNMPv1 one missing object is enough.
 - Tables and columns are walked with GETBULK, or GETNEXT on SNMPv1.
-- The rows of a failed walk are dropped.
+- The rows of a failed walk are dropped. A walk ended by an SNMP error status is
+  not seen as failed: its rows are kept and the poll succeeds.
 - One failed operation does not stop the cycle. The poll reports the first error,
   and what was collected is exported.
 - A module that fails to load is counted in
@@ -54,10 +59,12 @@ profiles of the web UI. An unknown name fails the device's registration when
 An answer is any SNMP response, including an error status, `tooBig`, or some rows of
 a walk that later failed. A timeout or a refused connection is not an answer
 (`internal/snmp/reachable.go`). An SNMP client that cannot be built counts as no answer.
+Any other socket error during a request, such as host unreachable, and a failure to
+open the credentials for a request are counted as an answer.
 
 ### Abandoning a silent device
 
-A cycle is abandoned when all of these hold (`internal/poller/reachability.go:16`):
+A cycle is abandoned when all of these hold (`internal/poller/reachability.go:64`):
 
 - nothing has answered in this cycle;
 - 3 operations in a row went unanswered;
@@ -136,13 +143,14 @@ Names are case-insensitive. Empty or `NONE` turns the protocol off.
 
 ## Configuration
 
-Precedence is flags, then environment, then file, then defaults. A key's
-environment variable is `NETMON_` plus the key in upper case with `.` as `_`.
+These keys are set in the configuration file only. No flag or environment
+variable sets them. The address keys that have both are in
+[deployment](../deployment/api.md).
 
 | Key | Default | Meaning |
 |---|---|---|
 | `global.default_poll_interval` | `60` | Seconds, for a device with no interval of its own |
-| `global.snmp_timeout` | `10s` | Wait for one attempt |
+| `global.snmp_timeout` | `10` | Seconds to wait for one attempt |
 | `global.snmp_retries` | `3` | Retries after the first attempt. `0` becomes `3` |
 | `global.max_workers` | `10` | Validated, but not used |
 
