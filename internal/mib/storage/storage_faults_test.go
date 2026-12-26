@@ -170,10 +170,6 @@ func TestListingsReportReadFailure(t *testing.T) {
 			out, err := s.GetPollableOIDs("")
 			return len(out), err
 		},
-		"GetTableColumns": func(s *Storage) (int, error) {
-			out, err := s.GetTableColumns("1.3.6.1.2.1.2.2")
-			return len(out), err
-		},
 	}
 
 	for name, list := range tests {

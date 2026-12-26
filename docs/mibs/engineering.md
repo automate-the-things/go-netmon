@@ -220,9 +220,7 @@ The module index prefixes deliberately do not begin with `mod`. A prefix such as
 - `StoreTable` / `StoreModule` and their getters: table records are keyed
   `tbl:<module>:<name>`.
 - Also present: `DeleteObject`, `DeleteModule`, `ListModules`, `Count`,
-  `GetMIBColumns`, `GetScalars`, `GetMetricColumns`, `GetStatusColumns` and
-  `GetTableColumns` (this last one reads the whole store), `GetTable` and
-  `ListTables`.
+  `GetTable` and `ListTables`.
 
 Do not filter `ListOIDs("")` by module: it deserializes the whole store. Use
 `ListModuleOIDs`.
