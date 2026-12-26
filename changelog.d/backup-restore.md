@@ -5,3 +5,6 @@
 - **backup-restore**: When a restore fails while it replaces data, the error of `netmon-backup` names the safety backup and says that the stack is stopped and the data may be partly replaced. ([#36](../../issues/36))
 - **backup-restore**: `netmon-backup` refuses the home directory as the MIB source tree also when it is reached through a symbolic link. ([#36](../../issues/36))
 - **backup-restore**: `netmon-backup restore` no longer deletes a MIB source tree that holds only symbolic links or empty directories without `--allow-tree-overwrite` and a safety backup. ([#36](../../issues/36))
+- **backup-restore**: A failed `verify-stack.sh capture` leaves an existing capture file unchanged, and `verify-stack.sh compare` refuses a file that is not a complete capture instead of reporting a match. ([#36](../../issues/36))
+- **backup-restore**: `verify-stack.sh capture` fails when a request for the MIBs, profiles or assignments of a device fails, instead of recording that the device has none. ([#36](../../issues/36))
+- **backup-restore**: `verify-stack.sh compare` no longer reports lost metric history when the history fills the search window and more than one hour passed between the two captures. ([#36](../../issues/36))

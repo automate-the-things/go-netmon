@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: run-tests.sh [test-name-substring] -- tests backup.sh and restore.sh against a stub Docker CLI in $TMPDIR.
+# Usage: run-tests.sh [test-name-substring] -- tests backup.sh, restore.sh and verify-stack.sh against stub Docker and curl commands in $TMPDIR.
 
 set -euo pipefail
 
@@ -8,6 +8,7 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 BACKUP="$SCRIPTS_DIR/backup.sh"
 RESTORE="$SCRIPTS_DIR/restore.sh"
+VERIFY_STACK="$SCRIPTS_DIR/verify-stack.sh"
 LINT_PIPES="$SCRIPTS_DIR/lint-early-exit-pipes.sh"
 FAKE_DOCKER="$SCRIPT_DIR/fake-docker"
 
@@ -234,7 +235,183 @@ make_backup() {
     "$BACKUP" --name "$1" "${@:2}" >/dev/null 2>&1
 }
 
+# use_fake_curl puts a curl stub first on PATH, for one test. It answers a URL
+# from the file "$FAKE_CURL_ROOT/<url path>.json"; a path with no file fails as
+# curl -f does for an HTTP error.
+use_fake_curl() {
+    export FAKE_CURL_ROOT="$TEST_TMP/curl"
+    mkdir -p "$TEST_TMP/bin" "$FAKE_CURL_ROOT"
+    cat >"$TEST_TMP/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+    case "$arg" in
+    http://*)
+        path="${arg#http://*/}"
+        printf '%s\n' "$path" >>"$FAKE_CURL_ROOT/log"
+        [ -f "$FAKE_CURL_ROOT/$path.json" ] || {
+            printf 'curl: (22) The requested URL returned error: 500\n' >&2
+            exit 22
+        }
+        cat "$FAKE_CURL_ROOT/$path.json"
+        exit 0
+        ;;
+    esac
+done
+printf 'fake curl: no URL in: %s\n' "$*" >&2
+exit 2
+EOF
+    chmod +x "$TEST_TMP/bin/curl"
+    export PATH="$TEST_TMP/bin:$PATH"
+}
+
+# answer URL_PATH BODY sets what the curl stub returns for one path.
+answer() {
+    local file="$FAKE_CURL_ROOT/$1.json"
+    mkdir -p "$(dirname "$file")"
+    printf '%s' "$2" >"$file"
+}
+
+# serve_stack makes the curl stub answer as a stack with one device, one
+# profile and one directly assigned MIB.
+serve_stack() {
+    use_fake_curl
+    export NETMON_PROM_URL="http://127.0.0.1:2"
+    answer api/devices '{"devices":[{"id":1,"name":"r1","address":"192.0.2.1","snmp_version":"2c","port":161,"effective_poll_interval":30}]}'
+    answer api/profiles '{"profiles":[{"id":5,"name":"core"}]}'
+    answer api/mibs '{"mibs":[{"id":7,"name":"IF-MIB"}]}'
+    answer api/poller/config '{}'
+    answer api/devices/1/mibs '{"all_mibs":[{"id":7}],"direct_mibs":[{"id":7}]}'
+    answer api/devices/1/profiles '{"profiles":[{"name":"core"}]}'
+    answer api/devices/1/mibs/7/assignment '{"enabled":true}'
+    answer api/profiles/5/mibs '{"mibs":[{"id":7}]}'
+    answer api/profiles/5/mibs/7/assignment '{"enabled":true}'
+    answer api/v1/label/__name__/values '{"data":["up"]}'
+    answer api/v1/status/tsdb '{"data":{"headStats":{"numSeries":1}}}'
+    answer api/v1/query_range '{"data":{"result":[{"values":[[1700000000,"1"]]}]}}'
+    answer api/v1/query '{"data":{"result":[{"value":[1700000000,"10"]}]}}'
+}
+
+# write_capture FILE CAPTURED_AT_UNIX OLDEST_UNIX writes a stack capture.
+write_capture() {
+    jq -n --argjson at "$2" --argjson oldest "$3" \
+        '{captured_at: ($at | todate),
+          config: {devices: [], profiles: [], mib_count: 0, mib_names: [], device_state: []},
+          metrics: {distinct_metric_names: 1, head_series: 1,
+                    oldest_up_sample_unix: $oldest, up_samples_in_window: 1}}' >"$1"
+}
+
+# --- tests: verify-stack --------------------------------------------------
+
+test_verify_stack_capture_matches_itself() {
+    serve_stack
+    local out
+    out="$("$VERIFY_STACK" capture "$TEST_TMP/a.json" 2>&1)" || fail "capture failed: $out" || return 1
+    assert_eq "assignment captured" \
+        "$(jq -c '.config.device_state[0]' "$TEST_TMP/a.json")" \
+        '{"name":"r1","address":"192.0.2.1","poll_interval":30,"all_mib_ids":[7],"direct_mib_ids":[7],"profiles":["core"],"direct_assignments":[{"mib_id":7,"assignment":{"enabled":true}}]}' || return 1
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/a.json" "$TEST_TMP/a.json" 2>&1)" ||
+        fail "a capture did not match itself: $out"
+}
+
+test_verify_stack_failed_capture_keeps_the_existing_file() {
+    serve_stack
+    rm -- "${FAKE_CURL_ROOT:?}/api/v1/label/__name__/values.json"
+    printf 'earlier capture\n' >"$TEST_TMP/before.json"
+    expect_failure "capture without Prometheus" "$VERIFY_STACK" capture "$TEST_TMP/before.json" || return 1
+    assert_contains "reason" "$OUT" "cannot reach Prometheus" || return 1
+    assert_eq "earlier capture kept" "$(cat "$TEST_TMP/before.json")" "earlier capture" || return 1
+
+    expect_failure "capture to a new file" "$VERIFY_STACK" capture "$TEST_TMP/new/after.json" || return 1
+    assert_eq "no partial file left" "$(find "$TEST_TMP/new" -type f; find "$TEST_TMP" -maxdepth 1 -name 'before.json?*')" ""
+}
+
+test_verify_stack_compare_rejects_an_incomplete_capture() {
+    local bad="$TEST_TMP/bad.json" good="$TEST_TMP/good.json" body
+    write_capture "$good" 1700000000 1699990000
+    assert_ok "control: a complete capture" "$VERIFY_STACK" compare "$good" "$good" || return 1
+    for body in '' '{}' '{"config":{}}' '{"metrics":{}}' 'not json'; do
+        printf '%s' "$body" >"$bad"
+        expect_failure "both captures hold '$body'" "$VERIFY_STACK" compare "$bad" "$bad" || return 1
+        assert_contains "reason" "$OUT" "not a complete capture" || return 1
+        expect_failure "the later capture holds '$body'" "$VERIFY_STACK" compare "$good" "$bad" || return 1
+        assert_contains "reason" "$OUT" "not a complete capture" || return 1
+    done
+}
+
+test_verify_stack_capture_fails_when_a_device_request_fails() {
+    local path
+    for path in api/devices/1/mibs api/devices/1/profiles api/devices/1/mibs/7/assignment; do
+        serve_stack
+        rm -- "${FAKE_CURL_ROOT:?}/${path:?}.json"
+        expect_failure "capture without $path" "$VERIFY_STACK" capture "$TEST_TMP/a.json" || return 1
+        assert_contains "reason" "$OUT" "of device 1" || return 1
+        assert_no_file "no capture written" "$TEST_TMP/a.json" || return 1
+    done
+}
+
+test_verify_stack_compare_allows_for_the_moving_window() {
+    local window=$((30 * 86400)) at=1700000000 out
+    local later=$((at + 7200))
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - window))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((later - window))"
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after.json" 2>&1)" ||
+        fail "history that fills the window was reported lost: $out" || return 1
+    assert_contains "verdict" "$out" "PRESERVED" || return 1
+
+    # History that starts inside both windows gets no allowance for the elapsed time.
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - 86400))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((at - 86400 + 7200))"
+    expect_failure "lost history" "$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after.json" || return 1
+    assert_contains "verdict" "$OUT" "LOST" || return 1
+
+    # The window recorded in the capture decides, not the one set at compare time.
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - 86400))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((later - 86400))"
+    jq --argjson w "$((later - 86400))" '.metrics.window_start_unix = $w' "$TEST_TMP/after.json" >"$TEST_TMP/after1d.json"
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after1d.json" 2>&1)" ||
+        fail "the recorded window was not used: $out"
+}
+
+test_verify_stack_capture_records_its_window_start() {
+    serve_stack
+    local out
+    out="$(NETMON_HISTORY_LOOKBACK_DAYS=2 "$VERIFY_STACK" capture "$TEST_TMP/a.json" 2>&1)" || fail "capture failed: $out" || return 1
+    assert_eq "window start is 2 days before the capture" \
+        "$(jq '(.captured_at | fromdate) - .metrics.window_start_unix | . >= 172800 and . < 172860' "$TEST_TMP/a.json")" "true"
+}
+
 # --- tests: backup --------------------------------------------------------
+
+test_backup_exports_logical_records() {
+    serve_stack
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1"
+    assert_eq "logical" "$(jq -c .logical "$dir/manifest.json")" \
+        '{"status":"ok","counts":{"devices":1,"profiles":1,"mibs":1}}' || return 1
+    assert_eq "device assignments" "$(jq -c '.[0].direct_assignments' "$dir/logical/device-mibs.json")" \
+        '[{"mib_id":7,"assignment":{"enabled":true}}]' || return 1
+    assert_eq "profile assignments" "$(jq -c '.[0].assignments' "$dir/logical/profile-mibs.json")" \
+        '[{"mib_id":7,"assignment":{"enabled":true}}]'
+}
+
+test_backup_completes_when_the_web_ui_answer_is_unusable() {
+    serve_stack
+    local n=0 path body dir
+    for path in api/devices api/profiles api/mibs api/poller/config; do
+        for body in '' '[]' 'not json'; do
+            [ "$path$body" = 'api/poller/config[]' ] && continue
+            n=$((n + 1))
+            serve_stack
+            answer "$path" "$body"
+            make_backup "b$n" || fail "backup stopped when $path answered '$body'" || return 1
+            dir="$NETMON_REPO_ROOT/backups/b$n"
+            assert_eq "logical when $path answered '$body'" "$(jq -c .logical "$dir/manifest.json")" \
+                '{"status":"unavailable","counts":{}}' || return 1
+            assert_file "checksums" "$dir/checksums.sha256" || return 1
+        done
+    done
+}
 
 test_backup_creates_verifiable_archive() {
     make_backup b1 || fail "backup failed" || return 1
