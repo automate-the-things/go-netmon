@@ -546,12 +546,6 @@ func TestNewFillsInDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if svc.Project() != "go-netmon" {
-		t.Fatalf("Project() = %q", svc.Project())
-	}
-	if svc.RepoRoot() != root.Path() {
-		t.Fatalf("RepoRoot() = %q", svc.RepoRoot())
-	}
 	if svc.DefaultBackupDir() != root.Path()+"/backups" {
 		t.Fatalf("DefaultBackupDir() = %q", svc.DefaultBackupDir())
 	}

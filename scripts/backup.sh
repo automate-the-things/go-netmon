@@ -97,6 +97,7 @@ backup_dir="$output_dir/$backup_name"
 
 # --- component selection --------------------------------------------------
 
+# shellcheck disable=SC2034  # skipped is filled only to check its names
 requested=() skipped=() selected=()
 read_component_list requested "$only_list"
 read_component_list skipped "$skip_list"

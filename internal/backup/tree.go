@@ -103,9 +103,8 @@ const treeRootPurpose = "MIB source tree parent"
 
 // treeRoot anchors a root on a tree's parent and returns the tree's directory name.
 func treeRoot(loc TreeLocation) (*Root, string, error) {
-	parent, base := filepath.Split(strings.TrimSuffix(loc.Dir, string(filepath.Separator)))
-	parent = strings.TrimSuffix(parent, string(filepath.Separator))
-	if parent == "" || base == "" {
+	parent, base := parentAndBase(loc.Dir)
+	if parent == string(filepath.Separator) || base == "" {
 		return nil, "", &UnsafeTreeError{Dir: loc.Dir, Reason: "it has no parent directory to confine the operation to"}
 	}
 	root, err := Open(treeRootPurpose, parent)
