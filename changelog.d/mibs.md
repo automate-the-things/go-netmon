@@ -1,5 +1,6 @@
 ### Fixed
 
+- **mibs**: `check-oid` opens the configured `mib.storage_path` instead of a fixed container path, takes a `-storage` flag, and no longer creates an empty store when the path does not exist. ([#36](../../issues/36))
 - **mibs**: `mib-importer download` refuses a `--concurrency` below 1 instead of hanging or crashing. ([#36](../../issues/36))
 - **mibs**: `mib-importer` no longer lists a failed download as a missing MIB when the URL or port contains `404`. ([#36](../../issues/36))
 - **mibs**: `mib-importer import` names the downloads that failed, as `download` does. ([#36](../../issues/36))
