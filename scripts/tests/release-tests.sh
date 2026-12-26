@@ -437,6 +437,54 @@ test_failed_push_says_how_to_undo() {
     expect_equal "no tag anywhere" "v0.1.3 v0.1.3" "$(git -C "$BARE" tag -l) $(git -C "$REPO" tag -l)"
 }
 
+# undo_restores_main VERSION BEFORE: the output of the failed release names the
+# undo command, and running that command as printed gives back state BEFORE.
+undo_restores_main() {
+    local version="$1" before="$2" undo
+    undo="git add -A && git checkout -f main && git branch -D release/$version"
+    expect_output "$version: undo steps" "$undo" || return 1
+    expect_success "$version: the printed undo" bash -c "cd '$REPO' && $undo" || return 1
+    expect_equal "$version: the undo restored everything" "$before" "$(state)" || return 1
+}
+
+# The commit fails with every release file already changed, both with a
+# CHANGELOG.md in main and with none, where the fold leaves a new file.
+test_failed_commit_says_how_to_undo() {
+    local changelog before
+    for changelog in absent present; do
+        new_repo
+        if [ "$changelog" = present ]; then
+            printf '# Changelog\n\n## [Unreleased]\n' >"$REPO/CHANGELOG.md"
+            commit_and_push changelog
+        fi
+        before="$(state)"
+        printf '#!/bin/sh\necho "hook says no"\nexit 1\n' >"$REPO/.git/hooks/pre-commit"
+        chmod +x "$REPO/.git/hooks/pre-commit"
+        expect_failure "failing commit hook" release candidate v0.1.4-rc.1 || return 1
+        expect_output "the hook's own output" "hook says no" || return 1
+        undo_restores_main v0.1.4-rc.1 "$before" || return 1
+        # Undone, the release is not refused a second time.
+        rm -f -- "${REPO:?}/.git/hooks/pre-commit"
+        expect_success "second run" release candidate v0.1.4-rc.1 || return 1
+    done
+}
+
+# The fold and the tag check run on the release branch too: a copy of the
+# scripts whose tag check, or whose fold after --check, fails.
+test_failed_fold_or_tag_check_says_how_to_undo() {
+    local real="$SCRIPTS" script before SCRIPTS="$TMPDIR_TEST/scripts"
+    for script in release-check-tag.sh changelog-assemble.sh; do
+        new_repo
+        rm -rf -- "${TMPDIR_TEST:?}/scripts"
+        cp -R "$real" "$SCRIPTS"
+        printf '#!/bin/sh\n[ "$1" = --check ] && exit 0\necho "%s says no"\nexit 1\n' "$script" >"${SCRIPTS:?}/${script:?}"
+        before="$(state)"
+        expect_failure "failing $script" release candidate v0.1.4-rc.1 || return 1
+        expect_output "failing $script" "$script says no" || return 1
+        undo_restores_main v0.1.4-rc.1 "$before" || return 1
+    done
+}
+
 # --- changelog-assemble.sh --------------------------------------------------
 
 test_assemble_groups_headings_and_keeps_history() {
