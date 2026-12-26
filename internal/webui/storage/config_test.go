@@ -724,6 +724,41 @@ func TestValidateConfigAcceptsEveryStoredSNMPVersionSpelling(t *testing.T) {
 	}
 }
 
+
+func TestImportConfigStoresTheNormalizedSNMPVersion(t *testing.T) {
+	store, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	want := map[string]string{"V1": "v1", "V2C": "v2c", " 2c ": "2c", "\tV3\n": "v3", "v2c": "v2c"}
+	doc := &Config{SchemaVersion: ConfigSchemaVersion}
+	for version := range want {
+		doc.Devices = append(doc.Devices, ConfigDevice{
+			Name: "device " + version, Address: "192.0.2.1", SNMPVersion: version,
+		})
+	}
+	if _, err := store.ImportConfig(t.Context(), doc); err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+
+	for version, stored := range want {
+		device, err := store.GetDeviceByName(t.Context(), "device "+version)
+		if err != nil {
+			t.Fatalf("GetDeviceByName: %v", err)
+		}
+		if device.SNMPVersion != stored {
+			t.Errorf("snmp_version %q was stored as %q, want %q", version, device.SNMPVersion, stored)
+		}
+	}
+
+	plan, err := store.PlanImportConfig(t.Context(), doc, nil)
+	if err != nil {
+		t.Fatalf("PlanImportConfig: %v", err)
+	}
+	if plan.Changed() {
+		t.Error("importing the same document again is not a no-op")
+	}
+}
+
 func TestValidateMIBAssignment(t *testing.T) {
 	valid := MIBAssignment{Enabled: true, IncludeOIDs: []string{"^1\\.3\\."}, MaxOIDs: 10}
 	if err := ValidateMIBAssignment(valid); err != nil {
