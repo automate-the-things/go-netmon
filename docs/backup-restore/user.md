@@ -150,8 +150,13 @@ make stack-verify BEFORE=before.json AFTER=after.json
 ```
 
 The comparison fails if the configuration differs or if the oldest retained
-sample moved forward. It reports metric counts without comparing them, because
-a running stack keeps collecting.
+sample moved forward by more than one hour. When the history fills the searched
+window, the hour counts from the start of the window of the later capture. The
+comparison reports metric counts without comparing them, because a running stack
+keeps collecting.
+
+A capture fails when the web UI does not answer a request for the configuration.
+A failed capture leaves an existing file unchanged.
 
 The web UI serves nothing until its MIB catalog is loaded. On a cold catalog
 the container can report `unhealthy` until then.
