@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -182,13 +183,24 @@ func dashboardGenerateAll(args []string) error {
 
 	// Generate all dashboards
 	start := time.Now()
-	specs, err := b.GenerateAll()
+	specs, failures, err := b.GenerateAll()
 	if err != nil {
 		return fmt.Errorf("failed to generate dashboards: %w", err)
 	}
 
 	if len(specs) == 0 {
 		return fmt.Errorf("no dashboards generated (no modules with pollable OIDs)")
+	}
+
+	// Report the modules without a dashboard
+	notGenerated := 0
+	for _, failure := range failures {
+		if errors.Is(failure, builder.ErrNothingToShow) {
+			fmt.Printf("%s... left out (%v)\n", failure.Module, failure.Err)
+			continue
+		}
+		fmt.Printf("%s... failed (%v)\n", failure.Module, failure.Err)
+		notGenerated++
 	}
 
 	// Validate if requested
@@ -260,16 +272,20 @@ func dashboardGenerateAll(args []string) error {
 	if skipped > 0 {
 		fmt.Printf("Skipped:    %d\n", skipped)
 	}
-	if failed > 0 {
-		fmt.Printf("Failed:     %d\n", failed)
+	if failed+notGenerated > 0 {
+		fmt.Printf("Failed:     %d\n", failed+notGenerated)
 	}
 	fmt.Printf("Duration:   %v\n", duration.Round(time.Millisecond))
 	fmt.Printf("Output:     %s\n", *outputDir)
 
-	if failed > 0 {
-		return fmt.Errorf("failed to write %d of %d dashboards", failed, len(specs))
+	var errs []error
+	if notGenerated > 0 {
+		errs = append(errs, fmt.Errorf("failed to generate %d dashboards", notGenerated))
 	}
-	return nil
+	if failed > 0 {
+		errs = append(errs, fmt.Errorf("failed to write %d of %d dashboards", failed, len(specs)))
+	}
+	return errors.Join(errs...)
 }
 
 // dashboardList lists available modules
