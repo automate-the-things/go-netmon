@@ -285,6 +285,7 @@ func (w *configWriter) writeDevices() error {
 		}
 		if existing, kept := w.devices[d.Name]; kept {
 			record.ID, record.CreatedAt = existing.ID, existing.CreatedAt
+			keepV3Credentials(&record, &existing)
 		} else {
 			w.nextDeviceID++
 			record.ID = w.nextDeviceID
@@ -305,6 +306,29 @@ func (w *configWriter) writeDevices() error {
 		}
 	}
 	return nil
+}
+
+// keepV3Credentials carries the stored SNMPv3 credentials over to record. The
+// document has no field for them, so the stored ones are the only copy. A device
+// that leaves SNMPv3 loses them, as it does when it is edited in the web UI.
+func keepV3Credentials(record, stored *Device) {
+	if isSNMPv3(stored.SNMPVersion) && !isSNMPv3(record.SNMPVersion) {
+		return
+	}
+	record.Username = stored.Username
+	record.AuthProtocol = stored.AuthProtocol
+	record.AuthPassword = stored.AuthPassword
+	record.PrivProtocol = stored.PrivProtocol
+	record.PrivPassword = stored.PrivPassword
+}
+
+// isSNMPv3 reports whether version is a spelling of SNMPv3.
+func isSNMPv3(version string) bool {
+	switch strings.ToLower(strings.TrimSpace(version)) {
+	case "3", "v3":
+		return true
+	}
+	return false
 }
 
 // writeAssignments stages one owner's MIB assignments.
