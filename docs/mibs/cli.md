@@ -60,7 +60,7 @@ A file with no recognizable MIB name is an error.
 | `--base-url` | string | `https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2` | Where to download from |
 | `--output` | string | `./mibs/<device>` | Output directory |
 | `--overwrite` | bool | false | Replace files that exist |
-| `--concurrency` | int | 10 | Maximum parallel downloads |
+| `--concurrency` | int | 10 | Maximum parallel downloads; at least 1 |
 | `--no-progress` | bool | false | Do not print progress |
 
 ```bash

@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 
 	"golang.org/x/sync/semaphore"
 )
+
+// errNotFound marks a file the server answered 404 for.
+var errNotFound = errors.New("file not on the server")
 
 // Downloader handles MIB file downloads from GitHub
 type Downloader struct {
@@ -31,10 +35,18 @@ func NewDownloader(baseURL string, timeout time.Duration) *Downloader {
 	}
 }
 
-// DownloadAll downloads multiple MIBs concurrently with progress tracking
+// DownloadAll downloads multiple MIBs concurrently with progress tracking.
+//
+// It refuses a MaxConcurrency below 1. When ctx ends early it starts no further
+// download, waits for those in flight, and returns the statistics of what was
+// attempted along with the error.
 func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *DownloadOptions) (*Statistics, error) {
 	if opts == nil {
 		opts = DefaultDownloadOptions()
+	}
+
+	if opts.MaxConcurrency < 1 {
+		return nil, fmt.Errorf("maximum concurrency must be at least 1, got %d", opts.MaxConcurrency)
 	}
 
 	// Ensure output directory exists
@@ -56,14 +68,32 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 	// Atomic counters for progress
 	var downloaded, alreadyExists, notFound, failed atomic.Int32
 
-	// Channel for progress updates
-	var progressMu sync.Mutex
-	progressTicker := time.NewTicker(time.Second)
-	defer progressTicker.Stop()
+	// listsMu guards stats.FailedMIBs and stats.NotFoundMIBs.
+	var listsMu sync.Mutex
 
+	stopProgress := func() {}
 	if opts.ProgressUpdates {
+		done := make(chan struct{})
+		var progressWG sync.WaitGroup
+		progressWG.Add(1)
+		stopProgress = func() {
+			close(done)
+			progressWG.Wait()
+		}
+
 		go func() {
-			for range progressTicker.C {
+			defer progressWG.Done()
+
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+
+			for {
+				select {
+				case <-done:
+					return
+				case <-ticker.C:
+				}
+
 				d := downloaded.Load()
 				a := alreadyExists.Load()
 				n := notFound.Load()
@@ -82,9 +112,11 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 	}
 
 	// Download MIBs concurrently
+	var acquireErr error
 	for _, mib := range mibs {
 		if err := sem.Acquire(ctx, 1); err != nil {
-			return stats, fmt.Errorf("failed to acquire semaphore: %w", err)
+			acquireErr = fmt.Errorf("failed to acquire semaphore: %w", err)
+			break
 		}
 
 		wg.Add(1)
@@ -105,16 +137,16 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 			// Try to download the MIB
 			err := d.downloadMIB(ctx, mibName, outputPath)
 			if err != nil {
-				if strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "not found") {
+				if errors.Is(err, errNotFound) {
 					notFound.Add(1)
-					progressMu.Lock()
+					listsMu.Lock()
 					stats.NotFoundMIBs = append(stats.NotFoundMIBs, mibName)
-					progressMu.Unlock()
+					listsMu.Unlock()
 				} else {
 					failed.Add(1)
-					progressMu.Lock()
+					listsMu.Lock()
 					stats.FailedMIBs = append(stats.FailedMIBs, fmt.Sprintf("%s: %v", mibName, err))
-					progressMu.Unlock()
+					listsMu.Unlock()
 				}
 				return
 			}
@@ -124,6 +156,7 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 	}
 
 	wg.Wait()
+	stopProgress()
 
 	// Final progress update
 	if opts.ProgressUpdates {
@@ -137,7 +170,7 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 	stats.Failed = int(failed.Load())
 	stats.Duration = time.Since(start)
 
-	return stats, nil
+	return stats, acquireErr
 }
 
 // downloadMIB downloads a single MIB file
@@ -168,7 +201,7 @@ func (d *Downloader) downloadMIB(ctx context.Context, mibName, outputPath string
 		}
 
 		lastErr = err
-		if !strings.Contains(err.Error(), "404") {
+		if !errors.Is(err, errNotFound) {
 			// If it's not a 404, don't try other patterns
 			break
 		}
@@ -192,6 +225,9 @@ func (d *Downloader) downloadFile(ctx context.Context, url, outputPath string) e
 	// outcome is already determined by what was read above.
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("HTTP %s: %w", resp.Status, errNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}

@@ -33,6 +33,15 @@ type Loader struct {
 	// it needs no synchronization of its own.
 	progress mib.LoadProgress
 
+	// storeOID writes one object to the store; tests replace it to make a
+	// write fail.
+	storeOID func(*mib.OIDMetadata) error
+
+	// partial names the modules whose last store write failed part way. They
+	// have no module record, so this is what tells the next load that there are
+	// objects to clear. Guarded by loadMu.
+	partial map[string]bool
+
 	// loadMu serializes parsing and the store write: gosmi keeps global state.
 	loadMu sync.Mutex
 }
@@ -60,6 +69,8 @@ func New(cfg *config.MIBConfig) (*Loader, error) {
 	return &Loader{
 		config:         cfg,
 		storage:        store,
+		storeOID:       store.StoreOID,
+		partial:        make(map[string]bool),
 		parser:         mibParser,
 		profileManager: profileMgr,
 	}, nil
@@ -262,14 +273,16 @@ func (l *Loader) loadModule(moduleName string) error {
 		return err
 	}
 
-	if err := l.replaceModule(parsed); err != nil {
+	err = l.replaceModule(parsed)
+
+	// Bumped only after the store write ends, so a consumer that reads the
+	// revision and then sweeps the store is guaranteed to see everything that
+	// revision accounts for. A write that failed part way changed the store too.
+	l.revision.Add(1)
+
+	if err != nil {
 		return err
 	}
-
-	// Bumped only after the store write completes, so a consumer that reads
-	// the revision and then sweeps the store is guaranteed to see everything
-	// that revision accounts for.
-	l.revision.Add(1)
 
 	log.Printf("Loaded MIB module %s: %d OIDs, %d tables",
 		moduleName, len(parsed.oids), len(parsed.tables))
@@ -311,6 +324,10 @@ func (l *Loader) parseModule(moduleName string) (*parsedModule, error) {
 }
 
 // replaceModule writes a parsed module over whatever the store holds for it.
+//
+// The module record is what marks a module as loaded, so it is written last and
+// only when every object was stored. If one was not, the others stay usable and
+// the error makes the next load parse the module again.
 func (l *Loader) replaceModule(parsed *parsedModule) error {
 	moduleName := parsed.info.Name
 
@@ -318,14 +335,16 @@ func (l *Loader) replaceModule(parsed *parsedModule) error {
 		return err
 	}
 
-	if err := l.storage.StoreModule(parsed.info); err != nil {
-		return &ModuleLoadError{Module: moduleName, Op: "store", Err: err}
-	}
+	l.partial[moduleName] = true
 
+	var storeErr error
 	storedOIDs := 0
 	for _, oid := range parsed.oids {
-		if err := l.storage.StoreOID(oid); err != nil {
+		if err := l.storeOID(oid); err != nil {
 			log.Printf("Warning: failed to store OID %s of %s: %v", oid.OID, moduleName, err)
+			if storeErr == nil {
+				storeErr = err
+			}
 			continue
 		}
 		storedOIDs++
@@ -340,13 +359,21 @@ func (l *Loader) replaceModule(parsed *parsedModule) error {
 		}
 	}
 
+	if storeErr != nil {
+		return &ModuleLoadError{Module: moduleName, Op: "store every object of", Err: storeErr}
+	}
+	if err := l.storage.StoreModule(parsed.info); err != nil {
+		return &ModuleLoadError{Module: moduleName, Op: "store", Err: err}
+	}
+	delete(l.partial, moduleName)
+
 	return nil
 }
 
 // clearModule removes a module's objects and metadata, leaving the store as if
 // the module had never been loaded.
 func (l *Loader) clearModule(moduleName string) error {
-	if !l.HasModule(moduleName) {
+	if !l.partial[moduleName] && !l.HasModule(moduleName) {
 		return nil
 	}
 

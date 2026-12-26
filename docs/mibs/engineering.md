@@ -263,13 +263,15 @@ your hardware.
 | `EnsureModule(name)` | Parses only a module the store does not hold. Ignores the file's age |
 | `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used at startup |
 | `HasModule(name)` | Reports whether the store holds the module |
-| `Revision()` | A counter that increases after each completed load |
+| `Revision()` | A counter that increases after each load that wrote to the store |
 
 `LoadModule` parses the module and its tables first, then clears the old module
-and stores the `ModuleInfo`, each object and each table, then increases the
+and stores each object, each table and last the `ModuleInfo`, then increases the
 revision. A parse failure leaves the stored copy unchanged. A failure to store
-one object or table is logged and skipped; a failure to store the module record
-is returned. Clearing a module does not delete its `tbl:` records, so a table
+one object is logged and the rest are stored, but the module record is not
+written and the error is returned, so the next `EnsureModule` loads the module
+again. A failure to store a table is logged and skipped; a failure to store the
+module record is returned. Clearing a module does not delete its `tbl:` records, so a table
 the file no longer defines stays in the store.
 
 ### 4.2 File names and module names
@@ -341,8 +343,8 @@ profile to a `selector.DeviceProfile` and calls `Selector.SelectOIDs`.
 `MaxOIDs`. A pattern that is not a valid regular expression is ignored.
 `SelectOIDs`:
 
-1. Collects the pollable OIDs of each listed module (a module that cannot be
-   read is skipped); with no modules it takes every module.
+1. Collects the pollable OIDs of each listed module (a module that is not
+   loaded adds none; one that cannot be read fails the selection); with no modules it takes every module.
 2. Applies the exclude patterns, then the include patterns.
 3. Truncates to `MaxOIDs` when that is greater than zero.
 

@@ -115,6 +115,10 @@ func runDownload() error {
 		return fmt.Errorf("--support-list flag is required")
 	}
 
+	if *concurrency < 1 {
+		return fmt.Errorf("--concurrency must be at least 1, got %d", *concurrency)
+	}
+
 	// Determine output directory
 	outDir := *outputDir
 	if outDir == "" {
