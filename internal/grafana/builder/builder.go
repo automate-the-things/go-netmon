@@ -387,6 +387,12 @@ func (b *Builder) convertToTemplateVariable(gVar grafana.Variable) template.Vari
 	switch q := gVar.Query.(type) {
 	case string:
 		queryStr = q
+	case grafana.VariableQuery:
+		queryStr = q.Query
+	case *grafana.VariableQuery:
+		if q != nil {
+			queryStr = q.Query
+		}
 	case map[string]interface{}:
 		if qs, ok := q["query"].(string); ok {
 			queryStr = qs
