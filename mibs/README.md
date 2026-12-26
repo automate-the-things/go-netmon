@@ -108,9 +108,9 @@ go test ./internal/mib/parser/
 
 ## License
 
-The MIB files in this directory are not covered by the project's Apache-2.0
-license. Each file stays under the copyright and terms stated in its own
-header:
+The MIB files in this directory are not covered by the project's AGPL-3.0 or
+commercial license. Each file stays under the copyright and terms stated in
+its own header:
 
 - `standard/`: IETF and IANA MIBs, published under the IETF Trust's terms for
   MIB modules, which permit redistribution.

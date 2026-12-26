@@ -86,5 +86,5 @@ pull requests to one concern; a focused change is reviewed faster.
 
 ## License
 
-Contributions are accepted under the [Apache License 2.0](LICENSE), the
-project's license, as section 5 of that license describes.
+go-netmon is dual-licensed under the AGPL-3.0 and a commercial license.
+Contributions are accepted under the [AGPL-3.0](LICENSE).
