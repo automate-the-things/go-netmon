@@ -48,8 +48,9 @@ func (s *Selector) SelectOIDs(profile *DeviceProfile) ([]*mib.OIDMetadata, error
 	for _, moduleName := range profile.Modules {
 		oids, err := s.storage.GetPollableOIDs(moduleName)
 		if err != nil {
-			// Log but don't fail - module might not be loaded yet
-			continue
+			// A module that is not loaded yields no objects and no error, so
+			// this is a store that could not be read.
+			return nil, fmt.Errorf("failed to get pollable OIDs of module %s: %w", moduleName, err)
 		}
 		allOIDs = append(allOIDs, oids...)
 	}
