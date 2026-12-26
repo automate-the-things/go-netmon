@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/gosnmp/gosnmp"
-
-	"github.com/jeremyhahn/go-netmon/internal/config"
 )
 
 // sysDescrOID and friends are the scalars GetDeviceInfo asks for, in the order
@@ -43,12 +41,7 @@ func systemGroup() []gosnmp.SnmpPDU {
 func newUnconnectedClient(t *testing.T) *Client {
 	t.Helper()
 
-	client, err := NewClient(&config.Device{
-		Name:        "unconnected",
-		Address:     "127.0.0.1:161",
-		SNMPVersion: "2c",
-		Community:   "public",
-	}, agentTimeout, 0)
+	client, err := NewClient(pollableDevice("unconnected", "127.0.0.1:161"), agentTimeout, 0)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -77,12 +70,7 @@ func TestClientConnect(t *testing.T) {
 }
 
 func TestClientConnectUnroutableAddress(t *testing.T) {
-	client, err := NewClient(&config.Device{
-		Name:        "unroutable",
-		Address:     unroutableAddress,
-		SNMPVersion: "2c",
-		Community:   "public",
-	}, agentTimeout, 0)
+	client, err := NewClient(pollableDevice("unroutable", unroutableAddress), agentTimeout, 0)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
