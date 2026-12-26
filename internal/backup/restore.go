@@ -3,6 +3,9 @@ package backup
 import (
 	"compress/gzip"
 	"context"
+	"errors"
+	"io"
+	"slices"
 	"strings"
 )
 
@@ -137,7 +140,7 @@ func (s *Service) planRestore(ctx context.Context, archive *Archive, opts Restor
 	}
 	plan := &restorePlan{archive: archive, components: components}
 	for _, c := range available {
-		if !containsComponent(components, c) {
+		if !slices.Contains(components, c) {
 			plan.skipped = append(plan.skipped, c)
 		}
 	}
@@ -166,8 +169,8 @@ func (s *Service) planRestore(ctx context.Context, archive *Archive, opts Restor
 // warnSplitPair reports a selection that separates records from the files they
 // reference. It is a legitimate thing to want, so it warns rather than refuses.
 func (s *Service) warnSplitPair(components []Component) {
-	webui := containsComponent(components, ComponentWebUI)
-	poller := containsComponent(components, ComponentPoller)
+	webui := slices.Contains(components, ComponentWebUI)
+	poller := slices.Contains(components, ComponentPoller)
 	if webui == poller {
 		return
 	}
@@ -187,16 +190,16 @@ func (s *Service) resolveRestoreVolumes(ctx context.Context, plan *restorePlan) 
 		if logical == "" {
 			continue
 		}
-		if !containsString(defined, logical) {
+		if !slices.Contains(defined, logical) {
 			return &VolumeUndefinedError{Component: c, Volume: logical, File: s.cfg.ComposeFile}
 		}
 		volume := s.volumeFor(c)
-		_, exists, err := s.cfg.Docker.VolumeProject(ctx, volume)
+		project, exists, err := s.cfg.Docker.VolumeProject(ctx, volume)
 		if err != nil {
 			return err
 		}
 		if exists {
-			if err := s.assertVolumeOwned(ctx, volume); err != nil {
+			if err := s.checkVolumeLabel(volume, project); err != nil {
 				return err
 			}
 		}
@@ -207,7 +210,7 @@ func (s *Service) resolveRestoreVolumes(ctx context.Context, plan *restorePlan) 
 
 // resolveRestoreTree locates the target's MIB tree and what is already there.
 func (s *Service) resolveRestoreTree(ctx context.Context, plan *restorePlan, opts RestoreOptions) error {
-	if !containsComponent(plan.components, ComponentMIBs) {
+	if !slices.Contains(plan.components, ComponentMIBs) {
 		return nil
 	}
 	recorded, ok := plan.archive.Manifest.Tree(ComponentMIBs)
@@ -359,6 +362,32 @@ func (s *Service) restoreComponent(ctx context.Context, plan *restorePlan, c Com
 	}
 }
 
+// memberReader reads the decompressed content of an archive member. Close
+// releases the decompressor and the file.
+type memberReader struct {
+	*gzip.Reader
+	file io.Closer
+}
+
+func (m *memberReader) Close() error {
+	return errors.Join(m.Reader.Close(), m.file.Close())
+}
+
+// openMember opens a gzip-compressed member of a backup for reading.
+func openMember(root *Root, name string) (*memberReader, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		// The member is unusable; report why.
+		_ = f.Close()
+		return nil, &MemberError{Member: name, Check: "decompression", Err: err}
+	}
+	return &memberReader{Reader: gz, file: f}, nil
+}
+
 func (s *Service) restoreVolume(ctx context.Context, plan *restorePlan, c Component) error {
 	info, ok := plan.archive.Manifest.Volume(c)
 	if !ok {
@@ -370,21 +399,14 @@ func (s *Service) restoreVolume(ctx context.Context, plan *restorePlan, c Compon
 	}
 	s.info("restoring %s -> %s", c, volume)
 
-	f, err := plan.archive.root.Open(info.Member)
+	member, err := openMember(plan.archive.root, info.Member)
 	if err != nil {
 		return err
 	}
 	// read-only; a close error cannot change the bytes already read.
-	defer func() { _ = f.Close() }()
+	defer func() { _ = member.Close() }()
 
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return &MemberError{Member: info.Member, Check: "decompression", Err: err}
-	}
-	// a decompressor's close reports nothing a completed read has not.
-	defer func() { _ = gz.Close() }()
-
-	return s.cfg.Docker.ImportVolume(ctx, volume, gz)
+	return s.cfg.Docker.ImportVolume(ctx, volume, member)
 }
 
 // restoreTree empties the MIB source tree, then extracts the backup's copy into it.
@@ -406,21 +428,14 @@ func (s *Service) restoreTree(plan *restorePlan) error {
 		s.info("  removing %d existing file(s) first (replacement, not merge)", plan.treeState.existing())
 	}
 
-	f, err := plan.archive.root.Open(info.Member)
+	member, err := openMember(plan.archive.root, info.Member)
 	if err != nil {
 		return err
 	}
 	// read-only; a close error cannot change the bytes already read.
-	defer func() { _ = f.Close() }()
+	defer func() { _ = member.Close() }()
 
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return &MemberError{Member: info.Member, Check: "decompression", Err: err}
-	}
-	// a decompressor's close reports nothing a completed read has not.
-	defer func() { _ = gz.Close() }()
-
-	entries, err := ExtractTree(dst, base, gz)
+	entries, err := ExtractTree(dst, base, member)
 	if err != nil {
 		return err
 	}
@@ -557,13 +572,4 @@ func (s *Service) currentVolumeSize(ctx context.Context, volume string) string {
 		return "unknown"
 	}
 	return humanBytes(size)
-}
-
-func containsString(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }

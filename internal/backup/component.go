@@ -1,6 +1,9 @@
 package backup
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Component is one independently selectable part of a deployment's state.
 type Component string
@@ -125,7 +128,7 @@ func selectComponents(available, only, skip []Component) ([]Component, error) {
 	}
 	if len(only) > 0 {
 		for _, want := range only {
-			if !containsComponent(available, want) {
+			if !slices.Contains(available, want) {
 				return nil, &ComponentAbsentError{Name: want, Available: available}
 			}
 		}
@@ -133,7 +136,7 @@ func selectComponents(available, only, skip []Component) ([]Component, error) {
 	}
 	var kept []Component
 	for _, c := range available {
-		if !containsComponent(skip, c) {
+		if !slices.Contains(skip, c) {
 			kept = append(kept, c)
 		}
 	}
@@ -148,20 +151,11 @@ func selectComponents(available, only, skip []Component) ([]Component, error) {
 func orderComponents(available, wanted []Component) []Component {
 	out := make([]Component, 0, len(wanted))
 	for _, c := range available {
-		if containsComponent(wanted, c) {
+		if slices.Contains(wanted, c) {
 			out = append(out, c)
 		}
 	}
 	return out
-}
-
-func containsComponent(list []Component, want Component) bool {
-	for _, c := range list {
-		if c == want {
-			return true
-		}
-	}
-	return false
 }
 
 // withoutComponent returns the list with one component removed, leaving the
