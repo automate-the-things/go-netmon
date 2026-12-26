@@ -265,14 +265,3 @@ func (d *Downloader) downloadFile(ctx context.Context, url, outputPath string) e
 
 	return nil
 }
-
-// DownloadMIB downloads a single MIB file (convenience method)
-func DownloadMIB(ctx context.Context, mibName, baseURL, outputDir string) error {
-	opts := DefaultDownloadOptions()
-	opts.BaseURL = baseURL
-	opts.OutputDir = outputDir
-	opts.ProgressUpdates = false
-
-	d := NewDownloader(baseURL, opts.Timeout)
-	return d.downloadMIB(ctx, mibName, filepath.Join(outputDir, mibName+".my"))
-}

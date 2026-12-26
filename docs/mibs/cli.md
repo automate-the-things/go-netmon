@@ -98,7 +98,7 @@ The success rate is `(Downloaded + Already Exists) / Total`. Failures other than
 
 Prompts for the support list, the device name and a confirmation, then downloads
 with the default URL, output directory and concurrency. It never overwrites a
-file and does not list failed downloads.
+file. It prints the same report as `download`.
 
 ```bash
 mib-importer import
@@ -122,7 +122,7 @@ characters long and contain, ignoring case, one of `CISCO-`, `-MIB`,
 
 The name is converted to upper case. An extension (`.my`, `.mib`, `.txt`) and
 anything from the first space or parenthesis are removed. Duplicates are
-dropped.
+dropped and the names are sorted.
 
 Names such as `SNMPv2-SMI`, `SNMPv2-TC` and `SNMPv2-CONF` contain none of these
 patterns and are skipped. The repository ships them in `mibs/standard`.
