@@ -324,7 +324,7 @@ func keepV3Credentials(record, stored *Device) {
 
 // isSNMPv3 reports whether version is a spelling of SNMPv3.
 func isSNMPv3(version string) bool {
-	switch strings.ToLower(strings.TrimSpace(version)) {
+	switch normalizeSNMPVersion(version) {
 	case "3", "v3":
 		return true
 	}
@@ -423,7 +423,7 @@ func (s *Storage) counterValue(key string) (int64, error) {
 	return int64(binary.BigEndian.Uint64(data)), nil // #nosec G115 -- round-trip of a value written as an int64
 }
 
-// normalized returns the document ordered by name, default ports filled and empty pattern lists collapsed.
+// normalized returns the document ordered by name, default ports filled, SNMP versions normalized and empty pattern lists collapsed.
 func (c *Config) normalized() *Config {
 	normalized := &Config{
 		SchemaVersion: c.SchemaVersion,
@@ -441,6 +441,7 @@ func (c *Config) normalized() *Config {
 		if d.Port == 0 {
 			d.Port = DefaultDevicePort
 		}
+		d.SNMPVersion = normalizeSNMPVersion(d.SNMPVersion)
 		d.Profiles = sortedCopy(d.Profiles)
 		d.MIBs = normalizeAssignments(d.MIBs)
 		d.PollInterval = copyInterval(d.PollInterval)
