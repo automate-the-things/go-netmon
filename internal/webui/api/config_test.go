@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -476,6 +477,56 @@ func TestImportPushesTheResultToThePoller(t *testing.T) {
 	// device record at all.
 	if got := f.poller.calls(&f.poller.updated); !reflect.DeepEqual(got, []string{"core-01"}) {
 		t.Errorf("poller updates = %v, want [core-01]", got)
+	}
+}
+
+
+// credentialPoller records whether each pushed device carries the credentials
+// the store was given.
+type credentialPoller struct {
+	recordingPoller
+	want    webuistorage.Device
+	pushed  int
+	matched bool
+}
+
+func (p *credentialPoller) UpdateDevice(
+	ctx context.Context, device *webuistorage.Device, modules []string, filters map[string]config.ModuleFilter,
+) error {
+	if device.Name == p.want.Name {
+		p.pushed++
+		p.matched = device.Username == p.want.Username &&
+			device.AuthProtocol == p.want.AuthProtocol && device.AuthPassword == p.want.AuthPassword &&
+			device.PrivProtocol == p.want.PrivProtocol && device.PrivPassword == p.want.PrivPassword
+	}
+	return p.recordingPoller.UpdateDevice(ctx, device, modules, filters)
+}
+
+func TestImportPushesStoredSNMPv3CredentialsToThePoller(t *testing.T) {
+	f := newConfigFixture(t)
+	f.seed(t)
+	secure := webuistorage.Device{
+		Name: "edge-v3", Address: "192.0.2.77", SNMPVersion: "v3", Port: 161,
+		Username: "monitor", AuthProtocol: "SHA256", AuthPassword: "auth-fixture-1",
+		PrivProtocol: "AES", PrivPassword: "priv-fixture-1",
+	}
+	poller := &credentialPoller{want: secure}
+	f.server.pollerClient = poller
+	if err := f.records.CreateDevice(t.Context(), &secure); err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+
+	bundle, _ := f.exportBundle(t, "")
+	bundle.Config.Devices = dropDevice(bundle.Config.Devices, "bastion")
+	if rec := f.postBundle(t, repack(t, bundle), "?apply=true"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (body %q)", rec.Code, rec.Body.String())
+	}
+
+	if poller.pushed != 1 {
+		t.Fatalf("edge-v3 was pushed %d times, want 1", poller.pushed)
+	}
+	if !poller.matched {
+		t.Error("the poller was sent edge-v3 without its stored SNMPv3 credentials")
 	}
 }
 

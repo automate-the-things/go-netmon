@@ -295,6 +295,107 @@ func TestImportConfigKeepsIdentityOfSurvivingRecords(t *testing.T) {
 	}
 }
 
+
+// v3Fixture is an SNMPv3 device with all five credential fields set.
+func v3Fixture() *Device {
+	return &Device{
+		Name: "edge-v3", Address: "192.0.2.77", SNMPVersion: "v3", Port: 161,
+		Username: "monitor", AuthProtocol: "SHA256", AuthPassword: "auth-fixture-1",
+		PrivProtocol: "AES", PrivPassword: "priv-fixture-1",
+	}
+}
+
+// checkV3Credentials compares the five credential fields, naming a field that
+// differs without printing its value.
+func checkV3Credentials(t *testing.T, got, want *Device) {
+	t.Helper()
+	for _, field := range []struct{ name, got, want string }{
+		{"username", got.Username, want.Username},
+		{"auth_protocol", got.AuthProtocol, want.AuthProtocol},
+		{"auth_password", got.AuthPassword, want.AuthPassword},
+		{"priv_protocol", got.PrivProtocol, want.PrivProtocol},
+		{"priv_password", got.PrivPassword, want.PrivPassword},
+	} {
+		if field.got != field.want {
+			t.Errorf("%s of %s is not the expected value (empty: got %t, want %t)",
+				field.name, got.Name, field.got == "", field.want == "")
+		}
+	}
+}
+
+// importDeviceEdit exports the store, edits one device of the document and
+// imports the result.
+func importDeviceEdit(t *testing.T, store *Storage, name string, edit func(*ConfigDevice)) {
+	t.Helper()
+	doc := exportConfig(t, store, ConfigExportOptions{})
+	for i := range doc.Devices {
+		if doc.Devices[i].Name == name {
+			edit(&doc.Devices[i])
+		}
+	}
+	plan, err := store.ImportConfig(context.Background(), doc)
+	if err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+	if !plan.Changed() {
+		t.Fatal("the import changed nothing, so it proves nothing")
+	}
+}
+
+func TestImportConfigKeepsSNMPv3Credentials(t *testing.T) {
+	tests := []struct {
+		name   string
+		device string
+		edit   func(*ConfigDevice)
+	}{
+		{"another device changes", "core-01", func(d *ConfigDevice) { d.Address = "192.0.2.253" }},
+		{"the device itself changes", "edge-v3", func(d *ConfigDevice) { d.Address = "192.0.2.78" }},
+		{"the version is spelled differently", "edge-v3", func(d *ConfigDevice) { d.SNMPVersion = "3" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, cleanup := setupTestDB(t)
+			defer cleanup()
+			seedConfig(t, store)
+			if err := store.CreateDevice(t.Context(), v3Fixture()); err != nil {
+				t.Fatalf("CreateDevice: %v", err)
+			}
+
+			importDeviceEdit(t, store, tt.device, tt.edit)
+
+			after, err := store.GetDeviceByName(t.Context(), "edge-v3")
+			if err != nil {
+				t.Fatalf("GetDeviceByName: %v", err)
+			}
+			checkV3Credentials(t, after, v3Fixture())
+		})
+	}
+}
+
+// A device edited away from SNMPv3 in the web UI is stored without its v3
+// credentials, and an import does the same.
+func TestImportConfigDropsSNMPv3CredentialsWhenADeviceLeavesV3(t *testing.T) {
+	for _, version := range []string{"1", "v1", "2c", "v2c"} {
+		t.Run(version, func(t *testing.T) {
+			store, cleanup := setupTestDB(t)
+			defer cleanup()
+			if err := store.CreateDevice(t.Context(), v3Fixture()); err != nil {
+				t.Fatalf("CreateDevice: %v", err)
+			}
+
+			importDeviceEdit(t, store, "edge-v3", func(d *ConfigDevice) {
+				d.SNMPVersion, d.Community = version, "public"
+			})
+
+			after, err := store.GetDeviceByName(t.Context(), "edge-v3")
+			if err != nil {
+				t.Fatalf("GetDeviceByName: %v", err)
+			}
+			checkV3Credentials(t, after, &Device{})
+		})
+	}
+}
+
 func TestImportConfigOfItsOwnExportChangesNothing(t *testing.T) {
 	store, cleanup := setupTestDB(t)
 	defer cleanup()

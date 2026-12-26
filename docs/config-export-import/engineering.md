@@ -83,7 +83,8 @@ these files. `api.Config.ConfigBackupDir` overrides the directory for an embedde
 
 ## Known gaps
 
-- SNMPv3 credentials are not in the document and are erased by an import.
+- SNMPv3 credentials are not in the document. A v3 device that is new to the store
+  arrives without them, and the plan does not say so.
 - The SDK's `client.ConfigDevice` has no `enabled` field. A round trip through
   `ExportConfig` and `ImportConfig` re-enables a disabled device. Use the
   `ExportConfigBundle` and `ImportConfigBundle` bytes instead.
