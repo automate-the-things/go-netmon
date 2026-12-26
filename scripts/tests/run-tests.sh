@@ -637,6 +637,32 @@ test_verify_accepts_a_good_backup() {
     assert_contains "says nothing changed" "$out" "nothing was changed"
 }
 
+# fixture_state prints the mode, type and path of every file the fixture holds,
+# with its checksum, except the stub's own log.
+fixture_state() {
+    (cd "$TEST_TMP" && find . -path ./docker/log -prune -o -printf '%m %y %l %p\n' | sort &&
+        find . -path ./docker/log -prune -o -type f -print0 | sort -z | xargs -0 sha256sum)
+}
+
+test_verify_only_changes_nothing() {
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1" before after
+    chmod 640 "$dir/manifest.json"
+    chmod 700 "$MIB_TREE/cisco"
+
+    before="$(fixture_state)"
+    assert_contains "control: the state names the manifest" "$before" "640 f  ./repo/backups/b1/manifest.json" || return 1
+    assert_ok "good archive" "$RESTORE" --from "$dir" --verify-only || return 1
+    after="$(fixture_state)"
+    assert_eq "state after a good archive" "$after" "$before" || return 1
+
+    printf 'x' >>"$dir/volumes/webui.tar.gz"
+    before="$(fixture_state)"
+    expect_failure "corrupted archive" "$RESTORE" --from "$dir" --verify-only || return 1
+    after="$(fixture_state)"
+    assert_eq "state after a corrupted archive" "$after" "$before"
+}
+
 test_verify_rejects_truncated_member() {
     make_backup b1 || fail "backup failed" || return 1
     local dir="$NETMON_REPO_ROOT/backups/b1" before actions_before out
