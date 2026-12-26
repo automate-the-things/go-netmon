@@ -471,33 +471,39 @@ func (r *Root) Empty(name string) error {
 // CountFiles reports how many regular files live under a directory inside the
 // root.
 func (r *Root) CountFiles(name string) (int, error) {
-	n := 0
-	err := r.walk(name, func(_ string, info fs.FileInfo) error {
-		if info.Mode().IsRegular() {
-			n++
-		}
-		return nil
-	})
-	if isNotExist(err) {
-		return 0, nil
-	}
-	return n, err
+	state, err := r.measure(name)
+	return state.Files, err
 }
 
 // SizeOf reports the total apparent size of the regular files under a directory
 // inside the root.
 func (r *Root) SizeOf(name string) (int64, error) {
-	var total int64
-	err := r.walk(name, func(_ string, info fs.FileInfo) error {
+	state, err := r.measure(name)
+	return state.Bytes, err
+}
+
+// measure counts what lives under a directory inside the root, in one walk. A
+// path that does not exist holds nothing.
+func (r *Root) measure(name string) (treeState, error) {
+	top, err := r.rel(name)
+	if err != nil {
+		return treeState{}, err
+	}
+	var state treeState
+	err = r.walk(top, func(rel string, info fs.FileInfo) error {
+		if rel != top || !info.IsDir() {
+			state.Entries++
+		}
 		if info.Mode().IsRegular() {
-			total += info.Size()
+			state.Files++
+			state.Bytes += info.Size()
 		}
 		return nil
 	})
 	if isNotExist(err) {
-		return 0, nil
+		return treeState{}, nil
 	}
-	return total, err
+	return state, err
 }
 
 // walk visits every path under name, depth first, without following symlinks.

@@ -74,7 +74,7 @@ func (t *treeResolver) check(dir string) error {
 	if systemDirs[dir] {
 		return &UnsafeTreeError{Dir: dir, Reason: "it is a system directory"}
 	}
-	if t.homeDir != "" && dir == t.homeDir {
+	if t.homeDir != "" && (dir == t.homeDir || dir == resolvedHome(t.homeDir)) {
 		return &UnsafeTreeError{Dir: dir, Reason: "it is the home directory"}
 	}
 	if t.repoRoot != "" && dir == t.repoRoot {
@@ -84,6 +84,16 @@ func (t *treeResolver) check(dir string) error {
 		return &UnsafeTreeError{Dir: dir, Reason: "it is too close to the filesystem root to be a deployment layout"}
 	}
 	return nil
+}
+
+// resolvedHome resolves the home directory the way the tree's own path was. One
+// that cannot be resolved is compared as it was given.
+func resolvedHome(dir string) string {
+	resolved, err := ResolveDir("home directory", dir)
+	if err != nil {
+		return dir
+	}
+	return resolved
 }
 
 // treeRootPurpose is what a root opened by treeRoot is for. It appears in every
@@ -107,8 +117,21 @@ func treeRoot(loc TreeLocation) (*Root, string, error) {
 
 // treeState reports what is already in a tree destination.
 type treeState struct {
+	// Entries counts everything below the destination: files, directories and
+	// links. Zero means that emptying it loses nothing.
+	Entries int
+	// Files and Bytes count the regular files only.
 	Files int
 	Bytes int64
+}
+
+// existing is the count shown to the operator: the files, or for a tree without
+// any, the links and directories that would be deleted instead.
+func (t treeState) existing() int {
+	if t.Files > 0 {
+		return t.Files
+	}
+	return t.Entries
 }
 
 // inspectTree counts what a tree destination currently holds, through a root
@@ -121,15 +144,7 @@ func inspectTree(loc TreeLocation) (treeState, error) {
 	// a root is a directory handle; closing it cannot affect what was read through it.
 	defer func() { _ = root.Close() }()
 
-	files, err := root.CountFiles(base)
-	if err != nil {
-		return treeState{}, err
-	}
-	size, err := root.SizeOf(base)
-	if err != nil {
-		return treeState{}, err
-	}
-	return treeState{Files: files, Bytes: size}, nil
+	return root.measure(base)
 }
 
 // isTreeNotMounted reports whether a resolve failed only because no MIB mount exists.
