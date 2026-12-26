@@ -63,13 +63,17 @@ type restorePlan struct {
 
 // Restore replaces a deployment's data with a backup's.
 //
-// It is built so that every way it can fail leaves the current data intact. The
-// archive is verified in full before any Docker call; the backup's compose
-// project must match the target; the target must hold no container this compose
-// file did not create and no volume without its label; nothing happens without
-// Apply; the current state is preserved first; and the one destination that is
-// not a Docker volume - the MIB source tree in the operator's own working copy -
-// needs its own opt-in on top of Apply.
+// Every check comes before the first change, so a restore that is refused leaves
+// the current data intact. The archive is verified in full before any Docker
+// call; the backup's compose project must match the target; the target must hold
+// no container this compose file did not create and no volume without its label;
+// nothing happens without Apply; the current state is preserved first; and the
+// one destination that is not a Docker volume - the MIB source tree in the
+// operator's own working copy - needs its own opt-in on top of Apply.
+//
+// A failure while the data is being replaced is different: the stack stays
+// stopped and volumes or files may be partly replaced. The RestoreFailedError it
+// returns says so and names the safety backup that holds the previous data.
 func (s *Service) Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 	archive, err := s.Verify(opts.From)
 	if err != nil {
@@ -92,11 +96,11 @@ func (s *Service) Restore(ctx context.Context, opts RestoreOptions) (*RestoreRes
 	if !opts.Apply {
 		return nil, &DryRunError{Dir: archive.Dir}
 	}
-	if plan.tree != nil && plan.treeState.Files > 0 && !opts.AllowTreeOverwrite {
+	if plan.tree != nil && plan.treeState.Entries > 0 && !opts.AllowTreeOverwrite {
 		incoming, _ := archive.Manifest.Tree(ComponentMIBs)
 		return nil, &TreeOverwriteError{
 			Dir:      plan.tree.Dir,
-			Existing: plan.treeState.Files,
+			Existing: plan.treeState.existing(),
 			Incoming: incoming.Files,
 		}
 	}
@@ -105,13 +109,13 @@ func (s *Service) Restore(ctx context.Context, opts RestoreOptions) (*RestoreRes
 	if err != nil {
 		return nil, err
 	}
-	if err := s.applyRestore(ctx, plan); err != nil {
-		return nil, err
+	if state, err := s.applyRestore(ctx, plan); err != nil {
+		return nil, &RestoreFailedError{State: state, SafetyBackup: safety, Err: err}
 	}
 
 	s.info("starting stack")
 	if err := s.cfg.Docker.UpDetached(ctx); err != nil {
-		return nil, err
+		return nil, &RestoreFailedError{State: stateNotStarted, SafetyBackup: safety, Err: err}
 	}
 	s.rule()
 	s.info("restore complete")
@@ -251,7 +255,7 @@ func (s *Service) takeSafetyBackup(ctx context.Context, plan *restorePlan, opts 
 	}
 	var components []Component
 	for _, c := range plan.components {
-		if c == ComponentMIBs && plan.treeState.Files == 0 {
+		if c == ComponentMIBs && plan.treeState.Entries == 0 {
 			s.info("safety backup: omitting 'mibs' (nothing in %s to preserve)", plan.tree.Dir)
 			continue
 		}
@@ -285,6 +289,8 @@ func (s *Service) takeSafetyBackup(ctx context.Context, plan *restorePlan, opts 
 		Name:    name,
 		Only:    components,
 		MIBTree: treeOverride,
+
+		allowNoFiles: true,
 	})
 	if err != nil {
 		return "", &SafetyBackupError{Err: err}
@@ -292,27 +298,36 @@ func (s *Service) takeSafetyBackup(ctx context.Context, plan *restorePlan, opts 
 	return result.Dir, nil
 }
 
-// applyRestore performs the destructive work, with the stack stopped.
-func (s *Service) applyRestore(ctx context.Context, plan *restorePlan) error {
+// What a failed restore leaves behind, by how far it got.
+const (
+	stateUntouched  = "nothing was stopped or replaced"
+	stateStopping   = "some services may be stopped, no data was replaced"
+	stateReplacing  = "the stack is stopped and the data may be partly replaced"
+	stateNotStarted = "the data was replaced but the stack may not be running"
+)
+
+// applyRestore performs the destructive work, with the stack stopped. With an
+// error it also reports the state it left behind.
+func (s *Service) applyRestore(ctx context.Context, plan *restorePlan) (string, error) {
 	running, err := s.cfg.Docker.RunningServices(ctx)
 	if err != nil {
-		return err
+		return stateUntouched, err
 	}
 	if len(running) > 0 {
 		s.info("stopping services: %s", strings.Join(running, ", "))
 		if err := s.cfg.Docker.StopServices(ctx, running); err != nil {
-			return err
+			return stateStopping, err
 		}
 	}
 	if err := s.createMissingVolumes(ctx, plan); err != nil {
-		return err
+		return stateReplacing, err
 	}
 	for _, c := range plan.components {
 		if err := s.restoreComponent(ctx, plan, c); err != nil {
-			return err
+			return stateReplacing, err
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // createMissingVolumes materializes absent volumes through compose, so they are
@@ -387,8 +402,8 @@ func (s *Service) restoreTree(plan *restorePlan) error {
 	s.announce(dst)
 
 	s.info("restoring MIB source tree -> %s", plan.tree.Dir)
-	if plan.treeState.Files > 0 {
-		s.info("  removing %d existing file(s) first (replacement, not merge)", plan.treeState.Files)
+	if plan.treeState.Entries > 0 {
+		s.info("  removing %d existing file(s) first (replacement, not merge)", plan.treeState.existing())
 	}
 
 	f, err := plan.archive.root.Open(info.Member)
@@ -495,13 +510,13 @@ func (s *Service) printTreePlan(plan *restorePlan, opts RestoreOptions) {
 	// volume. An operator scanning the plan must not have to infer it.
 	s.line("              NOTE:    this is a HOST DIRECTORY in your working tree,")
 	s.line("                       not a Docker volume")
-	if plan.treeState.Files == 0 {
+	if plan.treeState.Entries == 0 {
 		s.line("              current: empty or absent - nothing will be deleted")
 		s.line("              restore: %d entries from the backup", incoming.Entries)
 		s.line("              gate:    not required (no existing files)")
 		return
 	}
-	s.line("              current: %d files, %s", plan.treeState.Files, humanBytes(plan.treeState.Bytes))
+	s.line("              current: %d files, %s", plan.treeState.existing(), humanBytes(plan.treeState.Bytes))
 	s.line("              restore: %d entries from the backup", incoming.Entries)
 	s.line("                       (the directory is EMPTIED first, then extracted")
 	s.line("                       into - existing files are deleted, not merged)")
@@ -509,7 +524,7 @@ func (s *Service) printTreePlan(plan *restorePlan, opts RestoreOptions) {
 		s.line("              gate:    --allow-tree-overwrite given")
 		return
 	}
-	s.line("              gate:    REFUSED - replacing %d existing files", plan.treeState.Files)
+	s.line("              gate:    REFUSED - replacing %d existing files", plan.treeState.existing())
 	s.line("                       requires --allow-tree-overwrite")
 }
 

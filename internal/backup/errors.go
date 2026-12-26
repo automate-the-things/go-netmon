@@ -394,6 +394,26 @@ func (e *SafetyBackupError) Error() string {
 
 func (e *SafetyBackupError) Unwrap() error { return e.Err }
 
+// RestoreFailedError reports a restore that failed after the safety backup step.
+// It says what state the deployment is in and where the previous data is.
+type RestoreFailedError struct {
+	// State describes what the restore had already changed.
+	State string
+	// SafetyBackup is the backup of the previous data; empty if none was taken.
+	SafetyBackup string
+	Err          error
+}
+
+func (e *RestoreFailedError) Error() string {
+	previous := "no safety backup of the previous data was taken"
+	if e.SafetyBackup != "" {
+		previous = "the previous data is in the safety backup " + e.SafetyBackup
+	}
+	return "backup: restore failed: " + e.State + "; " + previous + ": " + e.Err.Error()
+}
+
+func (e *RestoreFailedError) Unwrap() error { return e.Err }
+
 // --- docker ---------------------------------------------------------------
 
 // DockerError reports a failed Docker invocation.

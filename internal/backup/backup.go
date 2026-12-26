@@ -31,6 +31,11 @@ type Options struct {
 	// the compose file bind-mounts. A restore passes the destination it is about
 	// to empty, so the safety copy is of what is actually at risk.
 	MIBTree string
+
+	// allowNoFiles accepts a MIB source tree that holds only links or empty
+	// directories. Set for the safety copy a restore takes: whatever it is about
+	// to delete is worth keeping.
+	allowNoFiles bool
 }
 
 // Result reports what a completed backup produced.
@@ -161,7 +166,7 @@ func (s *Service) planBackup(ctx context.Context, opts Options) (*backupPlan, er
 			if inspectErr != nil {
 				return nil, inspectErr
 			}
-			if state.Files == 0 {
+			if state.Files == 0 && (!opts.allowNoFiles || state.Entries == 0) {
 				return nil, &EmptyTreeError{Dir: loc.Dir}
 			}
 			plan.tree, plan.treeState = &loc, state
@@ -205,16 +210,6 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 		return nil, 0, err
 	}
 
-	stopped := s.cfg.Now()
-	if len(running) > 0 {
-		s.info("stopping services for a consistent copy: %s", strings.Join(running, ", "))
-		if stopServicesErr := s.cfg.Docker.StopServices(ctx, running); stopServicesErr != nil {
-			return nil, 0, stopServicesErr
-		}
-	} else {
-		s.info("no running services; copying data as it is")
-	}
-
 	restarted := false
 	restart := func() {
 		if restarted {
@@ -238,7 +233,18 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 			s.warn("could not start services again: %v", startServicesErr)
 		}
 	}
+	// Registered before the stop, which can fail with some services already down.
 	defer restart()
+
+	stopped := s.cfg.Now()
+	if len(running) > 0 {
+		s.info("stopping services for a consistent copy: %s", strings.Join(running, ", "))
+		if stopServicesErr := s.cfg.Docker.StopServices(ctx, running); stopServicesErr != nil {
+			return nil, 0, stopServicesErr
+		}
+	} else {
+		s.info("no running services; copying data as it is")
+	}
 
 	manifest, err := s.copyAll(ctx, plan, dst)
 	restart()
