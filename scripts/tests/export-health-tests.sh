@@ -167,6 +167,17 @@ test_out_of_order_exceeding_superseded_is_unexpected() {
     assert_contains "mismatch" "$out" "UNEXPECTED" || return 1
 }
 
+test_out_of_order_with_superseded_absent_is_unexpected() {
+    load_measure
+    local out observed
+    # With no superseded reading there is nothing to match, whatever
+    # out_of_order did.
+    for observed in 0 4 'appeared(4)'; do
+        out="$(judge out_of_order "$observed" matches:absent 'flat, or equal to superseded')"
+        assert_contains "out_of_order $observed" "$out" "UNEXPECTED" || return 1
+    done
+}
+
 # --- preflight: the checks that stop a failed deploy reading as a pass ------
 
 test_a_missing_series_aborts_the_post_deploy_arm() {
