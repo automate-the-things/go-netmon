@@ -303,23 +303,14 @@ func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) er
 	}
 	status(notifier, "serving on "+listener.Addr().String())
 
-	// Start server in a goroutine
-	errChan := make(chan error, 1)
-	go func() {
-		// ErrServerClosed is the normal end of a graceful stop, not a failure.
-		if err := server.Serve(ctx, listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errChan <- err
-		}
-	}()
-
-	// Wait for context cancellation or error
-	select {
-	case <-ctx.Done():
-		log.Println("Server stopped by context")
-		return nil
-	case err := <-errChan:
+	// Serve returns once ctx is canceled and the running requests are drained,
+	// so the deferred closes above never pull storage from under a request.
+	// ErrServerClosed is the normal end of a graceful stop, not a failure.
+	if err := server.Serve(ctx, listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("server error: %w", err)
 	}
+	log.Println("Server stopped by context")
+	return nil
 }
 
 // status sets the unit's status line; a failure to report is logged and ignored.

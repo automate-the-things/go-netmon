@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -449,6 +450,10 @@ func (s *Server) Listen(ctx context.Context, addr string) (net.Listener, error) 
 
 // Serve serves the API on an already-bound listener until ctx is canceled.
 //
+// It returns only after the shutdown has: the requests running at that moment
+// are answered, or the shutdown deadline has passed. A caller may therefore
+// close the storage as soon as Serve returns.
+//
 // The shutdown below closes the listener, so a caller that hands one over must
 // not close it itself.
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
@@ -461,7 +466,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 
 	// #nosec G118 -- the shutdown deadline must not inherit ctx: this goroutine
 	// only wakes once ctx is already canceled.
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -470,7 +477,12 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		}
 	}()
 
-	return server.Serve(listener)
+	err := server.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		// Serve returns as soon as Shutdown is called, not when it is done.
+		<-drained
+	}
+	return err
 }
 
 // Start binds addr and serves on it: Listen followed by Serve, for a caller
