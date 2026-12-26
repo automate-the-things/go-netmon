@@ -2,6 +2,8 @@ package builder
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -134,5 +136,34 @@ func TestBuilder_convertToTemplateVariable_Query(t *testing.T) {
 				t.Errorf("Query = %q, want %q", got.Query, tt.want)
 			}
 		})
+	}
+}
+
+// TestBuilder_GenerateAll_ReportsFailures checks the modules without a
+// dashboard are named, and the ones that worked are still returned.
+func TestBuilder_GenerateAll_ReportsFailures(t *testing.T) {
+	store := newTestStore(t)
+	storeModule(t, store, "EMPTY-MIB")
+	storeModule(t, store, "GOOD-MIB", &mib.OIDMetadata{
+		OID: "1.3.6.1.4.1.1", Name: "good", Type: "Integer32", IsScalar: true, Pollable: true,
+	})
+	// A record without a name fails the dashboard's own validation.
+	storeModule(t, store, "")
+
+	specs, failures, err := New(nil, store).GenerateAll()
+	if err != nil {
+		t.Fatalf("GenerateAll() error = %v", err)
+	}
+	if len(specs) != 1 || specs[0].Module.Name != "GOOD-MIB" {
+		t.Errorf("GenerateAll() returned %d dashboards, want only GOOD-MIB", len(specs))
+	}
+
+	nothingToShow := make(map[string]bool, len(failures))
+	for _, failure := range failures {
+		nothingToShow[failure.Module] = errors.Is(failure, ErrNothingToShow)
+	}
+	want := map[string]bool{"EMPTY-MIB": true, "": false}
+	if !maps.Equal(nothingToShow, want) {
+		t.Errorf("failed modules = %v, want %v", nothingToShow, want)
 	}
 }

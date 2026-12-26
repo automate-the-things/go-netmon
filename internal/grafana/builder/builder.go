@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -69,6 +70,26 @@ func DefaultConfig() *Config {
 	}
 }
 
+// ErrNothingToShow reports a module that has nothing to put on a dashboard: no
+// pollable object, or no series in Prometheus. Most stores hold such modules.
+var ErrNothingToShow = errors.New("nothing to show")
+
+// ModuleError is the reason a module has no dashboard.
+type ModuleError struct {
+	Module string
+	Err    error
+}
+
+// Error implements error.
+func (e *ModuleError) Error() string {
+	return fmt.Sprintf("%s: %v", e.Module, e.Err)
+}
+
+// Unwrap returns the reason.
+func (e *ModuleError) Unwrap() error {
+	return e.Err
+}
+
 // Generate creates a dashboard for a specific MIB module
 func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 	// Get module info
@@ -84,7 +105,7 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 	}
 
 	if len(pollableOIDs) == 0 {
-		return nil, fmt.Errorf("no pollable OIDs found for module %s", moduleName)
+		return nil, fmt.Errorf("%w: no pollable OIDs found for module %s", ErrNothingToShow, moduleName)
 	}
 
 	// Filter OIDs to only those that exist in Prometheus
@@ -96,7 +117,7 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 			// error, so pollableOIDs must not be overwritten with it here.
 			fmt.Printf("Warning: failed to filter OIDs via Prometheus: %v\n", filterErr)
 		case len(filtered) == 0:
-			return nil, fmt.Errorf("no metrics found in Prometheus for module %s", moduleName)
+			return nil, fmt.Errorf("%w: no metrics found in Prometheus for module %s", ErrNothingToShow, moduleName)
 		default:
 			pollableOIDs = filtered
 		}
@@ -197,34 +218,36 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 	return spec, nil
 }
 
-// GenerateAll creates dashboards for all modules in storage
-func (b *Builder) GenerateAll() ([]*template.Spec, error) {
+// GenerateAll creates dashboards for all modules in storage. It also returns
+// one ModuleError for each module without a dashboard; those that wrap
+// ErrNothingToShow are expected. It fails when no module gives a dashboard.
+func (b *Builder) GenerateAll() ([]*template.Spec, []*ModuleError, error) {
 	modules, err := b.storage.ListModules()
 	if err != nil {
-		return nil, fmt.Errorf("failed to list modules: %w", err)
+		return nil, nil, fmt.Errorf("failed to list modules: %w", err)
 	}
 
 	if len(modules) == 0 {
-		return nil, fmt.Errorf("no modules found in storage")
+		return nil, nil, fmt.Errorf("no modules found in storage")
 	}
 
 	specs := make([]*template.Spec, 0, len(modules))
-	errors := make([]error, 0)
+	var failures []*ModuleError
 
 	for _, module := range modules {
 		spec, err := b.Generate(module.Name)
 		if err != nil {
-			errors = append(errors, fmt.Errorf("%s: %w", module.Name, err))
+			failures = append(failures, &ModuleError{Module: module.Name, Err: err})
 			continue
 		}
 		specs = append(specs, spec)
 	}
 
-	if len(specs) == 0 && len(errors) > 0 {
-		return nil, fmt.Errorf("failed to generate any dashboards: %v", errors[0])
+	if len(specs) == 0 {
+		return nil, failures, fmt.Errorf("failed to generate any dashboards: %w", failures[0])
 	}
 
-	return specs, nil
+	return specs, failures, nil
 }
 
 // generateScalarPanels creates panels for scalar OIDs
