@@ -2,5 +2,7 @@
 
 - **mibs**: `mib-importer download` refuses a `--concurrency` below 1 instead of hanging or crashing. ([#36](../../issues/36))
 - **mibs**: `mib-importer` no longer lists a failed download as a missing MIB when the URL or port contains `404`. ([#36](../../issues/36))
+- **mibs**: `mib-importer import` names the downloads that failed, as `download` does. ([#36](../../issues/36))
+- **mibs**: `mib-importer` lists and downloads the MIBs of a support list in alphabetical order instead of a random one. ([#36](../../issues/36))
 - **mibs**: A MIB store that cannot be read is reported when a device's profile is applied, instead of looking like a profile with no objects. ([#36](../../issues/36))
 - **mibs**: A module of which some objects could not be stored is reported as failed and loaded again on the next request, instead of being recorded as complete. ([#36](../../issues/36))

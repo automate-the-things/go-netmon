@@ -3,7 +3,9 @@ package importer
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -31,11 +33,8 @@ func ParseSupportListReader(r io.Reader) ([]string, error) {
 	mibSet := make(map[string]struct{})
 	extractMIBNames(doc, mibSet)
 
-	// Convert map to sorted slice
-	mibs := make([]string, 0, len(mibSet))
-	for mib := range mibSet {
-		mibs = append(mibs, mib)
-	}
+	// Sorted, so that the list and the downloads keep one order.
+	mibs := slices.Sorted(maps.Keys(mibSet))
 
 	if len(mibs) == 0 {
 		return nil, fmt.Errorf("no MIBs found in HTML")
@@ -142,31 +141,4 @@ func normalizeMIBName(s string) string {
 	}
 
 	return s
-}
-
-// ParseMultipleSupportLists parses multiple support list files and combines unique MIBs
-func ParseMultipleSupportLists(htmlFiles []string) ([]string, error) {
-	if len(htmlFiles) == 0 {
-		return nil, fmt.Errorf("no HTML files provided")
-	}
-
-	mibSet := make(map[string]struct{})
-
-	for _, file := range htmlFiles {
-		mibs, err := ParseSupportList(file)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse %s: %w", file, err)
-		}
-
-		for _, mib := range mibs {
-			mibSet[mib] = struct{}{}
-		}
-	}
-
-	mibs := make([]string, 0, len(mibSet))
-	for mib := range mibSet {
-		mibs = append(mibs, mib)
-	}
-
-	return mibs, nil
 }
