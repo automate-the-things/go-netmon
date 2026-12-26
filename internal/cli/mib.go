@@ -555,7 +555,7 @@ func importMIBFile(
 	path string,
 	opts client.MIBImportOptions,
 ) (*client.MIBImportResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+	ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 	defer cancel()
 
 	return api.ImportMIBFile(ctx, path, opts)
@@ -605,7 +605,7 @@ func newMIBTagsCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(mibNames),
 		RunE: func(_ *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -647,7 +647,7 @@ func newMIBDeleteCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(mibNames),
 		RunE: func(_ *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // withCancellableRefresh replaces the loop's signal context with one the test
@@ -101,6 +103,47 @@ func TestRunWithRefreshPropagatesError(t *testing.T) {
 	err := env.runWithRefresh(func(_ context.Context, _ io.Writer) error { return want })
 	if !errors.Is(err, want) {
 		t.Errorf("got %v, want the render error", err)
+	}
+}
+
+// TestZeroTimeoutMeansNoLimit runs a read and a write under --timeout 0, which
+// the HTTP client takes as "no limit".
+func TestZeroTimeoutMeansNoLimit(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/devices", deviceListHandler(t, testDeviceFixture()))
+	mux.HandleFunc("POST /api/profiles", func(w http.ResponseWriter, _ *http.Request) {
+		respondJSON(t, w, testProfile())
+	})
+
+	env, _ := newFakeEnv(t, mux)
+	env.Opts.Timeout = 0
+	if err := runCommand(t, newDeviceCommand(env), "list"); err != nil {
+		t.Errorf("device list --timeout 0: %v", err)
+	}
+	if err := runCommand(t, newProfileCommand(env), "create", "--name", "switch"); err != nil {
+		t.Errorf("profile create --timeout 0: %v", err)
+	}
+}
+
+func TestTruncateCutsOnCharacterBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, in string
+		width    int
+		want     string
+	}{
+		{"ascii", "abcdefghij", 8, "abcde..."},
+		{"multi-byte", "éééééééééé", 8, "ééééé..."},
+		{"multi-byte that fits", "éééééééé", 8, "éééééééé"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncate(tc.in, tc.width)
+			if !utf8.ValidString(got) {
+				t.Errorf("truncate(%q, %d) = %q, which is not valid UTF-8", tc.in, tc.width, got)
+			}
+			if got != tc.want {
+				t.Errorf("truncate(%q, %d) = %q, want %q", tc.in, tc.width, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -168,11 +168,11 @@ func newProfileShowCommand(env *Env) *cobra.Command {
 				devices, devErr := api.ProfileDevices(ctx, id)
 
 				if env.Opts.JSON {
-					return writeJSON(out, map[string]any{
+					return writeJSON(out, lookupErrors(map[string]any{
 						"profile": profile,
 						"mibs":    mibs,
 						"devices": devices,
-					})
+					}, map[string]error{"mibs": mibErr, "devices": devErr}))
 				}
 				return renderProfileDetail(out, profile, mibs, mibErr, devices, devErr)
 			})
@@ -235,7 +235,7 @@ func newProfileCreateCommand(env *Env) *cobra.Command {
 			"  netmon profile mib add switch IF-MIB BRIDGE-MIB",
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -273,7 +273,7 @@ func newProfileUpdateCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(profileNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -339,7 +339,7 @@ func newProfileDeleteCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(profileNames),
 		RunE: func(_ *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
