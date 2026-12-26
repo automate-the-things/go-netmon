@@ -51,10 +51,15 @@ var (
 		"Path to the parsed MIB catalog (PebbleDB directory)")
 )
 
+// versionBanner is the first line the web UI logs: the version it was built from.
+func versionBanner() string {
+	return fmt.Sprintf("go-netmon Web UI %s (commit %s, built %s)", version, gitCommit, buildDate)
+}
+
 func main() {
 	flag.Parse()
 
-	log.Printf("go-netmon Web UI %s (commit %s, built %s)", version, gitCommit, buildDate)
+	log.Print(versionBanner())
 	log.Printf("Database path: %s", *dbPath)
 	log.Printf("MIB storage: %s", *mibStoragePath)
 	log.Printf("MIB catalog: %s", *mibCatalogPath)
@@ -121,24 +126,34 @@ func runUntilSignal() error {
 	return run(ctx, notifier, started)
 }
 
-func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) error {
-	// Load MIB configuration (or use defaults)
-	overrides := addressOverrides()
+// loadConfig loads the configuration file. A file that does not load, a bad
+// logging setting included, is a warning: the web UI runs with the defaults
+// and with none of the file.
+func loadConfig(overrides config.Overrides) (*config.Config, error) {
 	cfg, err := config.LoadWithOverrides(overrides)
+	if err == nil {
+		return cfg, nil
+	}
+	log.Printf("Warning: failed to load config, using defaults: %v", err)
+	cfg = &config.Config{
+		MIB: config.MIBConfig{
+			AutoLoad: []string{"SNMPv2-MIB", "IF-MIB", "CISCO-BGP4-MIB"},
+		},
+	}
+	// Fills every section the literal above leaves empty, logging included.
+	config.ApplyDefaults(cfg)
+	// The addresses still honor the environment and flags without a
+	// usable file. A file that cannot be parsed is skipped here.
+	if err := config.ResolveAddresses(cfg, "", overrides); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) error {
+	cfg, err := loadConfig(addressOverrides())
 	if err != nil {
-		log.Printf("Warning: failed to load config, using defaults: %v", err)
-		cfg = &config.Config{
-			MIB: config.MIBConfig{
-				AutoLoad: []string{"SNMPv2-MIB", "IF-MIB", "CISCO-BGP4-MIB"},
-			},
-		}
-		// Only the MIB section is set; logging must not be used from this zero-value config.
-		config.ApplyDefaults(cfg)
-		// The addresses still honor the environment and flags without a
-		// usable file. A file that cannot be parsed is skipped here.
-		if resolveErr := config.ResolveAddresses(cfg, "", overrides); resolveErr != nil {
-			return resolveErr
-		}
+		return err
 	}
 
 	log.Printf("Listen address: %s", cfg.WebUI.ListenAddress)
