@@ -170,7 +170,8 @@ func dash(s string) string {
 
 // untilTime renders how long there is to wait until t, which is what a
 // scheduled retry needs: relativeTime would render a time in the future as a
-// negative age. The result is a bare value, suited to a table cell.
+// negative age. A zero time is "unscheduled". The result is a bare value, suited
+// to a table cell.
 func untilTime(t time.Time) string {
 	if t.IsZero() {
 		return "unscheduled"
@@ -195,7 +196,6 @@ func untilPhrase(t time.Time) string {
 
 // relativeTime renders a timestamp as an age, which is what an operator
 // scanning a status table actually wants to know.
-
 func relativeTime(t time.Time) string {
 	if t.IsZero() {
 		return "never"
