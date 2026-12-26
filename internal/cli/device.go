@@ -133,11 +133,11 @@ func newDeviceShowCommand(env *Env) *cobra.Command {
 				profiles, profErr := api.DeviceProfiles(ctx, id)
 
 				if env.Opts.JSON {
-					return writeJSON(out, map[string]any{
+					return writeJSON(out, lookupErrors(map[string]any{
 						"device":   device,
 						"mibs":     mibs,
 						"profiles": profiles,
-					})
+					}, map[string]error{"mibs": mibErr, "profiles": profErr}))
 				}
 				return renderDeviceDetail(out, device, mibs, mibErr, profiles, profErr)
 			})
@@ -245,7 +245,7 @@ func newDeviceAddCommand(env *Env) *cobra.Command {
 			"      --version 2c --community public --poll-interval 60",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			readV3Passwords(cmd, &device)
@@ -293,7 +293,7 @@ func newDeviceUpdateCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(deviceNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -452,7 +452,7 @@ func newDeviceDeleteCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(deviceNames),
 		RunE: func(_ *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()

@@ -86,7 +86,7 @@ func silent(
 
 // runBulk applies the operation to each reference, printing progress; under --json it prints once at the end.
 func (e *Env) runBulk(op bulkOp, ownerRef string, refs []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), e.Opts.Timeout)
+	ctx, cancel := withTimeout(context.Background(), e.Opts.Timeout)
 	defer cancel()
 
 	api, err := e.Client()

@@ -96,7 +96,7 @@ func newConfigExportCommand(env *Env) *cobra.Command {
 				return &TerminalOutputError{}
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), configTimeout(cmd, env.Opts))
+			ctx, cancel := withTimeout(context.Background(), configTimeout(cmd, env.Opts))
 			defer cancel()
 
 			api, err := env.Client()
@@ -172,7 +172,7 @@ func newConfigImportCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), configTimeout(cmd, env.Opts))
+			ctx, cancel := withTimeout(context.Background(), configTimeout(cmd, env.Opts))
 			defer cancel()
 
 			api, err := env.Client()

@@ -165,7 +165,7 @@ func (e *Env) setMIBsEnabled(
 	mibRefs []string,
 	enabled, yes bool,
 ) error {
-	ctx, cancel := context.WithTimeout(context.Background(), e.Opts.Timeout)
+	ctx, cancel := withTimeout(context.Background(), e.Opts.Timeout)
 	defer cancel()
 
 	api, err := e.Client()
@@ -314,7 +314,7 @@ func (e *Env) setMIBFilters(
 	flags client.MIBAssignment,
 	clearFilters bool,
 ) error {
-	ctx, cancel := context.WithTimeout(context.Background(), e.Opts.Timeout)
+	ctx, cancel := withTimeout(context.Background(), e.Opts.Timeout)
 	defer cancel()
 
 	api, err := e.Client()
