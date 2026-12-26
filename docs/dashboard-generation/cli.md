@@ -55,7 +55,7 @@ Takes the options of `generate`, and:
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `--index` | bool | `true` | Write `index.json`, a list of the dashboards |
+| `--index` | bool | `true` | Write `index.json`, a list of the dashboards that have a file |
 
 - `--overwrite` first deletes every `*.json` in the output directory except
   `index.json`. Do not point it at a directory with your own dashboards.
