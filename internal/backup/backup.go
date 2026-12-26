@@ -166,7 +166,7 @@ func (s *Service) planBackup(ctx context.Context, opts Options) (*backupPlan, er
 			if inspectErr != nil {
 				return nil, inspectErr
 			}
-			if state.Files == 0 && (!opts.allowNoFiles || state.Entries == 0) {
+			if state.empty(opts.allowNoFiles) {
 				return nil, &EmptyTreeError{Dir: loc.Dir}
 			}
 			plan.tree, plan.treeState = &loc, state
