@@ -61,7 +61,8 @@ say()  { printf '\n== %s\n' "$*"; }
 step() { printf '  %s\n' "$*"; }
 # Command strings are built here and expand on this side before being sent.
 # That is intended: every value interpolated into one is a path or flag this
-# script owns, never anything that came from the target.
+# script owns, except remote_dir, the temporary directory name that the
+# target's mktemp printed.
 # shellcheck disable=SC2029
 run_remote() { ssh "${ssh_args[@]}" "$target" "$@"; }
 
@@ -89,6 +90,27 @@ else
     (cd "$backup_dir" && sha256sum -c checksums.sha256 >/dev/null) || {
         echo "checksum verification FAILED — refusing to migrate" >&2; exit 1; }
     step "checksums verified locally"
+fi
+
+# Every part is required, and is looked for before anything is stopped: a
+# restore that ends halfway leaves the target with a mix of old and new data.
+has_member() {
+    if [[ -n "$remote_backup" ]]; then
+        run_remote "test -f '$backup_dir/$1'"
+    else
+        [[ -f "$backup_dir/$1" ]]
+    fi
+}
+if [[ -z "$keep_going" ]]; then
+    missing=
+    for m in "${members[@]}"; do
+        IFS=: read -r _component member _dest _owner <<<"$m"
+        has_member "$member" || {
+            echo "$member missing from the backup (use --keep-going to skip)" >&2
+            missing=1; }
+    done
+    [[ -z "$missing" ]] || exit 1
+    step "all ${#members[@]} parts present"
 fi
 
 # --- upload -----------------------------------------------------------------
@@ -131,7 +153,9 @@ fi
 say "Stopping services"
 restart_services() {
     say "Starting services"
-    run_remote "sudo systemctl start prometheus.service go-netmon-webui.service go-netmon.service" || true
+    # Not fatal here: the unit checks at the end decide the exit status.
+    run_remote "sudo systemctl start prometheus.service go-netmon-webui.service go-netmon.service" ||
+        step "systemctl start reported a failure"
 }
 trap restart_services EXIT
 
@@ -177,22 +201,37 @@ trap - EXIT
 restart_services
 
 say "Verifying"
+failed=
 # Poll until Prometheus has replayed its WAL and serves.
+prometheus_ready=
 for _ in $(seq 1 60); do
     if run_remote "curl -fsS http://127.0.0.1:9090/-/ready >/dev/null 2>&1"; then
         step "prometheus ready"
+        prometheus_ready=1
         break
     fi
     sleep 5
 done
+if [[ -z "$prometheus_ready" ]]; then
+    step "prometheus NOT ready — check 'journalctl -u prometheus.service'"
+    failed=1
+fi
 
 for u in prometheus.service go-netmon-webui.service go-netmon.service; do
     if run_remote "systemctl is-active --quiet $u"; then
         step "$u active"
     else
         step "$u NOT active — check 'journalctl -u $u'"
+        failed=1
     fi
 done
+
+if [[ -n "$failed" ]]; then
+    echo >&2
+    echo "The data was restored, but the services above are not running correctly." >&2
+    echo "The previous target data, if any, is beside each directory as *.replaced." >&2
+    exit 1
+fi
 
 say "Migrated"
 echo "The previous target data, if any, is beside each directory as *.replaced."
