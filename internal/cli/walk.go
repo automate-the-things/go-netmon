@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -112,14 +111,12 @@ func renderWalk(out io.Writer, result *client.SNMPWalkResponse) error {
 		return nil
 	}
 
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "OID\tNAME\tMODULE\tTYPE\tVALUE")
+	t := newTable(out, "OID", "NAME", "MODULE", "TYPE", "VALUE")
 	for _, varbind := range result.Varbinds {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-			varbind.OID, orDash(varbind.Name), orDash(varbind.Module),
+		t.Row(varbind.OID, dash(varbind.Name), dash(varbind.Module),
 			varbind.Type, oneLine(varbind.Value))
 	}
-	if err := w.Flush(); err != nil {
+	if err := t.Flush(); err != nil {
 		return err
 	}
 
@@ -197,12 +194,4 @@ func oneLine(value string) string {
 	}
 	collapsed := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(value)
 	return strings.Join(strings.Fields(collapsed), " ")
-}
-
-// orDash renders an absent field as a dash rather than a hole in the table.
-func orDash(value string) string {
-	if value == "" {
-		return "-"
-	}
-	return value
 }

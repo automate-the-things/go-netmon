@@ -102,21 +102,17 @@ func renderProfileRows(out io.Writer, page listPage[client.Profile], counts map[
 		return nil
 	}
 
-	if counts == nil {
-		t := newTable(out, "ID", "NAME", "DESCRIPTION", "CREATED")
-		for _, p := range page.Items {
-			t.Row(p.ID, p.Name, dash(truncate(p.Description, 48)), relativeTime(p.CreatedAt))
-		}
-		if err := t.Flush(); err != nil {
-			return err
-		}
-		page.note(out, "")
-		return nil
+	headers := []string{"ID", "NAME", "DESCRIPTION"}
+	if counts != nil {
+		headers = append(headers, "MIBS")
 	}
-
-	t := newTable(out, "ID", "NAME", "DESCRIPTION", "MIBS", "CREATED")
+	t := newTable(out, append(headers, "CREATED")...)
 	for _, p := range page.Items {
-		t.Row(p.ID, p.Name, dash(truncate(p.Description, 48)), counts[p.ID], relativeTime(p.CreatedAt))
+		row := []any{p.ID, p.Name, dash(truncate(p.Description, 48))}
+		if counts != nil {
+			row = append(row, counts[p.ID])
+		}
+		t.Row(append(row, relativeTime(p.CreatedAt))...)
 	}
 	if err := t.Flush(); err != nil {
 		return err

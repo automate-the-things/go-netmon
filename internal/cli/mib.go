@@ -158,8 +158,7 @@ func newAssignedMIBFilter() *listFilter[client.AssignedMIB] {
 		noun:   "MIBs",
 		fields: "name, description or tags",
 		matches: func(m client.AssignedMIB, needle string) bool {
-			return containsFold(needle, m.Name, m.Description) ||
-				containsFold(needle, m.Tags...)
+			return search.Module(needle, m.Name, m.Description, m.Tags)
 		},
 	}
 }
