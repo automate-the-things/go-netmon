@@ -170,6 +170,10 @@ func TestListingsReportReadFailure(t *testing.T) {
 			out, err := s.GetPollableOIDs("")
 			return len(out), err
 		},
+		"Count": func(s *Storage) (int, error) {
+			oids, modules, tables, err := s.Count()
+			return oids + modules + tables, err
+		},
 	}
 
 	for name, list := range tests {
@@ -194,6 +198,7 @@ func TestListModuleOIDsReportsIndexScanFailure(t *testing.T) {
 	failReads()
 
 	_, err := store.ListModuleOIDs("SNMPv2-MIB")
+	injected(t, err)
 
 	var indexErr *IndexError
 	if !errors.As(err, &indexErr) {
