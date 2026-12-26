@@ -295,7 +295,6 @@ func TestImportConfigKeepsIdentityOfSurvivingRecords(t *testing.T) {
 	}
 }
 
-
 // v3Fixture is an SNMPv3 device with all five credential fields set.
 func v3Fixture() *Device {
 	return &Device{
@@ -723,7 +722,6 @@ func TestValidateConfigAcceptsEveryStoredSNMPVersionSpelling(t *testing.T) {
 		}
 	}
 }
-
 
 func TestImportConfigStoresTheNormalizedSNMPVersion(t *testing.T) {
 	store, cleanup := setupTestDB(t)

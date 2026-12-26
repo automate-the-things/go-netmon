@@ -480,7 +480,6 @@ func TestImportPushesTheResultToThePoller(t *testing.T) {
 	}
 }
 
-
 // credentialPoller records whether each pushed device carries the credentials
 // the store was given.
 type credentialPoller struct {
