@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-netmon/internal/grafana/template"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 )
@@ -351,6 +353,59 @@ func TestDashboardGenerateAll_ModuleFailure(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(outputDir, "A-MIB.json")); err != nil {
 				t.Errorf("the dashboard that worked was not written: %v", err)
+			}
+		})
+	}
+}
+
+// TestDashboardGenerateAll_Index checks the index lists the dashboards that
+// were written or already exist, and no other.
+func TestDashboardGenerateAll_Index(t *testing.T) {
+	tests := []struct {
+		name    string
+		seed    func(path string) error
+		args    []string
+		wantErr bool
+		want    []string
+	}{
+		{
+			name:    "a file that cannot be written",
+			seed:    func(path string) error { return os.Mkdir(path, 0o755) },
+			args:    []string{"--overwrite"},
+			wantErr: true,
+			want:    []string{"a-mib"},
+		},
+		{
+			name: "a file that already exists",
+			seed: func(path string) error { return os.WriteFile(path, []byte("{}"), 0o600) },
+			want: []string{"a-mib", "b-mib"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outputDir := t.TempDir()
+			if err := tt.seed(filepath.Join(outputDir, "B-MIB.json")); err != nil {
+				t.Fatalf("seed the output directory: %v", err)
+			}
+
+			args := append([]string{
+				"--storage-path", seedStore(t, "A-MIB", "B-MIB"), "--output-dir", outputDir,
+			}, tt.args...)
+			if err := dashboardGenerateAll(args); (err != nil) != tt.wantErr {
+				t.Errorf("dashboardGenerateAll() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			index, err := template.NewWriter(outputDir).LoadIndex()
+			if err != nil {
+				t.Fatalf("load the index: %v", err)
+			}
+			var got []string
+			for _, entry := range index.Dashboards {
+				got = append(got, entry.UID)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("the index lists %v, want %v", got, tt.want)
 			}
 		})
 	}

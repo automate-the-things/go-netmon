@@ -226,6 +226,8 @@ func dashboardGenerateAll(args []string) error {
 	generated := 0
 	skipped := 0
 	failed := 0
+	// The index lists only dashboards that have a file.
+	indexed := make([]*template.Spec, 0, len(specs))
 
 	for i, spec := range specs {
 		moduleName := spec.Module.Name
@@ -237,6 +239,7 @@ func dashboardGenerateAll(args []string) error {
 			if _, err := os.Stat(fullPath); err == nil {
 				fmt.Printf("[%d/%d] %s... skipped (exists)\n", i+1, len(specs), moduleName)
 				skipped++
+				indexed = append(indexed, spec)
 				continue
 			}
 		}
@@ -251,15 +254,16 @@ func dashboardGenerateAll(args []string) error {
 		panelCount := len(spec.Panels)
 		fmt.Printf("[%d/%d] %s... OK (%d panels)\n", i+1, len(specs), moduleName, panelCount)
 		generated++
+		indexed = append(indexed, spec)
 	}
 
 	// Generate index if requested
 	if *generateIndex && generated > 0 {
-		if err := writer.GenerateIndexFromSpecs(specs); err != nil {
+		if err := writer.GenerateIndexFromSpecs(indexed); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to generate index: %v\n", err)
 		} else {
 			fmt.Println()
-			fmt.Printf("Generated index.json with %d dashboards\n", len(specs))
+			fmt.Printf("Generated index.json with %d dashboards\n", len(indexed))
 		}
 	}
 
