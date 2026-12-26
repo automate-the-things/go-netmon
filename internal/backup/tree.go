@@ -134,6 +134,15 @@ func (t treeState) existing() int {
 	return t.Entries
 }
 
+// empty reports whether the tree holds too little to back up: no files, or with
+// allowNoFiles nothing at all.
+func (t treeState) empty(allowNoFiles bool) bool {
+	if allowNoFiles {
+		return t.Entries == 0
+	}
+	return t.Files == 0
+}
+
 // inspectTree counts what a tree destination currently holds, through a root
 // confined to its parent.
 func inspectTree(loc TreeLocation) (treeState, error) {
