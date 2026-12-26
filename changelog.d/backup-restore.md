@@ -8,3 +8,4 @@
 - **backup-restore**: A failed `verify-stack.sh capture` leaves an existing capture file unchanged, and `verify-stack.sh compare` refuses a file that is not a complete capture instead of reporting a match. ([#36](../../issues/36))
 - **backup-restore**: `verify-stack.sh capture` fails when a request for the MIBs, profiles or assignments of a device fails, instead of recording that the device has none. ([#36](../../issues/36))
 - **backup-restore**: `verify-stack.sh compare` no longer reports lost metric history when the history fills the search window and more than one hour passed between the two captures. ([#36](../../issues/36))
+- **backup-restore**: `backup.sh` finishes the backup and records the logical export as unavailable when the web UI returns an empty or unexpected answer, instead of stopping before it writes the manifest and checksums. ([#36](../../issues/36))

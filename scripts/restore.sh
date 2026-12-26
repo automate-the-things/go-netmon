@@ -40,8 +40,8 @@ Components: config, mibs, webui, poller, metrics, grafana
   grafana  Grafana database and dashboards
 
 Restoring 'mibs' writes into the host directory the stack bind-mounts, i.e.
-your working copy - not a Docker volume. The directory's contents are replaced
-outright. See the header of this script.
+your working copy - not a Docker volume. The directory is emptied first and the
+backup's files are extracted into it: existing files are deleted, not merged.
 
 Environment:
   NETMON_PROJECT       Compose project name (default: go-netmon)
@@ -182,12 +182,11 @@ fi
 
 mapfile -t available < <(jq -r '.components[]' "$manifest")
 
-validate_component_list "${only_list:-}"
-validate_component_list "${skip_list:-}"
+requested=() skipped=() selected=()
+read_component_list requested "$only_list"
+read_component_list skipped "$skip_list"
 
-selected=()
 if [ -n "$only_list" ]; then
-    mapfile -t requested < <(parse_component_list "$only_list")
     for r in "${requested[@]}"; do
         found=0
         for a in "${available[@]}"; do [ "$a" = "$r" ] && found=1; done
@@ -195,12 +194,7 @@ if [ -n "$only_list" ]; then
         selected+=("$r")
     done
 else
-    mapfile -t skipped < <(parse_component_list "${skip_list:-}")
-    for a in "${available[@]}"; do
-        keep=1
-        for s in "${skipped[@]:-}"; do [ "$a" = "$s" ] && keep=0; done
-        [ "$keep" -eq 1 ] && selected+=("$a")
-    done
+    mapfile -t selected < <(filter_skipped "$skip_list" "${available[@]}")
 fi
 [ "${#selected[@]}" -eq 0 ] && die "no components selected"
 
@@ -384,8 +378,8 @@ if [ "$mib_tree_existing" -eq 1 ] && [ "$allow_tree_overwrite" -ne 1 ]; then
     log "  $mib_tree_dest"
     log "and replace them with the $(jq -r '.trees[] | select(.component == "mibs") | .files' "$manifest") files from the backup."
     log ""
-    log "That directory is part of your working tree, not a Docker volume, and this"
-    log "repository has no version control to recover it from. Choose explicitly:"
+    log "That directory is part of your working tree, not a Docker volume, and local"
+    log "changes in it may not be recoverable. Choose explicitly:"
     log ""
     log "  --allow-tree-overwrite   replace it with the backup's copy"
     log "  --skip mibs              restore everything else, leave it untouched"

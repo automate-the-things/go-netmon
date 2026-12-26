@@ -40,8 +40,8 @@ Environment:
   NETMON_MIB_TREE      Host MIB source directory (default: read from the
                        compose file's bind mount at /app/mibs)
 
-The stack is stopped for the duration of the volume copy. See the header of
-this script for why a hot backup is not offered.
+The stack is stopped for the duration of the volume copy: files copied while
+the services write to them can be inconsistent, so no hot backup is offered.
 EOF
 }
 
@@ -97,21 +97,14 @@ backup_dir="$output_dir/$backup_name"
 
 # --- component selection --------------------------------------------------
 
-validate_component_list "${only_list:-}"
-validate_component_list "${skip_list:-}"
+requested=() skipped=() selected=()
+read_component_list requested "$only_list"
+read_component_list skipped "$skip_list"
 
-selected=()
 if [ -n "$only_list" ]; then
-    mapfile -t selected < <(parse_component_list "$only_list")
+    selected=("${requested[@]}")
 else
-    mapfile -t skipped < <(parse_component_list "${skip_list:-}")
-    for c in "${NETMON_COMPONENTS[@]}"; do
-        keep=1
-        for s in "${skipped[@]:-}"; do
-            [ "$c" = "$s" ] && keep=0
-        done
-        [ "$keep" -eq 1 ] && selected+=("$c")
-    done
+    mapfile -t selected < <(filter_skipped "$skip_list" "${NETMON_COMPONENTS[@]}")
 fi
 [ "${#selected[@]}" -eq 0 ] && die "no components selected"
 
@@ -191,68 +184,86 @@ fetch_json() {
     curl -fsS --max-time 60 "$1" 2>/dev/null
 }
 
+# mib_assignments prints the assignment records of the MIB ids on stdin, read
+# from the "<url>/<id>/assignment" endpoints below $1. A record that cannot be
+# read is null.
+mib_assignments() {
+    local base="$1" assignments='[]' mid rec
+    while read -r mid; do
+        [ -z "$mid" ] && continue
+        rec="$(fetch_json "$base/$mid/assignment")" || rec='null'
+        assignments="$(jq -c --argjson m "$mid" --argjson r "${rec:-null}" \
+            '. + [{mib_id: $m, assignment: $r}]' <<<"$assignments")" || return 1
+    done
+    printf '%s' "$assignments"
+}
+
+# record_count prints the length of the list $2 in the export file $1. A list
+# that is absent or null counts as empty; any other answer is an error.
+record_count() {
+    local count
+    count="$(jq --arg key "$2" \
+        '.[$key] | if . == null or type == "array" then length else error("not a list") end' \
+        "$1" 2>/dev/null)" || return 1
+    [[ "$count" =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$count"
+}
+
+# export_logical runs as the condition of an "if", where errexit is off, so
+# every command that can fail returns 1 itself.
 export_logical() {
     local dir="$backup_dir/logical" id
-    mkdir -p "$dir"
+    mkdir -p "$dir" || return 1
 
     local devices
     devices="$(fetch_json "$NETMON_WEBUI_URL/api/devices")" || return 1
-    printf '%s' "$devices" | jq '.' >"$dir/devices.json"
+    printf '%s' "$devices" | jq '.' >"$dir/devices.json" || return 1
 
     local profiles
     profiles="$(fetch_json "$NETMON_WEBUI_URL/api/profiles")" || return 1
-    printf '%s' "$profiles" | jq '.' >"$dir/profiles.json"
+    printf '%s' "$profiles" | jq '.' >"$dir/profiles.json" || return 1
 
     local mibs
     mibs="$(fetch_json "$NETMON_WEBUI_URL/api/mibs")" || return 1
-    printf '%s' "$mibs" | jq '.' >"$dir/mibs.json"
+    printf '%s' "$mibs" | jq '.' >"$dir/mibs.json" || return 1
 
-    fetch_json "$NETMON_WEBUI_URL/api/poller/config" | jq '.' >"$dir/poller-config.json" || return 1
+    # Counting first also proves that the lists the loops below read are lists.
+    local n_devices n_profiles n_mibs
+    n_devices="$(record_count "$dir/devices.json" devices)" || return 1
+    n_profiles="$(record_count "$dir/profiles.json" profiles)" || return 1
+    n_mibs="$(record_count "$dir/mibs.json" mibs)" || return 1
+
+    # jq -e fails on an empty answer, which plain jq accepts.
+    fetch_json "$NETMON_WEBUI_URL/api/poller/config" | jq -e '.' >"$dir/poller-config.json" || return 1
 
     # Per-device and per-profile MIB assignments, including enablement and OID filters.
-    local out='[]'
+    local out='[]' ids assignments
     while read -r id; do
         [ -z "$id" ] && continue
         local dm dp
         dm="$(fetch_json "$NETMON_WEBUI_URL/api/devices/$id/mibs")" || return 1
         dp="$(fetch_json "$NETMON_WEBUI_URL/api/devices/$id/profiles")" || dp='null'
-        local assignments='[]' mid
-        while read -r mid; do
-            [ -z "$mid" ] && continue
-            local rec
-            rec="$(fetch_json "$NETMON_WEBUI_URL/api/devices/$id/mibs/$mid/assignment")" || rec='null'
-            assignments="$(jq -c --argjson m "$mid" --argjson r "${rec:-null}" \
-                '. + [{mib_id: $m, assignment: $r}]' <<<"$assignments")"
-        done < <(jq -r '.direct_mibs[]?.id // empty' <<<"$dm")
+        ids="$(jq -r '.direct_mibs[]?.id // empty' <<<"$dm")" || return 1
+        assignments="$(mib_assignments "$NETMON_WEBUI_URL/api/devices/$id/mibs" <<<"$ids")" || return 1
         out="$(jq -c --argjson i "$id" --argjson m "$dm" --argjson p "${dp:-null}" \
             --argjson a "$assignments" \
-            '. + [{device_id: $i, mibs: $m, profiles: $p, direct_assignments: $a}]' <<<"$out")"
+            '. + [{device_id: $i, mibs: $m, profiles: $p, direct_assignments: $a}]' <<<"$out")" || return 1
     done < <(jq -r '.devices[]?.id // empty' <<<"$devices")
-    jq '.' <<<"$out" >"$dir/device-mibs.json"
+    jq '.' <<<"$out" >"$dir/device-mibs.json" || return 1
 
     out='[]'
     while read -r id; do
         [ -z "$id" ] && continue
-        local pm assignments='[]' mid
+        local pm
         pm="$(fetch_json "$NETMON_WEBUI_URL/api/profiles/$id/mibs")" || return 1
-        while read -r mid; do
-            [ -z "$mid" ] && continue
-            local rec
-            rec="$(fetch_json "$NETMON_WEBUI_URL/api/profiles/$id/mibs/$mid/assignment")" || rec='null'
-            assignments="$(jq -c --argjson m "$mid" --argjson r "${rec:-null}" \
-                '. + [{mib_id: $m, assignment: $r}]' <<<"$assignments")"
-        done < <(jq -r '.mibs[]?.id // empty' <<<"$pm")
+        ids="$(jq -r '.mibs[]?.id // empty' <<<"$pm")" || return 1
+        assignments="$(mib_assignments "$NETMON_WEBUI_URL/api/profiles/$id/mibs" <<<"$ids")" || return 1
         out="$(jq -c --argjson i "$id" --argjson m "$pm" --argjson a "$assignments" \
-            '. + [{profile_id: $i, mibs: $m, assignments: $a}]' <<<"$out")"
+            '. + [{profile_id: $i, mibs: $m, assignments: $a}]' <<<"$out")" || return 1
     done < <(jq -r '.profiles[]?.id // empty' <<<"$profiles")
-    jq '.' <<<"$out" >"$dir/profile-mibs.json"
+    jq '.' <<<"$out" >"$dir/profile-mibs.json" || return 1
 
-    logical_counts="$(jq -n \
-        --argjson devices "$(jq '.devices | length' "$dir/devices.json")" \
-        --argjson profiles "$(jq '.profiles | length' "$dir/profiles.json")" \
-        --argjson mibs "$(jq '.mibs | length' "$dir/mibs.json")" \
-        '{devices: $devices, profiles: $profiles, mibs: $mibs}')"
-    return 0
+    logical_counts="{\"devices\":$n_devices,\"profiles\":$n_profiles,\"mibs\":$n_mibs}"
 }
 
 # --- run ------------------------------------------------------------------
