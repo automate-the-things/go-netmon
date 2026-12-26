@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -270,6 +271,46 @@ func TestDashboardGenerateAll(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// seedStore creates a store of modules with one pollable scalar each, and returns its path.
+func seedStore(t *testing.T, modules ...string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "storage")
+	store, err := storage.New(path)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	for i, name := range modules {
+		if err := store.StoreModule(&mib.ModuleInfo{Name: name, OIDCount: 1}); err != nil {
+			t.Fatalf("store module %s: %v", name, err)
+		}
+		if err := store.StoreOID(&mib.OIDMetadata{
+			OID: fmt.Sprintf("1.3.6.1.4.1.%d", i+1), Name: fmt.Sprintf("object%d", i+1), Module: name,
+			Type: "Integer32", Access: "read-only", Status: "current", IsScalar: true, Pollable: true,
+		}); err != nil {
+			t.Fatalf("store the object of %s: %v", name, err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close the store: %v", err)
+	}
+	return path
+}
+
+// TestDashboardGenerateAll_WriteFailure checks the command fails when a dashboard cannot be written.
+func TestDashboardGenerateAll_WriteFailure(t *testing.T) {
+	err := dashboardGenerateAll([]string{
+		"--storage-path", seedStore(t, "A-MIB", "B-MIB"),
+		"--output-dir", filepath.Join(notADirectory(t), "dashboards"),
+	})
+	if err == nil {
+		t.Fatal("dashboardGenerateAll() = nil, want an error: no dashboard could be written")
+	}
+	if want := "failed to write 2 of 2 dashboards"; err.Error() != want {
+		t.Errorf("dashboardGenerateAll() error = %q, want %q", err, want)
 	}
 }
 

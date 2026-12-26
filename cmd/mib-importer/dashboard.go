@@ -266,6 +266,9 @@ func dashboardGenerateAll(args []string) error {
 	fmt.Printf("Duration:   %v\n", duration.Round(time.Millisecond))
 	fmt.Printf("Output:     %s\n", *outputDir)
 
+	if failed > 0 {
+		return fmt.Errorf("failed to write %d of %d dashboards", failed, len(specs))
+	}
 	return nil
 }
 

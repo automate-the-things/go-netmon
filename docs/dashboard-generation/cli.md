@@ -19,8 +19,8 @@ Put options before the module name. An option after it is ignored.
 
 | Status | Meaning |
 | --- | --- |
-| 0 | Done. `generate-all` also exits 0 when some files could not be written; read its summary. |
-| 1 | The command failed |
+| 0 | Done |
+| 1 | The command failed. For `generate-all`, also when any file could not be written; the others are kept. |
 | 2 | An unknown or malformed option |
 
 ## generate
