@@ -4,6 +4,7 @@ package parser
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sleepinggenius2/gosmi"
 	"github.com/sleepinggenius2/gosmi/models"
+	"github.com/sleepinggenius2/gosmi/smi"
 	"github.com/sleepinggenius2/gosmi/types"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
@@ -194,8 +196,15 @@ func (p *Parser) ParseModuleWithReport(
 	}
 
 	// Nothing resolved despite defined objects: reload once and retry to clear a cached IMPORTS failure.
+	// The retry reads the file the module came from, which need not be named for the module.
 	if len(objects) == 0 && report.UnresolvedCount() > 0 {
-		p.reloadLocked()
+		if module, getErr := gosmi.GetModule(moduleName); getErr == nil && module.Path != "" {
+			if _, loadErr := p.loadExactFileLocked(module.Path); loadErr != nil {
+				return nil, nil, loadErr
+			}
+		} else {
+			p.reloadLocked()
+		}
 		return p.parseModuleLocked(moduleName)
 	}
 
@@ -855,4 +864,66 @@ func (p *Parser) LoadModuleFromFile(path string) (*mib.ModuleInfo, error) {
 	moduleName := strings.TrimSuffix(filename, filepath.Ext(filename))
 
 	return p.loadModuleLocked(moduleName)
+}
+
+// LoadExactFile discards every loaded module and loads the one in the file at
+// path, whatever other files on the search path share its base name. The module
+// stays loaded under the name it declares, so a later load by that name uses it.
+func (p *Parser) LoadExactFile(path string) (*mib.ModuleInfo, error) {
+	gosmiLibrary.Lock()
+	defer gosmiLibrary.Unlock()
+
+	return p.loadExactFileLocked(path)
+}
+
+// loadExactFileLocked is LoadExactFile for a caller already holding the lock.
+func (p *Parser) loadExactFileLocked(path string) (*mib.ModuleInfo, error) {
+	path = filepath.Clean(path)
+	p.reloadLocked()
+
+	// Search the file's directory for this load only, after the configured
+	// ones, so IMPORTS resolve as they do for any other load.
+	saved := gosmi.GetPath()
+	defer gosmi.SetPath(saved)
+	dir := filepath.Dir(path)
+	if !slices.Contains(filepath.SplitList(saved), dir) {
+		gosmi.AppendPath(dir)
+	}
+	gosmi.PrependFS(smi.NamedFS{Name: dir, FS: &singleFileFS{path: path}})
+
+	info, err := p.loadModuleLocked(filepath.Base(path))
+	if err == nil && info.Path != path {
+		err = fmt.Errorf("failed to load %s: read %s instead", path, info.Path)
+	}
+	if err != nil {
+		p.reloadLocked()
+		return nil, err
+	}
+	return info, nil
+}
+
+// singleFileFS holds one file and gives it out once: a module the file IMPORTS
+// may share its base name and has to be found on the search path instead.
+type singleFileFS struct {
+	path   string
+	opened bool
+}
+
+func (f *singleFileFS) Open(name string) (fs.File, error) {
+	if f.opened || name != filepath.Base(f.path) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	f.opened = true
+	return os.Open(f.path)
+}
+
+func (f *singleFileFS) ReadDir(string) ([]fs.DirEntry, error) {
+	if f.opened {
+		return nil, nil
+	}
+	info, err := os.Stat(f.path)
+	if err != nil {
+		return nil, err
+	}
+	return []fs.DirEntry{fs.FileInfoToDirEntry(info)}, nil
 }

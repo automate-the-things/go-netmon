@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
@@ -57,6 +59,58 @@ func untypedAccessible(oids []*mib.OIDMetadata) []string {
 		}
 	}
 	return untyped
+}
+
+// TestLoadExactFile checks the file at the path is read, not one of the same
+// base name earlier on the search path, and that a missing file is an error.
+func TestLoadExactFile(t *testing.T) {
+	earlier, dir, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	p := New(standardMIBs(t), earlier, dir)
+	if err := p.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(p.Close)
+
+	write := func(dir, name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		return path
+	}
+	for _, name := range []string{"vendor", "vendor.mib", "vendor.my", "gone.mib", "gone"} {
+		write(earlier, name, rootModule)
+	}
+
+	for _, path := range []string{
+		write(dir, "vendor.my", leafModule),
+		write(dir, "vendor.mib", leafModule),
+		write(dir, "vendor", leafModule),
+		write(outside, "vendor.mib", leafModule),
+		// The leaf imports SNMPv2-SMI, which is still the standard one.
+		write(dir, "SNMPv2-SMI.mib", leafModule),
+	} {
+		info, err := p.LoadExactFile(path)
+		if err != nil {
+			t.Errorf("LoadExactFile(%s): %v", path, err)
+			continue
+		}
+		if info.Name != "TEST-LEAF-MIB" || info.Path != path {
+			t.Errorf("LoadExactFile(%s) read module %s from %s", path, info.Name, info.Path)
+		}
+		again, err := p.LoadModule("TEST-LEAF-MIB")
+		if err != nil {
+			t.Errorf("load the module of %s by name: %v", path, err)
+		} else if again.Path != path {
+			t.Errorf("load by name read %s, want %s", again.Path, path)
+		}
+	}
+
+	for _, name := range []string{"gone.mib", "gone"} {
+		if info, err := p.LoadExactFile(filepath.Join(dir, name)); err == nil {
+			t.Errorf("LoadExactFile of a missing %s read %s", name, info.Path)
+		}
+	}
 }
 
 // TestUnitsSurviveAcrossAWholeModule pins the UNITS clause of every IP-MIB object that declares one.
