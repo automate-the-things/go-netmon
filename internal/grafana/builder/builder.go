@@ -206,7 +206,7 @@ func (b *Builder) GenerateAll() ([]*template.Spec, []*ModuleError, error) {
 	}
 
 	if len(modules) == 0 {
-		return nil, nil, fmt.Errorf("no modules found in storage")
+		return nil, nil, errors.New("no modules found in storage")
 	}
 
 	specs := make([]*template.Spec, 0, len(modules))
