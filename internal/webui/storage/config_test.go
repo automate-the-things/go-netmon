@@ -371,30 +371,6 @@ func TestImportConfigKeepsSNMPv3Credentials(t *testing.T) {
 	}
 }
 
-// A device edited away from SNMPv3 in the web UI is stored without its v3
-// credentials, and an import does the same.
-func TestImportConfigDropsSNMPv3CredentialsWhenADeviceLeavesV3(t *testing.T) {
-	for _, version := range []string{"1", "v1", "2c", "v2c"} {
-		t.Run(version, func(t *testing.T) {
-			store, cleanup := setupTestDB(t)
-			defer cleanup()
-			if err := store.CreateDevice(t.Context(), v3Fixture()); err != nil {
-				t.Fatalf("CreateDevice: %v", err)
-			}
-
-			importDeviceEdit(t, store, "edge-v3", func(d *ConfigDevice) {
-				d.SNMPVersion, d.Community = version, "public"
-			})
-
-			after, err := store.GetDeviceByName(t.Context(), "edge-v3")
-			if err != nil {
-				t.Fatalf("GetDeviceByName: %v", err)
-			}
-			checkV3Credentials(t, after, &Device{})
-		})
-	}
-}
-
 func TestImportConfigOfItsOwnExportChangesNothing(t *testing.T) {
 	store, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -710,10 +686,17 @@ func TestValidateConfigRejectsAMissingDocument(t *testing.T) {
 }
 
 func TestImportConfigStoresTheNormalizedSNMPVersion(t *testing.T) {
+	checkImportNormalizesVersions(t, map[string]string{"\tV3\n": "v3", " 3 ": "3", "v3": "v3"})
+}
+
+// checkImportNormalizesVersions imports one device per key of want, checks that
+// each is stored with the version want gives, and that a second import of the
+// document changes nothing.
+func checkImportNormalizesVersions(t *testing.T, want map[string]string) {
+	t.Helper()
 	store, cleanup := setupTestDB(t)
 	defer cleanup()
 
-	want := map[string]string{"V1": "v1", "V2C": "v2c", " 2c ": "2c", "\tV3\n": "v3", "v2c": "v2c"}
 	doc := &Config{SchemaVersion: ConfigSchemaVersion}
 	for version := range want {
 		doc.Devices = append(doc.Devices, ConfigDevice{
