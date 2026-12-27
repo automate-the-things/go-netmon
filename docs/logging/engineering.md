@@ -1,15 +1,18 @@
 # Logging engineering
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `internal/logging` builds the application's `*slog.Logger` from the `logging`
-section of `config.yaml`. The settings are in the [user guide](user.md).
+section of the configuration file. The settings are in the [user guide](user.md).
 
 Not all output obeys the section. Some components write with the standard `log`
-package, and those lines appear at every level. Examples are the exporter's flush
-messages (`internal/metrics/prometheus.go`) and the two `DEBUG GetMIB` lines in
-`internal/webui/provider/provider.go`.
+package, and those lines appear at every level, on standard error. Examples:
+
+- the exporter's flush messages (`internal/metrics/prometheus.go`)
+- a line for each poll's result (`cmd/go-netmon/main.go`)
+- failed live-stream queries (`internal/webui/websocket/hub.go`)
+- the two `DEBUG GetMIB` lines in `internal/webui/provider/provider.go`
 
 ## Use
 
@@ -65,6 +68,10 @@ Two techniques, chosen per site:
 `TestDebugTracingIsSilentAtInfo`, `TestStreamTracingIsSilentAtInfo` and
 `TestWithLoggerGatesPollTracing` assert that `info` produces no output on these
 paths and `debug` does.
+
+`TestABadLoggingSettingStopsThePoller`,
+`TestLoadConfigWarnsAndUsesTheDefaultsOnABadLoggingSetting` and
+`TestRunServesWithABadLoggingSetting` cover a setting that does not load.
 
 ```bash
 make test-logging
