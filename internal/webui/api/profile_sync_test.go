@@ -79,7 +79,7 @@ func TestProfileChangesReachThePoller(t *testing.T) {
 				t.Fatalf("status = %d, want %d (body %q)", rec.Code, tt.status, rec.Body.String())
 			}
 
-			var devices []string
+			devices := make([]string, 0, len(poller.updates))
 			for _, update := range poller.updates {
 				devices = append(devices, update.device)
 				if len(update.mibNames) != len(tt.modules) ||
@@ -87,7 +87,7 @@ func TestProfileChangesReachThePoller(t *testing.T) {
 					t.Errorf("%s was sent modules %v, want %v", update.device, update.mibNames, tt.modules)
 				}
 			}
-			var want []string
+			want := []string{}
 			if tt.pushed {
 				want = []string{"core-01", "core-02"}
 			}
