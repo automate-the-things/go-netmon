@@ -14,7 +14,7 @@ import (
 // DefaultHelperImage is the image used for the throwaway containers that stream
 // volume contents in and out.
 //
-// It needs nothing but a POSIX tar and find. It is pinned so that a backup and
+// It needs tar, find and a du that knows -b (du -sb). It is pinned so that a backup and
 // the restore that follows it cannot disagree about tar behavior.
 const DefaultHelperImage = "alpine:3.19"
 
@@ -356,9 +356,9 @@ func (c *CLI) ImportVolume(ctx context.Context, volume string, r io.Reader) erro
 
 // ImageID resolves an image reference to its content id.
 //
-// An image the host does not have is reported as an empty id rather than an
-// error: the manifest records what was there, and a missing image is a fact
-// about the host, not a reason to abandon a backup.
+// Any failure to inspect the image gives an empty id and no error. The usual
+// cause is an image the host does not have, and neither that nor another
+// inspect failure is a reason to abandon a backup.
 func (c *CLI) ImageID(ctx context.Context, image string) (string, error) {
 	if strings.TrimSpace(image) == "" {
 		return "", nil

@@ -82,7 +82,7 @@ func TestAnEntryNamedOutsideTheRootIsRefused(t *testing.T) {
 		t.Fatalf("prepare base: %v", err)
 	}
 	hdr := &tar.Header{Name: "../../etc/passwd", Typeflag: tar.TypeReg, Mode: 0o600, Size: 1}
-	if err := extractEntry(root, "restore", hdr, strings.NewReader("x")); err == nil {
+	if err := extractEntry(root, "restore", hdr, strings.NewReader("x"), &dirModes{}); err == nil {
 		t.Error("extractEntry accepted a member that traverses out of the root")
 	}
 }
@@ -100,12 +100,12 @@ func TestExtractHandlesEachEntryKind(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 
 	dir := &tar.Header{Name: "data", Typeflag: tar.TypeDir, Mode: 0o755, ModTime: now}
-	if err := extractEntry(root, base, dir, nil); err != nil {
+	if err := extractEntry(root, base, dir, nil, &dirModes{}); err != nil {
 		t.Fatalf("directory entry: %v", err)
 	}
 
 	file := &tar.Header{Name: "data/one.txt", Typeflag: tar.TypeReg, Mode: 0o640, Size: 5, ModTime: now}
-	if err := extractEntry(root, base, file, strings.NewReader("hello")); err != nil {
+	if err := extractEntry(root, base, file, strings.NewReader("hello"), &dirModes{}); err != nil {
 		t.Fatalf("regular entry: %v", err)
 	}
 	content, err := root.ReadFile(base + "/data/one.txt")
@@ -114,14 +114,14 @@ func TestExtractHandlesEachEntryKind(t *testing.T) {
 	}
 
 	link := &tar.Header{Name: "data/link", Typeflag: tar.TypeSymlink, Linkname: "one.txt", ModTime: now}
-	if linkErr := extractEntry(root, base, link, nil); linkErr != nil {
+	if linkErr := extractEntry(root, base, link, nil, &dirModes{}); linkErr != nil {
 		t.Fatalf("symlink entry: %v", linkErr)
 	}
 
 	// A socket or device node cannot be carried, and the refusal names the kind
 	// so an operator can judge whether it mattered.
 	odd := &tar.Header{Name: "data/sock", Typeflag: tar.TypeFifo, Mode: int64(fs.ModeNamedPipe | 0o600)}
-	err = extractEntry(root, base, odd, nil)
+	err = extractEntry(root, base, odd, nil, &dirModes{})
 	if err == nil {
 		t.Fatal("an entry a tar cannot carry was extracted anyway")
 	}
