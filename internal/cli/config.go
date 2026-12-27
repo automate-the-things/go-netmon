@@ -154,6 +154,10 @@ const exportFileMode = 0o600
 // maxExportLinks bounds the symbolic links followed from --output.
 const maxExportLinks = 40
 
+// errExportLink refuses a link that names no path at which an export can be
+// replaced, such as /proc/self/exe.
+var errExportLink = errors.New("the link does not give the path of the file it opens")
+
 // writeExport writes an export to path. A regular file is replaced as a whole,
 // so it has exportFileMode from its first byte and a failed write keeps the old
 // one. Anything else, such as a pipe or /dev/stdout, is written through.
@@ -180,6 +184,9 @@ func exportTarget(path string) (target string, replace bool, err error) {
 			// the error to report.
 			return path, false, nil
 		}
+		if isRefusedLink(dir, name) {
+			return "", false, errExportLink
+		}
 
 		info, statErr := os.Lstat(target)
 		if errors.Is(statErr, fs.ErrNotExist) {
@@ -191,6 +198,10 @@ func exportTarget(path string) (target string, replace bool, err error) {
 		if info.Mode()&fs.ModeSymlink == 0 {
 			return target, info.Mode().IsRegular(), nil
 		}
+		if _, statErr = os.Stat(target); statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+			// The link cannot be followed: opening it gives the error to report.
+			return path, false, nil
+		}
 
 		link, linkErr := os.Readlink(target)
 		if linkErr != nil {
@@ -199,6 +210,9 @@ func exportTarget(path string) (target string, replace bool, err error) {
 		if !filepath.IsAbs(link) {
 			// Not filepath.Join: it would drop a ".." that follows a link.
 			link = dir + link
+		}
+		if !leadToTheSameFile(target, link) {
+			return "", false, errExportLink
 		}
 		target = link
 	}
@@ -214,8 +228,44 @@ func isDescriptorDir(dir string) bool {
 		// Opening the file reports what is wrong with its directory.
 		return false
 	}
-	for _, pattern := range []string{"/dev/fd", "/proc/*/fd", "/proc/*/task/*/fd"} {
-		if match, matchErr := filepath.Match(pattern, resolved); matchErr == nil && match {
+	return matchesAny(resolved, "/dev/fd", "/proc/*/fd", "/proc/*/task/*/fd")
+}
+
+// isRefusedLink reports whether name in dir is the program of a process, or
+// dir is reached through a link whose text gives another directory or none.
+func isRefusedLink(dir, name string) bool {
+	if dir == "" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		// A directory that exists although its links give no path is a deleted
+		// one. Opening the file reports any other error.
+		_, statErr := os.Stat(dir)
+		return statErr == nil
+	}
+	if name == "exe" && matchesAny(resolved, "/proc/*", "/proc/*/task/*") {
+		return true
+	}
+	return !leadToTheSameFile(dir, resolved)
+}
+
+// leadToTheSameFile reports whether link and text, the path its text gives,
+// lead to the same file, or both to none. They can differ for a link in /proc:
+// it opens an object, and its text only describes that object.
+func leadToTheSameFile(link, text string) bool {
+	linkInfo, linkErr := os.Stat(link)
+	textInfo, textErr := os.Stat(text)
+	if linkErr != nil || textErr != nil {
+		return errors.Is(linkErr, fs.ErrNotExist) && errors.Is(textErr, fs.ErrNotExist)
+	}
+	return os.SameFile(linkInfo, textInfo)
+}
+
+// matchesAny reports whether path matches one of the patterns.
+func matchesAny(path string, patterns ...string) bool {
+	for _, pattern := range patterns {
+		if match, err := filepath.Match(pattern, path); err == nil && match {
 			return true
 		}
 	}

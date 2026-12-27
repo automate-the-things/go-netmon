@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -452,6 +453,184 @@ func TestConfigExportWritesThroughOnlyADescriptor(t *testing.T) {
 
 // TestConfigExportRefusesAPathThatNamesADirectory covers paths that can only
 // name a directory: the error is the one that opening the path gives.
+// startCopyOfSleep runs a copy of sleep from path until the test ends and
+// returns its directory in /proc.
+func startCopyOfSleep(t *testing.T, path string) string {
+	t.Helper()
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skipf("no /proc here: %v", err)
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skipf("no program to run: %v", err)
+	}
+	program, err := os.ReadFile(sleep)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if err = os.WriteFile(path, program, 0o700); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cmd := &exec.Cmd{Path: path, Args: []string{"sleep", "600"}}
+	if err = cmd.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return fmt.Sprintf("/proc/%d", cmd.Process.Pid)
+}
+
+// TestConfigExportRefusesAnExecutableLink covers the link to the program of a
+// process: after an upgrade the path it gives holds another file, or none.
+func TestConfigExportRefusesAnExecutableLink(t *testing.T) {
+	for _, through := range []string{"exe", "link"} {
+		for _, occupied := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, path occupied %t", through, occupied), func(t *testing.T) {
+				dir := t.TempDir()
+				program := filepath.Join(dir, "program")
+				output := startCopyOfSleep(t, program) + "/exe"
+
+				// The upgrade: another file takes the place of the program.
+				upgrade := filepath.Join(dir, "upgrade")
+				writeOldExport(t, upgrade, 0o644)
+				if err := os.Rename(upgrade, program); err != nil {
+					t.Fatalf("Rename: %v", err)
+				}
+				text, err := os.Readlink(output)
+				if err != nil {
+					t.Fatalf("Readlink: %v", err)
+				}
+				files := 1
+				if occupied {
+					writeOldExport(t, text, 0o644)
+					files = 2
+				}
+				if through == "link" {
+					link := filepath.Join(t.TempDir(), "link")
+					if err := os.Symlink(output, link); err != nil {
+						t.Fatalf("Symlink: %v", err)
+					}
+					output = link
+				}
+
+				if err := exportTo(t, output); !errors.Is(err, errExportLink) {
+					t.Errorf("error = %v, want %v", err, errExportLink)
+				}
+				assertFile(t, program, []byte("old"), 0o644)
+				if occupied {
+					assertFile(t, text, []byte("old"), 0o644)
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatalf("ReadDir: %v", err)
+				}
+				if len(entries) != files {
+					t.Errorf("directory holds %v, want %d files", entries, files)
+				}
+			})
+		}
+	}
+}
+
+func TestConfigExportRefusesTheLinkOfARunningProgram(t *testing.T) {
+	process := startCopyOfSleep(t, filepath.Join(t.TempDir(), "program"))
+	for _, output := range []string{
+		process + "/exe", process + "/task/" + filepath.Base(process) + "/exe", "/proc/self/exe",
+	} {
+		if err := exportTo(t, output); !errors.Is(err, errExportLink) {
+			t.Errorf("%s: error = %v, want %v", output, err, errExportLink)
+		}
+	}
+}
+
+// TestLeadToTheSameFile uses descriptor links, whose text describes the open
+// file or directory just as that of exe, cwd, root and map_files does.
+func TestLeadToTheSameFile(t *testing.T) {
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skipf("no /proc here: %v", err)
+	}
+	for _, kind := range []string{"file", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			create := func(path string) {
+				t.Helper()
+				if kind == "file" {
+					writeOldExport(t, path, 0o600)
+				} else if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatalf("Mkdir: %v", err)
+				}
+			}
+			check := func(state, link string, want bool) {
+				t.Helper()
+				text, err := os.Readlink(link)
+				if err != nil {
+					t.Fatalf("Readlink: %v", err)
+				}
+				if got := leadToTheSameFile(link, text); got != want {
+					t.Errorf("%s: %s and %s lead to the same file: %t, want %t", state, link, text, got, want)
+				}
+			}
+
+			path := filepath.Join(t.TempDir(), "opened")
+			create(path)
+			opened, err := os.Open(path)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer func() { _ = opened.Close() }()
+			link := fmt.Sprintf("/proc/self/fd/%d", opened.Fd())
+			check("in place", link, true)
+
+			if err = os.Remove(path); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			check("deleted", link, false)
+
+			text, err := os.Readlink(link)
+			if err != nil {
+				t.Fatalf("Readlink: %v", err)
+			}
+			create(text)
+			check("another in its place", link, false)
+
+			dangling := filepath.Join(t.TempDir(), "dangling")
+			if err = os.Symlink(path, dangling); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+			check("dangling", dangling, true)
+		})
+	}
+}
+
+// TestConfigExportRefusesADeletedDirectory covers a working directory that is
+// deleted while another one has the path its link gives.
+func TestConfigExportRefusesADeletedDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	paths := procPaths(t, dir, "config.tar.gz")
+	delete(paths, "root directory")
+	if err := os.Remove(dir); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	other := dir + " (deleted)"
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	file := filepath.Join(other, "config.tar.gz")
+	writeOldExport(t, file, 0o644)
+
+	for name, path := range paths {
+		if err := exportTo(t, path); !errors.Is(err, errExportLink) {
+			t.Errorf("%s: error = %v, want %v", name, err, errExportLink)
+		}
+		assertFile(t, file, []byte("old"), 0o644)
+		assertOnlyFile(t, other, "config.tar.gz")
+	}
+}
+
 func TestIsDescriptorDir(t *testing.T) {
 	if _, err := os.Stat("/proc/thread-self/fd"); err != nil {
 		t.Skipf("no /proc here: %v", err)

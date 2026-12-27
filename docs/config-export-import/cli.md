@@ -24,6 +24,16 @@ open descriptor, such as `/dev/stdout`, or that is not a regular file, such as a
 named pipe, is written to directly and keeps its mode. A FILE that ends in a
 slash names a directory, so the command refuses it.
 
+The command also refuses these targets and writes nothing:
+
+- `/proc/self/exe` and `/proc/<pid>/exe`, always
+- a link in `/proc`, such as one in `/proc/<pid>/map_files`, whose text gives a
+  path that holds another file than the one the link opens, or that names a
+  deleted file
+- a path through such a link to a directory, for example `/proc/<pid>/cwd/FILE`
+  after the directory was deleted, or `/proc/<pid>/root/FILE` when that process
+  has another root directory
+
 The command refuses to write an archive to a terminal. Without `--output` the
 output is the payload, and `--json` has no effect. With `--output` the command
 prints a confirmation: `Wrote <file> (<n> bytes)`, or an object with `action`,
