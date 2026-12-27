@@ -448,6 +448,9 @@ func (c *TableIndexCache) CacheFriendlyNames(deviceName string, results []*snmp.
 // For BGP: OID "1.3.6.1.4.1.9.9.187.1.2.8.1.1.1.4.203.0.113.218.1.1" with indexes
 // ["cbgpPeer2Type", "cbgpPeer2RemoteAddr", "cbgpPeer2RemoteAddrType", "cbgpPeer2AddrFamilyAfi", "cbgpPeer2AddrFamilySafi"]
 // returns labels for peer address, AFI, SAFI, etc.
+//
+// Only tests call it, some of them from other packages; a poll uses
+// extractIndexLabels.
 func (c *TableIndexCache) ExtractIndexLabels(deviceName, oid string) map[string]string {
 	return c.extractIndexLabels(c.index(), deviceName, oid)
 }

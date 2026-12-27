@@ -768,18 +768,8 @@ func (e *PrometheusExporter) Close() error {
 	return nil
 }
 
-// LastSuccessfulFlush returns the time of the most recent successful flush
-// to the remote write endpoint, and false if no flush has ever succeeded.
-func (e *PrometheusExporter) LastSuccessfulFlush() (time.Time, bool) {
-	nanos := e.lastSuccessUnixNano.Load()
-	if nanos == 0 {
-		return time.Time{}, false
-	}
-	return time.Unix(0, nanos), true
-}
-
 // BufferedSamples returns the number of samples currently buffered and
-// awaiting flush.
+// awaiting flush. Only tests call it, some of them from other packages.
 // Both halves are counted: samples still accumulating towards a batch, and
 // batches already handed to the sender and awaiting a write. A caller asking
 // how much is undelivered means both, and counting only the first would report
@@ -805,12 +795,6 @@ func (e *PrometheusExporter) backlog() int {
 // publishBacklog is the only writer of gonetmon_export_buffered_samples.
 func (e *PrometheusExporter) publishBacklog() {
 	exportBufferedSamples.Set(float64(e.backlog()))
-}
-
-// Stalled reports whether the exporter has received samples but has not
-// completed a successful flush within its stall threshold.
-func (e *PrometheusExporter) Stalled() bool {
-	return e.stalled.Load()
 }
 
 // GetOIDLearner returns the OID learner for accessing learned table information
