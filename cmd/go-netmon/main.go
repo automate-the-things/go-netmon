@@ -57,6 +57,36 @@ var (
 	// Export health metrics are registered by internal/metrics, beside the exporter.
 )
 
+// pollerDevicePath is followed by a device name as one escaped path segment.
+const pollerDevicePath = "/api/poller/devices/"
+
+// pollerDeviceHandler serves the operations on one device of the poller and its status.
+func pollerDeviceHandler(pollerHandler *api.PollerControlHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// Check if this is a status request. The escaped path keeps a slash in
+		// the device name apart from the one in front of "status", and a device
+		// can itself be named "status".
+		if strings.HasSuffix(strings.TrimPrefix(r.URL.EscapedPath(), pollerDevicePath), "/status") {
+			if r.Method == http.MethodGet {
+				pollerHandler.HandleGetDeviceStatus(w, r)
+			} else {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
+			return
+		}
+
+		// Otherwise it's a device operation
+		switch r.Method {
+		case http.MethodPut:
+			pollerHandler.HandleUpdateDevice(w, r)
+		case http.MethodDelete:
+			pollerHandler.HandleRemoveDevice(w, r)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}
+}
+
 func init() {
 	// Register internal metrics
 	prometheus.MustRegister(pollCounter)
@@ -326,27 +356,7 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 	})
 
 	// Device-specific endpoints (PUT, DELETE, GET status)
-	apiMux.HandleFunc("/api/poller/devices/", func(w http.ResponseWriter, r *http.Request) {
-		// Check if this is a status request
-		if strings.HasSuffix(r.URL.Path, "/status") {
-			if r.Method == http.MethodGet {
-				pollerHandler.HandleGetDeviceStatus(w, r)
-			} else {
-				w.WriteHeader(http.StatusMethodNotAllowed)
-			}
-			return
-		}
-
-		// Otherwise it's a device operation
-		switch r.Method {
-		case http.MethodPut:
-			pollerHandler.HandleUpdateDevice(w, r)
-		case http.MethodDelete:
-			pollerHandler.HandleRemoveDevice(w, r)
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	})
+	apiMux.HandleFunc(pollerDevicePath, pollerDeviceHandler(pollerHandler))
 
 	// Device endpoints (placeholder for future implementation)
 	apiMux.HandleFunc("/api/devices", func(w http.ResponseWriter, _ *http.Request) {
