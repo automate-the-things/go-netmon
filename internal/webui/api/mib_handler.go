@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -370,8 +371,8 @@ func (s *Server) prometheusMetricNames(ctx context.Context, matchers map[string]
 	selector := "{" + strings.Join(parts, ",") + "}"
 
 	values, err := s.promClient.Query(ctx, fmt.Sprintf(
-		"count by (%s) (last_over_time(%s[%s]))",
-		promname.NameLabel, selector, MetricPresenceWindow))
+		"count by (%s) (last_over_time(%s[%dm]))",
+		promname.NameLabel, selector, MetricPresenceWindow/time.Minute))
 	if err != nil {
 		log.Printf("WARNING: could not list the metric names Prometheus holds: %v", err)
 		return nil
@@ -389,7 +390,7 @@ func (s *Server) prometheusMetricNames(ctx context.Context, matchers map[string]
 // MetricPresenceWindow is how far back "is this metric arriving?" looks. It has
 // to outlast the slowest poll interval, or a device polled every five minutes
 // would read as having stopped between polls.
-const MetricPresenceWindow = "30m"
+const MetricPresenceWindow = LabelValueWindow
 
 // matcherParts renders label matchers as PromQL selector terms.
 func matcherParts(matchers map[string]string) []string {

@@ -9,12 +9,13 @@ import (
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/promname"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 	"github.com/jeremyhahn/go-netmon/pkg/client"
 )
 
 // instanceOIDFromLabels returns a series' instance OID from its oid label, else decodes the metric name.
 func instanceOIDFromLabels(labels map[string]string) string {
-	if oid := normalizeOID(labels[promname.OIDLabel]); oid != "" {
+	if oid := snmpoid.TrimOID(strings.TrimSpace(labels[promname.OIDLabel])); oid != "" {
 		return oid
 	}
 	return oidFromMetricName(labels[seriesNameLabel])
@@ -70,7 +71,7 @@ func newOIDIndex(objects []client.MIBObject) *oidIndex {
 		indexColumns: make(map[string][]string),
 	}
 	for _, obj := range objects {
-		key := normalizeOID(obj.OID)
+		key := snmpoid.TrimOID(strings.TrimSpace(obj.OID))
 		if key == "" {
 			continue
 		}
@@ -95,7 +96,7 @@ func (ix *oidIndex) rowIndexColumns(obj client.MIBObject) []string {
 	if !obj.IsColumn {
 		return nil
 	}
-	return ix.indexColumns[parentOID(normalizeOID(obj.OID))]
+	return ix.indexColumns[parentOID(snmpoid.TrimOID(strings.TrimSpace(obj.OID)))]
 }
 
 // parentOID drops an OID's last sub-identifier, or returns "" when there is
@@ -110,7 +111,7 @@ func parentOID(oid string) string {
 
 // lookup returns the object whose OID is the longest whole-sub-identifier prefix of oid, and the leftover instance.
 func (ix *oidIndex) lookup(oid string) (client.MIBObject, string, bool) {
-	normalized := normalizeOID(oid)
+	normalized := snmpoid.TrimOID(strings.TrimSpace(oid))
 	if normalized == "" {
 		return client.MIBObject{}, "", false
 	}
@@ -214,12 +215,6 @@ func objectMetadata(obj client.MIBObject) *mib.OIDMetadata {
 		TableOID:    obj.TableOID,
 		Pollable:    obj.Pollable,
 	}
-}
-
-// normalizeOID drops the leading dot SNMP OIDs are often written with so that
-// index keys and lookups agree whichever form their source used.
-func normalizeOID(oid string) string {
-	return strings.TrimPrefix(strings.TrimSpace(oid), ".")
 }
 
 // maxInt64Float bounds the values that can be converted to an int64. Anything
