@@ -189,7 +189,7 @@ func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) er
 	mibStorageInterface := mibLoader.GetStorage()
 	mibStorage, ok := mibStorageInterface.(*storage.Storage)
 	if !ok || mibStorage == nil {
-		return fmt.Errorf("MIB loader returned no usable storage")
+		return errors.New("MIB loader returned no usable storage")
 	}
 
 	// Create MIB provider
