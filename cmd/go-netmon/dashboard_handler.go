@@ -11,6 +11,7 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/grafana/builder"
 	"github.com/jeremyhahn/go-netmon/internal/grafana/template"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
+	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 )
 
 // DashboardHandler handles dashboard generation requests
@@ -27,6 +28,17 @@ func NewDashboardHandler(mibLoader *loader.Loader, outputDir string) *DashboardH
 	}
 }
 
+// requireStorage returns the MIB store, or answers the request with an error
+// and reports false when there is none.
+func (h *DashboardHandler) requireStorage(w http.ResponseWriter) (*storage.Storage, bool) {
+	mibStorage := h.mibLoader.GetStorage()
+	if mibStorage == nil {
+		http.Error(w, "MIB storage not available", http.StatusInternalServerError)
+		return nil, false
+	}
+	return mibStorage, true
+}
+
 // HandleGenerate generates dashboards via HTTP endpoint
 func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -37,9 +49,8 @@ func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request
 	log.Println("Dashboard generation requested via API")
 	start := time.Now()
 
-	mibStorage := h.mibLoader.GetStorage()
-	if mibStorage == nil {
-		http.Error(w, "MIB storage not available", http.StatusInternalServerError)
+	mibStorage, ok := h.requireStorage(w)
+	if !ok {
 		return
 	}
 
@@ -94,9 +105,8 @@ func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request
 
 // HandleList lists available modules
 func (h *DashboardHandler) HandleList(w http.ResponseWriter, _ *http.Request) {
-	mibStorage := h.mibLoader.GetStorage()
-	if mibStorage == nil {
-		http.Error(w, "MIB storage not available", http.StatusInternalServerError)
+	mibStorage, ok := h.requireStorage(w)
+	if !ok {
 		return
 	}
 

@@ -90,7 +90,7 @@ func (c *ConfigSyncClient) SyncConfiguration(ctx context.Context) (*ConfigRespon
 
 	for attempt := 0; attempt < c.maxRetries; attempt++ {
 		if attempt > 0 {
-			// Exponential backoff: 1s, 2s, 4s, 8s, 16s
+			// Exponential backoff: 2s, 4s, 8s, 16s
 			backoff := time.Duration(math.Pow(2, float64(attempt))) * time.Second
 			if backoff > 30*time.Second {
 				backoff = 30 * time.Second

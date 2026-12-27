@@ -64,3 +64,30 @@ func TestHandleGenerate_ModuleFailure(t *testing.T) {
 		t.Errorf("the log does not name the failed module; want %q in:\n%s", want, logged.String())
 	}
 }
+
+// TestDashboardHandler_NoStorage checks both endpoints refuse a request when
+// the loader has no store.
+func TestDashboardHandler_NoStorage(t *testing.T) {
+	h := NewDashboardHandler(&loader.Loader{}, t.TempDir())
+	tests := []struct {
+		name   string
+		method string
+		handle http.HandlerFunc
+	}{
+		{"generate", http.MethodPost, h.HandleGenerate},
+		{"list", http.MethodGet, h.HandleList},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			tt.handle(rec, httptest.NewRequest(tt.method, "/", http.NoBody))
+
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+			}
+			if got, want := rec.Body.String(), "MIB storage not available\n"; got != want {
+				t.Errorf("body = %q, want %q", got, want)
+			}
+		})
+	}
+}

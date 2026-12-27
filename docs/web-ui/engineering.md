@@ -73,7 +73,10 @@ zero-padded to 20 digits.
 | `idx:<kind>:<name>` | Name to id |
 | `counter:<kind>` | Id allocator |
 
-Deleting a device, profile or MIB removes its join records.
+Deleting a device, profile or MIB removes its join records. The join records are
+found first, so a failed scan deletes nothing. A device and its records go in one
+batch. A profile or a MIB is deleted key by key, the record first: a failure part way
+can leave join records behind.
 
 `-mib-catalog` is a second Pebble store. It must not be the poller's store,
 which admits one process. `-mib-storage` holds the uploaded MIB files, and the
@@ -188,7 +191,7 @@ next. The values are in `internal/webui/api/timeouts.go`.
 SNMPProbeTimeout x SNMPProbeAttempts <= SNMPProbeBudget   <= HandlerBudget < ServerWriteTimeout
 PollerRequestTimeout                  < PollerSyncBudget  <= HandlerBudget < ServerWriteTimeout
 PollerRequestTimeout                  < FleetStatusBudget <= HandlerBudget < ServerWriteTimeout
-WalkBudget                                                              < WalkWriteTimeout
+WalkBudget < WalkWriteTimeout < client.DefaultTimeout
 ```
 
 | Constant | Value | Bounds |
@@ -199,16 +202,28 @@ WalkBudget                                                              < WalkWr
 | `PollerRequestTimeout` | 3s | One call to the poller |
 | `PollerSyncBudget` | 5s | An assignment push or a detach, with retries |
 | `FleetStatusBudget` | 8s | A fleet status request |
-| `HandlerBudget` | 10s | The upper limit for the budgets above, and all pushes of one profile change together |
+| `HandlerBudget` | 10s | The upper limit for the budgets above. Also all pushes together when a profile is deleted, or a MIB is added to it or removed from it |
 | `WalkBudget` | 50s | An SNMP walk (`snmp_walk.go`) |
 | `WalkWriteTimeout` | 55s | The connection deadline of a walk |
+| `client.DefaultTimeout` | 60s | A whole request of the Go client (`pkg/client`), unless `WithTimeout` changes it |
 | `ServerWriteTimeout` | 15s | The connection's write deadline |
 | `ServerReadTimeout` | 15s | Reading a request and its body |
 | `ConfigImportBudget` | 10m | A configuration import |
 
-The import and walk handlers extend their own connection deadline, so they sit
-outside the chain. The create and update handlers push on the request context, without
-`PollerSyncBudget`. Prometheus queries time out after 10 seconds.
+The import and walk handlers replace the connection's deadline with their own
+(`extendDeadlines` in `config.go`), so `ServerWriteTimeout` does not limit them. A walk
+must end before the client gives up, so its two limits are below
+`client.DefaultTimeout`. An import may take longer than that: a caller of the Go client
+sets a longer timeout for a large one.
+
+Two pushes have no limit of their own above the single call:
+
+- `handleCreateDevice` and `handleUpdateDevice` push on the request context, without
+  `PollerSyncBudget`.
+- `handleSetProfileMIBAssignment` pushes to each device of the profile in turn. Each push
+  has `PollerSyncBudget`, but `HandlerBudget` does not limit them together.
+
+Prometheus queries time out after 10 seconds.
 
 A probe of an unreachable device answers with a structured body:
 
@@ -221,8 +236,27 @@ A probe of an unreachable device answers with a structured body:
 
 ## Errors
 
-Handlers report errors as plain text. The probe and walk endpoints and the FIPS
-`/ws` answer are JSON.
+Handlers report errors as plain text. The probe and walk endpoints, the configuration
+export and import (`ConfigErrorResponse` in `config.go`) and the FIPS `/ws` answer
+report theirs as JSON.
+
+The record store tells a missing record from a failed read
+(`internal/webui/storage/errors.go`). A missing record or assignment is one of these
+errors, matched with `errors.Is`, or an `*AssignmentNotFoundError`, matched with
+`errors.As`:
+
+| Error | Missing |
+| --- | --- |
+| `ErrDeviceNotFound` | Device |
+| `ErrMIBNotFound` | MIB record |
+| `ErrProfileNotFound` | Profile |
+| `ErrMIBNotAssignedToDevice` | Direct assignment |
+| `ErrMIBNotAssignedToProfile` | Profile assignment |
+| `ErrProfileNotAssignedToDevice` | Profile given to a device |
+
+Any other error is a failed read and keeps its cause. `GET /api/devices/{id}` and the
+assignment routes answer `404` for the first and `500` for the second. Not every handler
+makes the distinction; [the API reference](../api/api.md#conventions) says which do.
 
 ## Limits
 
