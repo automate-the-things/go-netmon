@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -196,15 +197,17 @@ type PrometheusExporter struct {
 	bufferLock    sync.Mutex
 	maxBufferSize int
 
-	// queue holds batches waiting to be written, oldest first, and is drained
-	// by one sender goroutine. Everything about ordering depends on there
+	// queue holds telemetry batches, Flush barriers and at most one catalog,
+	// oldest first, and is drained by one sender goroutine. Everything about ordering depends on there
 	// being exactly one writer to the endpoint -- see sender.
 	queueMu sync.Mutex
 	queue   []*pending
 	queued  int
 	// inFlight is the size of the batch being written; it may over-report the backlog briefly, never under-report.
 	inFlight int
-	wake     chan struct{}
+	// catalogInFlight is set while the sender writes a catalog; queueMu guards it.
+	catalogInFlight bool
+	wake            chan struct{}
 
 	// maxSampleAge is how far behind the present a sample's own timestamp may
 	// be before it is dropped as unlandable rather than retried forever. It is
@@ -235,6 +238,9 @@ type PrometheusExporter struct {
 	// can run beside it.
 	sentMu   sync.Mutex
 	lastSent map[string]sentPoint
+	// catalogSent is lastSent for the catalog's series, kept apart so that a
+	// large catalog does not fill the bound telemetry is checked within.
+	catalogSent map[string]sentPoint
 
 	// published is the set of metric names this exporter has sent, which is
 	// what the catalog describes. It carries no device dimension, so it is
@@ -251,8 +257,8 @@ type PrometheusExporter struct {
 	wg       sync.WaitGroup
 	closed   atomic.Bool
 
-	// Health tracking in unix nanoseconds (0 = never): last Export with samples, last successful flush.
-	lastAppendUnixNano  atomic.Int64
+	// Health tracking in unix nanoseconds (0 = never): first Export with samples, last successful flush.
+	firstAppendUnixNano atomic.Int64
 	lastSuccessUnixNano atomic.Int64
 	consecutiveFailures atomic.Int64
 	stalled             atomic.Bool
@@ -316,6 +322,7 @@ func NewPrometheusExporter(remoteWriteURL string, batchSize int, flushInterval t
 		cancelSend:      cancelSend,
 		wake:            make(chan struct{}, 1),
 		lastSent:        make(map[string]sentPoint),
+		catalogSent:     make(map[string]sentPoint),
 		maxSampleAge:    sampleAgeHorizon(flushInterval),
 		now:             time.Now,
 	}
@@ -364,7 +371,7 @@ func (e *PrometheusExporter) Export(_ context.Context, samples []*Sample) error 
 		return &ClosedError{Samples: len(samples)}
 	}
 
-	e.lastAppendUnixNano.Store(time.Now().UnixNano())
+	e.firstAppendUnixNano.CompareAndSwap(0, time.Now().UnixNano())
 
 	// The buffer cap is enforced by Flush on retried batches, not on arriving samples.
 	e.buffer = append(e.buffer, samples...)
@@ -684,16 +691,17 @@ func (e *PrometheusExporter) backgroundFlusher() {
 	}
 }
 
-// checkStall logs a repeating warning while samples arrive but no flush has succeeded within stallThreshold.
+// checkStall logs a repeating warning when no flush has succeeded within stallThreshold,
+// measured from the last success, or from the first sample until there is one.
 func (e *PrometheusExporter) checkStall() {
-	lastAppend := e.lastAppendUnixNano.Load()
-	if lastAppend == 0 {
+	firstAppend := e.firstAppendUnixNano.Load()
+	if firstAppend == 0 {
 		// Nothing has ever been submitted for export; nothing to stall.
 		return
 	}
 
 	lastSuccess := e.lastSuccessUnixNano.Load()
-	since := time.Since(time.Unix(0, lastAppend))
+	since := time.Since(time.Unix(0, firstAppend))
 	if lastSuccess != 0 {
 		since = time.Since(time.Unix(0, lastSuccess))
 	}
@@ -832,16 +840,41 @@ func (e *PrometheusExporter) ForgetDevice(deviceName string) {
 
 // SendCatalog delivers the metric catalog without touching the sample buffer.
 //
-// The catalog never shares a batch with device telemetry, so a rejected catalog
-// write can never delay or discard measurements, and it stays out of the
-// buffer's size accounting.
+// The sender writes it in its turn, in requests of its own, so it never shares
+// a request with device telemetry and a refused catalog discards no
+// measurements. It stays out of the buffer's size accounting.
 //
-// Delivery is synchronous and the error is the delivery's: the caller learns
-// whether Prometheus took it, not whether it was queued. Chunks are sent in
+// Delivery is synchronous and the error is the delivery's: nil means the
+// endpoint took every row, not that they were queued. Requests are sent in
 // order and the first failure stops the rest, because a half-written catalog
-// is worse than one that is a refresh behind. send bounds each request by
-// series count and encoded size.
+// is worse than one that is a refresh behind. Nothing is retried. One catalog
+// is accepted at a time; a second is refused with CatalogBusyError.
 func (e *PrometheusExporter) SendCatalog(ctx context.Context, samples []*Sample) error {
-	_, err := e.send(ctx, samples)
-	return err
+	if len(samples) == 0 {
+		return nil
+	}
+
+	// Copied, because the sender can still be reading it after ctx ends this call.
+	done := make(chan error, 1)
+	entry := &pending{catalog: slices.Clone(samples), done: done}
+
+	// Checked and queued under bufferLock, which Close uses as a barrier.
+	e.bufferLock.Lock()
+	if e.closed.Load() {
+		e.bufferLock.Unlock()
+		return &ClosedError{Samples: len(samples)}
+	}
+	err := e.enqueueCatalog(entry)
+	e.bufferLock.Unlock()
+	if err != nil {
+		return err
+	}
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		e.abandon(entry)
+		return ctx.Err()
+	}
 }

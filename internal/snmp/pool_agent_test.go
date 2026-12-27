@@ -9,13 +9,7 @@ import (
 
 // poolDevice names a device in the pool and points it at addr.
 func poolDevice(name, addr string) *config.Device {
-	return &config.Device{
-		Name:        name,
-		Address:     addr,
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+	return pollableDevice(name, addr)
 }
 
 func TestPoolGetOrCreateReportsConnectFailure(t *testing.T) {

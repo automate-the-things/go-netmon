@@ -258,7 +258,7 @@ func TestPoller_NilMIBLoader(t *testing.T) {
 func ifTableAgent(t testing.TB, sysName string) *testsupport.SNMPAgent {
 	t.Helper()
 
-	agent, err := testsupport.NewSNMPAgent(
+	agent, err := testsupport.NewPollableAgent(
 		testsupport.OctetString(sysDescrOID, "go-netmon in-process test agent"),
 		testsupport.TimeTicks(sysUpTimeOID, 4242),
 		testsupport.OctetString(sysNameOID, sysName),
