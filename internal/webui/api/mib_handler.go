@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/gorilla/mux"
 
@@ -222,8 +223,8 @@ func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 		// Check if this looks like a table column (parent ends in .1)
 		if len(parts) >= 2 && parts[len(parts)-2] == "1" {
 			// This is potentially a column
-			entryOID := joinOID(parts[:len(parts)-1])
-			tableOID := joinOID(parts[:len(parts)-2])
+			entryOID := strings.Join(parts[:len(parts)-1], ".")
+			tableOID := strings.Join(parts[:len(parts)-2], ".")
 
 			// Find or create table entry
 			if _, exists := tables[tableOID]; !exists {
@@ -281,34 +282,7 @@ func compareOIDs(a, b string) int {
 
 // splitOID splits an OID string into parts
 func splitOID(oid string) []string {
-	var parts []string
-	current := ""
-	for _, ch := range oid {
-		if ch == '.' {
-			if current != "" {
-				parts = append(parts, current)
-				current = ""
-			}
-		} else {
-			current += string(ch)
-		}
-	}
-	if current != "" {
-		parts = append(parts, current)
-	}
-	return parts
-}
-
-// joinOID joins OID parts with dots
-func joinOID(parts []string) string {
-	result := ""
-	for i, part := range parts {
-		if i > 0 {
-			result += "."
-		}
-		result += part
-	}
-	return result
+	return strings.FieldsFunc(oid, func(r rune) bool { return r == '.' })
 }
 
 // handleGetMIBDashboard generates one MIB's dashboard for one device with the whole-device builder.
@@ -393,7 +367,7 @@ func (s *Server) prometheusMetricNames(ctx context.Context, matchers map[string]
 	// Always restrict to SNMP families, excluding the poller's own instrumentation.
 	parts := append(matcherParts(matchers),
 		promname.NameLabel+`=~"`+promname.Prefix+`.*"`)
-	selector := "{" + joinStrings(parts, ",") + "}"
+	selector := "{" + strings.Join(parts, ",") + "}"
 
 	values, err := s.promClient.Query(ctx, fmt.Sprintf(
 		"count by (%s) (last_over_time(%s[%s]))",
