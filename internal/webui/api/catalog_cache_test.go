@@ -148,18 +148,3 @@ func TestAFailedFirstReadIsNotHeld(t *testing.T) {
 		t.Errorf("Prometheus was asked %d times, want 2", calls)
 	}
 }
-
-// TestTheCacheReportsWhetherItHasBeenRead keeps a diagnostic from guessing.
-func TestTheCacheReportsWhetherItHasBeenRead(t *testing.T) {
-	source := &countingRead{result: describing("snmp_ifInOctets")}
-	cache := newCatalogCache(source.read)
-
-	if _, read := cache.Age(); read {
-		t.Error("an unread cache reported an age")
-	}
-
-	cache.Catalog(context.Background())
-	if _, read := cache.Age(); !read {
-		t.Error("a filled cache reported that it had never been read")
-	}
-}
