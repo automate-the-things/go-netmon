@@ -40,7 +40,6 @@ type catalogCache struct {
 
 	mu     sync.RWMutex
 	held   metricCatalogResult
-	at     time.Time
 	primed bool
 
 	// filling serializes fetches, so a burst of dashboard loads against a
@@ -118,7 +117,6 @@ func (c *catalogCache) fill(ctx context.Context) metricCatalogResult {
 
 	c.mu.Lock()
 	c.held = fresh
-	c.at = time.Now()
 	c.primed = true
 	c.mu.Unlock()
 
@@ -138,16 +136,4 @@ func (c *catalogCache) Run(ctx context.Context) {
 			c.Refresh(ctx)
 		}
 	}
-}
-
-// Age is how long ago the held catalog was read, and whether it has been read
-// at all. It is what a diagnostic endpoint reports rather than a guess.
-func (c *catalogCache) Age() (time.Duration, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	if !c.primed {
-		return 0, false
-	}
-	return time.Since(c.at), true
 }

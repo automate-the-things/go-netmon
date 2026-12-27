@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -192,6 +193,27 @@ func TestPrometheusQueryLabelValues(t *testing.T) {
 	}
 }
 
+// TestPrometheusQueriesSentForMatchers pins the selector and the window that
+// Prometheus is asked with.
+func TestPrometheusQueriesSentForMatchers(t *testing.T) {
+	stub := &promStub{body: `{"status":"success"}`}
+	client := stub.start(t)
+	matchers := map[string]string{"module": "IF-MIB", "device": "bastion"}
+
+	if _, err := client.QueryLabelValues(context.Background(), "ifindex", matchers); err != nil {
+		t.Fatalf("QueryLabelValues: %v", err)
+	}
+	if want := url.QueryEscape(`{device="bastion",module="IF-MIB"}`); !stub.asked("match%5B%5D=" + want) {
+		t.Errorf("params = %q, want the selector %q", stub.allParams, want)
+	}
+
+	(&Server{promClient: client}).prometheusMetricNames(context.Background(), matchers)
+	want := url.QueryEscape(`count by (__name__) (last_over_time({device="bastion",module="IF-MIB",__name__=~"snmp_.*"}[30m]))`)
+	if !stub.asked("query=" + want) {
+		t.Errorf("params = %q, want the query %q", stub.allParams, want)
+	}
+}
+
 // TestLabelValueWindowOutlastsASlowPoll guards the bound itself. A device polled
 // every five minutes must not read as absent between polls, so the window has to
 // be comfortably longer than the slowest interval anyone would configure.
@@ -201,36 +223,6 @@ func TestLabelValueWindowOutlastsASlowPoll(t *testing.T) {
 	if LabelValueWindow <= slowestSensiblePoll {
 		t.Errorf("LabelValueWindow is %v, which a device polled every %v could fall out of",
 			LabelValueWindow, slowestSensiblePoll)
-	}
-}
-
-func TestPrometheusQuerySeries(t *testing.T) {
-	stub := &promStub{body: `{
-		"status":"success",
-		"data":[{"metric":{"__name__":"snmp_ifname_info","ifindex":"1"}}]
-	}`}
-	client := stub.start(t)
-
-	end := time.Unix(1700000060, 0)
-
-	series, err := client.QuerySeries(context.Background(), map[string]string{"device": "bastion"}, end.Add(-time.Hour), end)
-	if err != nil {
-		t.Fatalf("QuerySeries: %v", err)
-	}
-	if len(series) != 1 || series[0]["ifindex"] != "1" {
-		t.Errorf("series = %v, want the one info metric", series)
-	}
-	if !strings.Contains(stub.lastParams, "device") {
-		t.Errorf("params = %q, want the matcher", stub.lastParams)
-	}
-
-	// Without matchers the client still scopes the query to info metrics,
-	// which the series endpoint requires.
-	if _, err := client.QuerySeries(context.Background(), nil, end.Add(-time.Hour), end); err != nil {
-		t.Fatalf("QuerySeries with no matchers: %v", err)
-	}
-	if !strings.Contains(stub.lastParams, "_info") {
-		t.Errorf("params = %q, want the default info-metric selector", stub.lastParams)
 	}
 }
 
@@ -255,7 +247,6 @@ func TestPrometheusClientRejectsBadResponses(t *testing.T) {
 				"Query":            func() error { _, err := client.Query(ctx, "x"); return err },
 				"QueryRange":       func() error { _, err := client.QueryRange(ctx, "x", end, end, time.Second); return err },
 				"QueryLabelValues": func() error { _, err := client.QueryLabelValues(ctx, "l", nil); return err },
-				"QuerySeries":      func() error { _, err := client.QuerySeries(ctx, nil, end, end); return err },
 			}
 
 			for name, call := range calls {
@@ -283,27 +274,6 @@ func TestPrometheusClientReportsAnUnreachableServer(t *testing.T) {
 	client := NewPrometheusClient(url)
 	if _, err := client.Query(context.Background(), "x"); err == nil {
 		t.Error("Query reported success against a server that is not listening")
-	}
-}
-
-func TestJoinStrings(t *testing.T) {
-	tests := []struct {
-		name string
-		in   []string
-		sep  string
-		want string
-	}{
-		{"several parts", []string{"a", "b", "c"}, ",", "a,b,c"},
-		{"one part carries no separator", []string{"a"}, ",", "a"},
-		{"nothing to join", nil, ",", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := joinStrings(tt.in, tt.sep); got != tt.want {
-				t.Errorf("joinStrings(%v) = %q, want %q", tt.in, got, tt.want)
-			}
-		})
 	}
 }
 
