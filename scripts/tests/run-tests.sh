@@ -1893,6 +1893,34 @@ test_other_prunes_are_not_docker_prunes() {
     assert_eq "a file that prunes no Docker data" "$(docker_prune_sites "$f")" ""
 }
 
+# run_integration_runner runs the integration suite's runner against a stub
+# docker that logs its calls to $TEST_TMP/calls and fails the command $1.
+run_integration_runner() {
+    local bin="$TEST_TMP/runner-bin"
+    mkdir -p "$bin"
+    printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$*\" >>\"$TEST_TMP/calls\"" \
+        "case \"\$*\" in *\"$1\"*) exit 1 ;; esac" >"$bin/docker"
+    chmod +x "$bin/docker"
+    : >"$TEST_TMP/calls"
+    env PATH="$bin:$PATH" "$SCRIPTS_DIR/../test/integration/run-tests.sh" >"$TEST_TMP/runner.log" 2>&1
+}
+
+# The runner tells the tests that the sibling daemon is required, most of all
+# when it could not start one: the backup tests then fail instead of skipping.
+test_the_integration_runner_requires_the_sibling_daemon() {
+    local broken run
+    for broken in 'no such call' 'up -d --wait dind' 'save '; do
+        run_integration_runner "$broken" || fail "the runner failed with '$broken' broken" || return 1
+        run="$(grep -E -- 'run --rm --build' "$TEST_TMP/calls")"
+        assert_contains "with '$broken' broken" "$run" "-e NETMON_REQUIRE_DIND=1" || return 1
+        case "$broken:$run" in
+        'no such call:'*DOCKER_HOST=*) ;;
+        'no such call:'*) fail "a running daemon was not offered: $run" || return 1 ;;
+        *DOCKER_HOST=*) fail "an unusable daemon was offered: $run" || return 1 ;;
+        esac
+    done
+}
+
 # --- runner ---------------------------------------------------------------
 
 run_test() {
