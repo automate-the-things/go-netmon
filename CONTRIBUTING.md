@@ -37,15 +37,19 @@ make build-all       # all binaries into ./bin
 | `make fmt-check` | fails on any file that is not gofmt-clean | Go only |
 | `make security` | govulncheck and trivy | `govulncheck` and `trivy` on `PATH` |
 | `make integration-test` | the integration suite against real Prometheus and SNMP simulators | Docker |
-| `make test-scripts`, `make lint-scripts` | the shell suites and shellcheck | `shellcheck` |
-| `make ci-fast` | formatting, vet, lint, unit tests and build | `make install-tools` |
-| `make ci` | `ci-fast` and the integration suite | Docker |
+| `make test-scripts`, `make lint-scripts` | the shell suites and shellcheck | `shellcheck`, for `lint-scripts` |
+| `make ci-fast` | formatting, vet, lint, tooling and unit tests, build and MIB validation | `make install-tools` |
+| `make ci` | `ci-fast` and the integration suite | `make install-tools` and Docker |
 
 Run a single package's tests while you work, for example `make test-poller`
-or `go test ./internal/poller/ -run TestName`, and before you open the
-pull request run `make ci`, `make security`, `make test-scripts` and
-`make lint-scripts`: CI checks all of them. [docs/testing/engineering.md](docs/testing/engineering.md) explains what a test here
-has to prove.
+or `go test ./internal/poller/ -run TestName`. Before you open the pull request
+run `make ci`, `make security`, `make test-scripts` and `make lint-scripts`.
+
+CI runs the integration suite on a pull request only when it has the `ci:full`
+label, and always after a merge to `main`. It does not run
+`make validate-mibs`, so run that yourself when you change a MIB file or the
+parser. [docs/testing/engineering.md](docs/testing/engineering.md) lists the CI
+jobs and explains what a test here has to prove.
 
 Do not run a formatter on `internal/webui/static/js/app.js`. It is
 hand-formatted and the repository has no prettier configuration, so a formatter
