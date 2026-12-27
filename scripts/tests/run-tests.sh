@@ -1035,6 +1035,39 @@ test_restore_stops_a_service_that_starts_before_the_safety_backup() {
     assert_eq "data restored" "$(volume_fingerprint go-netmon_webui-data)" "$before"
 }
 
+# assert_restore_stops_when_listing_fails N makes the Nth service listing of a
+# restore fail, and checks that the restore ends before it replaces any data.
+assert_restore_stops_when_listing_fails() {
+    local before
+    printf 'STATE TO PRESERVE\n' >"$FAKE_DOCKER_ROOT/volumes/go-netmon_webui-data/data/webui.db"
+    before="$(volume_fingerprint go-netmon_webui-data)"
+    printf '%s\n' "$1" >"$FAKE_DOCKER_ROOT/ps-fail-at"
+    : >"$FAKE_DOCKER_ROOT/log"
+    expect_failure "restore with an unknown set of running services" \
+        "$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite || return 1
+    assert_eq "the listing failed" "$([ -e "$FAKE_DOCKER_ROOT/ps-fail-at" ] || echo yes)" "yes" || return 1
+    assert_contains "refusal message" "$OUT" "could not list the running services; refusing to overwrite" || return 1
+    assert_eq "no import" "$(grep -c 'find /dst' "$FAKE_DOCKER_ROOT/log")" "0" || return 1
+    assert_eq "nothing changed" "$(volume_fingerprint go-netmon_webui-data)" "$before"
+}
+
+test_restore_stops_when_services_cannot_be_listed_before_the_safety_backup() {
+    make_backup b1 || fail "backup failed" || return 1
+    assert_restore_stops_when_listing_fails 1 || return 1
+    assert_eq "no service stopped" "$(grep -c ' stop ' "$FAKE_DOCKER_ROOT/log")" "0"
+}
+
+# The listings are: restore.sh, its safety backup, then restore.sh again.
+test_restore_stops_when_services_cannot_be_listed_after_the_safety_backup() {
+    make_backup b1 || fail "backup failed" || return 1
+    printf 'go-netmon\n' >"$FAKE_DOCKER_ROOT/running"
+    printf 'webui\n' >"$FAKE_DOCKER_ROOT/late-service"
+    assert_restore_stops_when_listing_fails 3 || return 1
+    assert_contains "the safety backup ran" "$(ls "$NETMON_REPO_ROOT/backups")" "pre-restore" || return 1
+    assert_eq "running services" \
+        "$(sort "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')" "go-netmon webui "
+}
+
 # Status 3 can also come from a command inside a backup that is not complete.
 test_restore_refuses_an_incomplete_safety_backup() {
     make_backup b1 || fail "backup failed" || return 1
