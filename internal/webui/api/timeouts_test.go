@@ -3,6 +3,8 @@ package api
 import (
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-netmon/pkg/client"
 )
 
 // TestTimeoutBudgetOrdering pins the nesting of the web UI's time budget.
@@ -50,6 +52,16 @@ func TestTimeoutBudgetOrdering(t *testing.T) {
 			innerName: "HandlerBudget", inner: HandlerBudget,
 			outerName: "ServerWriteTimeout", outer: ServerWriteTimeout,
 		},
+		{
+			name:      "the walk budget fits inside the walk's own write timeout",
+			innerName: "WalkBudget", inner: WalkBudget,
+			outerName: "WalkWriteTimeout", outer: WalkWriteTimeout,
+		},
+		{
+			name:      "a walk answers before a client with the default timeout gives up",
+			innerName: "WalkWriteTimeout", inner: WalkWriteTimeout,
+			outerName: "client.DefaultTimeout", outer: client.DefaultTimeout,
+		},
 	}
 
 	for _, tt := range tests {
@@ -65,6 +77,10 @@ func TestTimeoutBudgetOrdering(t *testing.T) {
 	// handler that spends its whole budget still has to serialize and write.
 	if slack := ServerWriteTimeout - HandlerBudget; slack < time.Second {
 		t.Errorf("only %v between HandlerBudget and ServerWriteTimeout; too little to write a response", slack)
+	}
+
+	if slack := WalkWriteTimeout - WalkBudget; slack < time.Second {
+		t.Errorf("only %v between WalkBudget and WalkWriteTimeout; too little to write a response", slack)
 	}
 
 	// The fleet view makes one call to the poller however large the fleet is,
