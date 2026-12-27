@@ -96,8 +96,8 @@ type MIBLoader interface {
 	// what has changed and nothing else.
 	EnsureModuleCurrent(moduleName string) error
 
-	GetParser() interface{}  // Returns *parser.Parser (actual concrete type)
-	GetStorage() interface{} // Returns *storage.Storage (actual concrete type)
+	GetParser() any  // Returns *parser.Parser (actual concrete type)
+	GetStorage() any // Returns *storage.Storage (actual concrete type)
 }
 
 // MIBProvider provides MIB information
@@ -394,14 +394,14 @@ func (s *Server) routes() {
 
 	// MIB endpoints: specific routes must be registered before general ones.
 	api.HandleFunc("/mibs/import", s.handleImportMIB).Methods("POST")
-	api.HandleFunc("/mibs", s.handleListStoredMIBs).Methods("GET") // Database-based
+	api.HandleFunc("/mibs", s.handleListStoredMIBs).Methods("GET")
 
 	// ID-based routes (numeric) MUST come before name-based routes
 	api.HandleFunc("/mibs/{id:[0-9]+}", s.handleGetStoredMIB).Methods("GET")
 	api.HandleFunc("/mibs/{id:[0-9]+}", s.handleDeleteStoredMIB).Methods("DELETE")
 	api.HandleFunc("/mibs/{id:[0-9]+}/tags", s.handleUpdateMIBTags).Methods("PUT")
-	api.HandleFunc("/mibs/{id:[0-9]+}/tables", s.handleGetMIBTables).Methods("GET")       // Table metadata
-	api.HandleFunc("/mibs/{id:[0-9]+}/dashboard", s.handleGetMIBDashboard).Methods("GET") // Dashboard generation
+	api.HandleFunc("/mibs/{id:[0-9]+}/tables", s.handleGetMIBTables).Methods("GET")
+	api.HandleFunc("/mibs/{id:[0-9]+}/dashboard", s.handleGetMIBDashboard).Methods("GET")
 
 	// Name-based route (will match any string) - MUST be last
 	api.HandleFunc("/mibs/{name}", s.handleGetMIB).Methods("GET") // Legacy provider-based
@@ -411,9 +411,9 @@ func (s *Server) routes() {
 	api.HandleFunc("/devices/{id:[0-9]+}/dashboard", s.handleGenerateDeviceDashboard).Methods("GET")
 
 	// Metrics query endpoints
-	api.HandleFunc("/metrics/query", s.handleMetricsQuery).Methods("POST")        // Time-range query
-	api.HandleFunc("/metrics/instant", s.handleQueryMetrics).Methods("POST")      // Instant query (legacy)
-	api.HandleFunc("/metrics/system-info", s.handleGetSystemInfo).Methods("POST") // System info query
+	api.HandleFunc("/metrics/query", s.handleMetricsQuery).Methods("POST")   // Time-range query
+	api.HandleFunc("/metrics/instant", s.handleQueryMetrics).Methods("POST") // Instant query (legacy)
+	api.HandleFunc("/metrics/system-info", s.handleGetSystemInfo).Methods("POST")
 
 	// OID Learner endpoint - proxies to go-netmon service
 	api.HandleFunc("/learned-tables", s.handleGetLearnedTables).Methods("GET")
@@ -781,9 +781,9 @@ func (s *Server) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Order metrics by instance identifier so the picker's default selection is stable.
-		result := make([]map[string]interface{}, 0, len(instanceMap))
+		result := make([]map[string]any, 0, len(instanceMap))
 		for _, instance := range slices.SortedFunc(maps.Keys(instanceMap), compareInstance) {
-			result = append(result, map[string]interface{}{
+			result = append(result, map[string]any{
 				"metric": instanceMap[instance],
 			})
 		}
@@ -792,7 +792,7 @@ func (s *Server) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 			"scanned", len(metrics), "with_label", metricsWithLabel,
 			"label", labelValues.LabelName, "instances", len(result))
 
-		respondJSON(w, http.StatusOK, map[string]interface{}{
+		respondJSON(w, http.StatusOK, map[string]any{
 			"metrics": result,
 		})
 		return
@@ -805,7 +805,7 @@ func (s *Server) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, http.StatusOK, map[string]any{
 		"metrics": metrics,
 	})
 }
@@ -814,9 +814,9 @@ func (s *Server) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetLearnedTables(w http.ResponseWriter, r *http.Request) {
 	// If no go-netmon base URL configured, return empty response
 	if s.goNetmonBaseURL == "" {
-		respondJSON(w, http.StatusOK, map[string]interface{}{
-			"tables": map[string]interface{}{},
-			"stats": map[string]interface{}{
+		respondJSON(w, http.StatusOK, map[string]any{
+			"tables": map[string]any{},
+			"stats": map[string]any{
 				"message": "OID learner not available - go-netmon base URL not configured",
 			},
 		})
