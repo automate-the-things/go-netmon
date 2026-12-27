@@ -1012,6 +1012,29 @@ test_restore_goes_on_when_only_the_safety_restart_failed() {
         "$(sort "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')" "go-netmon grafana prometheus webui "
 }
 
+# The safety backup stops and starts a service that came up after the restore
+# listed the running ones, so the restore must stop that service too.
+test_restore_stops_a_service_that_starts_before_the_safety_backup() {
+    make_backup b1 || fail "backup failed" || return 1
+    local out before
+    before="$(volume_fingerprint go-netmon_webui-data)"
+    printf 'STATE TO PRESERVE\n' >"$FAKE_DOCKER_ROOT/volumes/go-netmon_webui-data/data/webui.db"
+    printf 'go-netmon\n' >"$FAKE_DOCKER_ROOT/running"
+    printf 'webui\n' >"$FAKE_DOCKER_ROOT/late-service"
+    : >"$FAKE_DOCKER_ROOT/log"
+    out="$("$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite 2>&1)" ||
+        fail "restore failed: $out" || return 1
+    assert_eq "the service started between the two listings" \
+        "$([ -e "$FAKE_DOCKER_ROOT/late-service" ] || echo yes)" "yes" || return 1
+    # The last stop or start before the first import decides what is running
+    # while the data is replaced.
+    assert_eq "services stopped before the data is replaced" \
+        "$(awk '/find \/dst/ {exit} / (stop|start) / {last = $0} END {sub(/.* (stop|start) /, last ~ / stop / ? "stop " : "start ", last); print last}' \
+            "$FAKE_DOCKER_ROOT/log")" "stop go-netmon webui" || return 1
+    assert_contains "says what it stops" "$out" "stopping services: go-netmon webui" || return 1
+    assert_eq "data restored" "$(volume_fingerprint go-netmon_webui-data)" "$before"
+}
+
 # Status 3 can also come from a command inside a backup that is not complete.
 test_restore_refuses_an_incomplete_safety_backup() {
     make_backup b1 || fail "backup failed" || return 1
