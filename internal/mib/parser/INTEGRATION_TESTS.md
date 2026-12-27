@@ -27,7 +27,7 @@ go test -v -tags=integration -timeout=10m ./internal/mib/parser/...
 make integration-test-mibs RUN=TestIntegration_CISCO_BGP4_MIB_NoEmptyOIDs
 ```
 
-This test specifically checks for the empty OID bug documented in the bug report. If OIDs have empty numeric OID fields, the test will FAIL with detailed output.
+Fails and names the objects if any CISCO-BGP4-MIB object has an empty numeric OID.
 
 #### Critical MIBs Test
 ```bash
@@ -56,7 +56,7 @@ Attempts to load all MIB files from the ASR1001 directory and reports:
 
 ### 2. CISCO-BGP4-MIB Empty OID Detection (`TestIntegration_CISCO_BGP4_MIB_NoEmptyOIDs`)
 
-**Critical Test** - This test catches the documented empty OID bug.
+Guards against objects with an empty OID, which cannot be polled.
 
 Verifies:
 - No OID has an empty `OID` field
@@ -64,9 +64,7 @@ Verifies:
 - Minimum OID count threshold is met
 - Classification breakdown is generated
 
-**Expected Behavior**: Test should PASS when the bug is fixed (all OIDs have numeric values).
-
-**Current Status**: Test FAILS - detecting 157 OIDs with empty OID fields (100% of all OIDs in CISCO-BGP4-MIB).
+**Current status**: passes. CISCO-BGP4-MIB resolves to 169 objects, none with an empty OID.
 
 ### 3. IF-MIB Empty OID Detection (`TestIntegration_IF_MIB_NoEmptyOIDs`)
 
@@ -142,40 +140,24 @@ Tests a curated list of production-critical MIBs:
 
 ### Classification Breakdown
 
-Each test provides detailed classification breakdown:
+The tests that load one module log its classification breakdown:
 
 ```
-=== CISCO-BGP4-MIB Classification Breakdown ===
-Total OIDs: 157
-Pollable: 95 (60.5%)
-Chartable: 2 (1.3%)
-Displayable: 23 (14.6%)
-With Enums: 14 (8.9%)
-Empty OID: 157 (100.0%) ⚠️  WARNING
-
-By Type:
-  : 128
-  CbgpSafi: 3
-  ...
-
-By Access:
-  read-only: 83
-  read-write: 18
-  ...
-
-By ObjectClass:
-  metric_column: 94
-  status_column: 21
+CISCO-BGP4-MIB: 169 objects, 95 pollable (56.2%), 28 chartable (16.6%), 21 displayable (12.4%), 25 with enums
+  type Counter32: 17
+  access read-only: 83
+  status current: 148
+  class metric_column: 77
   ...
 ```
 
 ### Failure Messages
 
-When empty OIDs are detected:
+An object with an empty OID is reported like this:
 
 ```
-CRITICAL: Found OID with empty OID field: Name=cbgpRouteOrigin, Module=CISCO-BGP4-MIB, Type=Enumeration, IsColumn=true, IsScalar=false, Pollable=true
-CRITICAL: Found pollable OID with empty OID field: Name=cbgpRouteOrigin, Module=CISCO-BGP4-MIB, Type=Enumeration
+CISCO-BGP4-MIB::cbgpRouteOrigin has an empty numeric OID (type="Enumeration" class=metric_column column=true scalar=false pollable=true)
+CISCO-BGP4-MIB: 1 of the 1 objects with an empty numeric OID are marked pollable, so they would be polled as an empty OID
 ```
 
 ## Debugging
@@ -195,33 +177,11 @@ This generates a detailed dump of the first 20 OIDs showing:
 - Parent/Table/Entry relationships
 - Enum values (if any)
 
-## Known Issues
+## Empty OIDs
 
-### Empty OID Bug
-
-**Status**: ACTIVE BUG
-
-**Affected MIBs**:
-- CISCO-BGP4-MIB (100% of OIDs)
-- IF-MIB (significant percentage)
-- Likely others
-
-**Symptom**: The parser returns empty strings for the `OID` field in `OIDMetadata` structures, making these OIDs impossible to poll via SNMP.
-
-**Root Cause**: The parser uses `raw.Oid.String()` which returns empty strings for certain MIB objects. This appears to be an issue with the gosmi library on Alpine Linux or how OIDs are being rendered.
-
-**Impact**:
-- Pollable OIDs cannot be polled
-- Dashboards cannot be generated
-- Monitoring is broken for affected MIBs
-
-**Detection**: The integration tests will FAIL when this bug exists, showing:
-```
-Found X OIDs with empty OID fields in CISCO-BGP4-MIB
-Found Y pollable OIDs with empty numeric OID
-```
-
-**Resolution**: When fixed, all integration tests should PASS with 0 empty OIDs detected.
+No module these tests check has an object with an empty OID. If one appears, look
+first for a directory missing from the search path (see [MIB files](#mib-files)):
+a module parsed without its imports loads with empty OIDs and no error.
 
 ## Test Requirements
 
@@ -287,5 +247,4 @@ When adding new integration tests:
 ## Related Documentation
 
 - [Parser README](./README.md) - Parser design and architecture
-- [Bug Report] - Original empty OID bug report
 - [MIB Types](../types.go) - OIDMetadata structure definition
