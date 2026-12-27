@@ -1,6 +1,7 @@
 package poller
 
 import (
+	"errors"
 	"strconv"
 	"time"
 )
@@ -59,6 +60,10 @@ func (e *IntervalError) Error() string {
 	return "poller: device " + e.Device + " has a poll interval of " + e.Interval.String() +
 		"; it must be positive (set poll_interval on the device or default_poll_interval globally)"
 }
+
+// errDeviceRemoved stops a worker from creating a client for a device that was
+// removed while its poll was starting.
+var errDeviceRemoved = errors.New("device was removed")
 
 // DeviceExistsError reports an attempt to add a device under a name the poller
 // already polls.
