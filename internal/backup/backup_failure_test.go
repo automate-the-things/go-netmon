@@ -166,8 +166,6 @@ func TestACompleteBackupWhoseServicesStayDownIsAnError(t *testing.T) {
 	}
 }
 
-// The safety backup is complete and the restore starts the whole stack at its
-// end, so a restart that fails in between does not stop the restore.
 // exitingStart is a runtime whose start succeeds although one service exits
 // after a while.
 type exitingStart struct {
@@ -195,18 +193,14 @@ func (e *exitingStart) StartServices(ctx context.Context, services []string) err
 type blindStart struct {
 	backup.Docker
 
-	startErr error
-	blind    bool
+	blind bool
 }
 
 var errQueryFailed = errors.New("the state query timed out")
 
 func (b *blindStart) StartServices(ctx context.Context, services []string) error {
 	b.blind = true
-	if err := b.Docker.StartServices(ctx, services); err != nil {
-		return err
-	}
-	return b.startErr
+	return b.Docker.StartServices(ctx, services)
 }
 
 func (b *blindStart) RunningServices(ctx context.Context) ([]string, error) {
@@ -276,9 +270,18 @@ func TestServicesWhoseStateIsUnknownAreNotReportedDown(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			before := h.engine.Running()
+			var runtime backup.Docker = h.engine
+			restarted := before
+			if startErr != nil {
+				runtime = &partialStart{Docker: h.engine}
+				restarted = before[:1]
+			}
 
-			_, err := h.newService(backup.Config{Docker: &blindStart{Docker: h.engine, startErr: startErr}}).
+			_, err := h.newService(backup.Config{Docker: &blindStart{Docker: runtime}}).
 				Backup(context.Background(), backup.Options{Name: "unknown"})
+			if got := h.engine.Running(); !slices.Equal(got, restarted) {
+				t.Fatalf("services running after the backup = %v, want %v", got, restarted)
+			}
 			var unverified *backup.RestartUnverifiedError
 			if !errors.As(err, &unverified) {
 				t.Fatalf("Backup error = %T (%v), want *backup.RestartUnverifiedError", err, err)
@@ -317,11 +320,13 @@ func TestServicesWhoseStateIsUnknownAreNotReportedDown(t *testing.T) {
 	}
 }
 
+// The safety backup is complete and the restore starts the whole stack at its
+// end, so a restart that fails in between does not stop the restore.
 func TestARestoreContinuesWhenOnlyTheSafetyBackupsRestartFailed(t *testing.T) {
 	for name, runtime := range map[string]func(backup.Docker) backup.Docker{
 		"the start fails": func(d backup.Docker) backup.Docker { return &partialStart{Docker: d} },
 		"a service exits": func(d backup.Docker) backup.Docker { return &exitingStart{Docker: d, service: "webui"} },
-		"state unknown":   func(d backup.Docker) backup.Docker { return &blindStart{Docker: d, startErr: errRuntimeGone} },
+		"state unknown":   func(d backup.Docker) backup.Docker { return &blindStart{Docker: &partialStart{Docker: d}} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRestoreFixture(t)
