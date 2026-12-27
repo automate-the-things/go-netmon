@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // Entity sensor metadata and names come only from the poll the reading arrived in; nothing is cached across polls.
@@ -222,7 +223,7 @@ func entityPhysicalOIDPart(oid string) (column, index string, ok bool) {
 
 // tableColumnAndIndex splits a single-integer-indexed instance OID into column and index, rejecting longer suffixes.
 func tableColumnAndIndex(oid, entryOID string) (column, index string, ok bool) {
-	suffix := strings.TrimPrefix(oid, ".")
+	suffix := snmpoid.TrimOID(oid)
 	if !strings.HasPrefix(suffix, entryOID+".") {
 		return "", "", false
 	}

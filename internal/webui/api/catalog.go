@@ -96,10 +96,8 @@ type metricKind string
 
 const (
 	kindCounter metricKind = "counter"
-	kindGauge   metricKind = "gauge"
 	kindEnum    metricKind = "enum"
 	kindString  metricKind = "string"
-	kindUnknown metricKind = "unknown"
 )
 
 // ChartType is the widget this entry should be drawn with.
