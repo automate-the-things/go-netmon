@@ -157,7 +157,7 @@ func TestDetectTables_StableOrder(t *testing.T) {
 	tables := []string{"1.3.6.1.2.1.2.2", "1.3.6.1.2.1.2.10", "1.3.6.1.2.1.31.1.1", "1.3.6.1.4.1.9.9.109.1"}
 	columns := []string{"1", "2", "3", "10", "20"}
 
-	var oids []*mib.OIDMetadata
+	oids := make([]*mib.OIDMetadata, 0, len(tables)*len(columns))
 	for _, table := range tables {
 		for _, column := range columns {
 			oids = append(oids, &mib.OIDMetadata{

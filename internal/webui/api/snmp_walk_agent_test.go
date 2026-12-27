@@ -60,7 +60,7 @@ func slowRelay(t *testing.T, agent string, delay time.Duration) string {
 		defer func() { _ = back.Close() }()
 		_ = back.SetDeadline(time.Now().Add(time.Second))
 
-		if _, err := back.Write(request); err != nil {
+		if _, err = back.Write(request); err != nil {
 			return
 		}
 		answer := make([]byte, 65535)
@@ -290,8 +290,8 @@ func TestWalkNamesObjectsFromTheMIBStore(t *testing.T) {
 		{OID: "1.3.6.1.2.1.2.2.1.10", Name: "ifInOctets", Module: "IF-MIB", Type: "Counter32", IsColumn: true},
 		{OID: "1.3.6.1.4.1", Name: "enterprises", Module: "SNMPv2-SMI", Access: "unknown"},
 	} {
-		if err := store.StoreOID(object); err != nil {
-			t.Fatalf("store %s: %v", object.Name, err)
+		if storeErr := store.StoreOID(object); storeErr != nil {
+			t.Fatalf("store %s: %v", object.Name, storeErr)
 		}
 	}
 
