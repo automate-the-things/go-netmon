@@ -195,7 +195,7 @@ func TestARefusalTheEndpointWillRepeatIsNotRetried(t *testing.T) {
 		t.Fatalf("Export: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if testutil.ToFloat64(own.dropped.WithLabelValues("rejected")) > 0 {
 			break
@@ -243,7 +243,7 @@ func TestAnOutageIsRetriedUntilItRecovers(t *testing.T) {
 	}
 
 	// Well past the three attempts the old rule allowed.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for requests.Load() < 6 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -257,6 +257,7 @@ func TestAnOutageIsRetriedUntilItRecovers(t *testing.T) {
 	}
 
 	failing.Store(false)
+	deadline = time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if exporter.BufferedSamples() == 0 {
 			return
@@ -294,7 +295,7 @@ func TestAQueuedBatchIsRetriedWithoutNewSamples(t *testing.T) {
 
 	// Wait for the first refusal, then recover the endpoint and produce nothing
 	// further. Only the tick can drive the retry.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for requests.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -303,6 +304,7 @@ func TestAQueuedBatchIsRetriedWithoutNewSamples(t *testing.T) {
 	}
 	failing.Store(false)
 
+	deadline = time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if exporter.BufferedSamples() == 0 {
 			return
@@ -442,6 +444,21 @@ func TestExportQueuesWithoutReleasingTheBuffer(t *testing.T) {
 		exporter.queueMu.Unlock()
 		t.Fatal("Export finished while the queue was held: it did not enqueue at all")
 	case <-time.After(100 * time.Millisecond):
+	}
+
+	// A slow machine may not have started the first Export yet.
+	bufferHeld := func() bool {
+		if exporter.bufferLock.TryLock() {
+			exporter.bufferLock.Unlock()
+			return false
+		}
+		return true
+	}
+	waitFor(bufferHeld)
+	if !bufferHeld() {
+		exporter.queueMu.Unlock()
+		<-queuing
+		t.Fatal("the first Export does not hold the buffer while it is queueing")
 	}
 
 	// The first Export is inside enqueue, waiting for queueMu. The buffer must
@@ -593,7 +610,7 @@ func TestAFailedWriteDoesNotCountAsWritten(t *testing.T) {
 		t.Fatalf("Export: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if testutil.ToFloat64(own.dropped.WithLabelValues("rejected")) > 0 {
 			break
@@ -922,7 +939,7 @@ func TestCloseReportsWhatAnUnendingOutageLeftUnwritten(t *testing.T) {
 
 	// Let it be refused a few times, so this is unmistakably the retry path
 	// rather than a batch that never reached the endpoint at all.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for requests.Load() < 3 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -1866,7 +1883,7 @@ func TestSendCatalogAfterCloseIsRefused(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), eventLimit)
 	defer cancel()
 	var refused *ClosedError
 	if err := exporter.SendCatalog(ctx, samplesFrom(catalogBase, 5, time.Now())); !errors.As(err, &refused) {
@@ -1977,7 +1994,7 @@ func TestASecondConcurrentCatalogIsRefused(t *testing.T) {
 	at := time.Now()
 	assertBusy := func(when string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventLimit)
 		defer cancel()
 		var busy *CatalogBusyError
 		if err := exporter.SendCatalog(ctx, samplesFrom(catalogBase, 5, at)); !errors.As(err, &busy) {
