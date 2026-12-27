@@ -12,7 +12,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/testsupport"
 )
 
@@ -80,10 +79,7 @@ func newHydrationLoader(t *testing.T, autoLoad []string, extraPaths ...string) *
 func storedSelection(t *testing.T, mibLoader *loader.Loader, device *config.Device) []*mib.OIDMetadata {
 	t.Helper()
 
-	store, ok := mibLoader.GetStorage().(*storage.Storage)
-	if !ok || store == nil {
-		t.Fatal("MIB loader returned no usable storage")
-	}
+	store := mibLoader.GetStorage()
 
 	var objects []*mib.OIDMetadata
 	for _, module := range device.Modules {

@@ -101,10 +101,7 @@ func newReimportFixture(t *testing.T) *reimportFixture {
 	// the next test starts from an empty one.
 	t.Cleanup(func() { _ = mibLoader.Close() })
 
-	objects, ok := mibLoader.GetStorage().(*mibstorage.Storage)
-	if !ok {
-		t.Fatal("loader did not expose its object store")
-	}
+	objects := mibLoader.GetStorage()
 
 	return &reimportFixture{
 		server: &Server{

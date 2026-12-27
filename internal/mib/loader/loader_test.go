@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/testsupport"
 )
 
@@ -70,21 +69,10 @@ func writeMIB(t *testing.T, dir, module, content string) {
 	}
 }
 
-// storeOf returns the loader's MIB metadata store.
-func storeOf(t *testing.T, l *Loader) *storage.Storage {
-	t.Helper()
-
-	store, ok := l.GetStorage().(*storage.Storage)
-	if !ok || store == nil {
-		t.Fatal("loader returned no usable storage")
-	}
-	return store
-}
-
 func TestNewOpensTheStoreAndTheParser(t *testing.T) {
 	l, _ := newLoader(t, nil)
 
-	if storeOf(t, l) == nil {
+	if l.GetStorage() == nil {
 		t.Error("no MIB store")
 	}
 	if l.GetParser() == nil {
@@ -176,7 +164,7 @@ func TestLoadModuleStoresTheModulesObjects(t *testing.T) {
 		t.Fatalf("load IF-MIB: %v", err)
 	}
 
-	objects, err := storeOf(t, l).ListModuleOIDs("IF-MIB")
+	objects, err := l.GetStorage().ListModuleOIDs("IF-MIB")
 	if err != nil {
 		t.Fatalf("list IF-MIB objects: %v", err)
 	}
@@ -262,7 +250,7 @@ func TestLoadModuleKeepsTheStoredCopyWhenTheParseFails(t *testing.T) {
 	if loadErr := good.LoadModule("FIXTURE-MIB"); loadErr != nil {
 		t.Fatalf("load the intact module: %v", loadErr)
 	}
-	objects, err := storeOf(t, good).ListModuleOIDs("FIXTURE-MIB")
+	objects, err := good.GetStorage().ListModuleOIDs("FIXTURE-MIB")
 	if err != nil {
 		t.Fatalf("list stored objects: %v", err)
 	}
@@ -292,7 +280,7 @@ func TestLoadModuleKeepsTheStoredCopyWhenTheParseFails(t *testing.T) {
 	if !broken.HasModule("FIXTURE-MIB") {
 		t.Fatal("the failed reload erased the module that was already stored")
 	}
-	survived, err := storeOf(t, broken).ListModuleOIDs("FIXTURE-MIB")
+	survived, err := broken.GetStorage().ListModuleOIDs("FIXTURE-MIB")
 	if err != nil {
 		t.Fatalf("list surviving objects: %v", err)
 	}
