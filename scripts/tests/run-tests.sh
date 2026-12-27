@@ -1831,9 +1831,10 @@ test_lint_early_exit_pipes_passes_a_clean_file() {
 # backslashes is read as one, quotes and commas count as blanks, and a line that
 # is only a comment is ignored. In a YAML file the lines of a folded block (>),
 # of a plain or quoted value and of a [list] are joined as YAML joins them; a
-# literal block (|) keeps its lines. Not read: a list with one "- word" item per
-# line, a value put together from anchors or variables, and the escapes of a
-# double-quoted value other than the one of its line end.
+# literal block (|) keeps its lines. CRLF line ends are read as LF. Not read: a
+# list with one "- word" item per line, a value put together from anchors or
+# variables, and the escapes of a double-quoted value other than the one of its
+# line end.
 docker_prune_sites() {
     awk '
         # buf holds the shell line read so far, back to the first of the lines
@@ -1917,6 +1918,7 @@ docker_prune_sites() {
             }
         }
         FNR == 1 { finish(); pending = 0; file = FILENAME; yaml = file ~ /\.ya?ml$/ }
+        { sub(/\r$/, "") }
         !yaml { add($0); endline(); next }
         {
             blank = $0 ~ /^[ \t]*$/
@@ -1964,6 +1966,14 @@ test_no_ci_path_prunes_docker() {
     [ -z "$sites" ] || fail "these commands prune Docker: $sites" || return 1
 }
 
+# crlf_file gives every line of the file $1 a CRLF line end.
+crlf_file() {
+    if ! awk '{ printf "%s\r\n", $0 }' "$1" >"$1.crlf" || ! mv "$1.crlf" "$1"; then
+        fail "cannot give $1 CRLF line ends"
+        return 1
+    fi
+}
+
 test_a_planted_docker_prune_is_found() {
     # The word is spliced in from $p so this file does not hold the commands.
     local p=prune src f cmd lines sites
@@ -1980,6 +1990,8 @@ test_a_planted_docker_prune_is_found() {
             printf '\t%s\n' "$cmd" >>"$f"
             sites="$(docker_prune_sites "$f")"
             assert_eq "$src with: $cmd" "$sites" "$f:$((lines + 1))" || return 1
+            crlf_file "$f" || return 1
+            assert_eq "$src with CRLF line ends and: $cmd" "$(docker_prune_sites "$f")" "$sites" || return 1
         done
     done
 }
@@ -1994,17 +2006,22 @@ test_other_prunes_are_not_docker_prunes() {
 
 # planted_step writes a workflow to $TEST_TMP/step.yml whose step, from line 5
 # on, is made of the arguments, and fails unless the scan reports exactly the
-# lines in $1 for it. PRUNE in an argument stands for the word itself.
+# lines in $1 for it, with LF and with CRLF line ends. PRUNE in an argument
+# stands for the word itself.
 planted_step() {
-    local want="$1" f="$TEST_TMP/step.yml" p=prune
+    local want="$1" f="$TEST_TMP/step.yml" p=prune eol
     shift
     {
         printf '%s\n' 'jobs:' '  a:' '    runs-on: x' '    steps:'
         printf '%s\n' "${@//PRUNE/$p}"
         printf '%s\n' '      - name: git worktree' "        run: git worktree $p"
     } >"$f"
-    assert_eq "the lines reported for: $*" \
-        "$(docker_prune_sites "$f" | while IFS= read -r site; do printf '%s ' "${site##*:}"; done)" "${want:+$want }"
+    for eol in LF CRLF; do
+        [ "$eol" = LF ] || crlf_file "$f" || return 1
+        assert_eq "the lines reported with $eol line ends for: $*" \
+            "$(docker_prune_sites "$f" | while IFS= read -r site; do printf '%s ' "${site##*:}"; done)" \
+            "${want:+$want }" || return 1
+    done
 }
 
 # shellcheck disable=SC1003 # the backslashes end lines of the workflow
