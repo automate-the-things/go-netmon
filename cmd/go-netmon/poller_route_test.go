@@ -44,8 +44,8 @@ func newPollerAPI(t *testing.T) (*poller.Poller, http.Handler) {
 	return poll, mux
 }
 
-// startPoller serves the poller's control API and returns the poller and the web UI's client for it.
-func startPoller(t *testing.T) (*poller.Poller, *client.PollerClient) {
+// startPollerAPI serves the poller's control API and returns the poller and the web UI's client for it.
+func startPollerAPI(t *testing.T) (*poller.Poller, *client.PollerClient) {
 	t.Helper()
 
 	poll, handler := newPollerAPI(t)
@@ -82,7 +82,7 @@ func TestADeviceNameReachesThePollerUnchanged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			poll, c := startPoller(t)
+			poll, c := startPollerAPI(t)
 			ctx := t.Context()
 			want := map[string]time.Duration{name: time.Minute}
 			for _, other := range []string{"core", "west", "devices"} {
@@ -123,7 +123,7 @@ func TestADeviceNameReachesThePollerUnchanged(t *testing.T) {
 func TestAnEmptyDeviceNameReachesNoDevice(t *testing.T) {
 	t.Parallel()
 
-	poll, c := startPoller(t)
+	poll, c := startPollerAPI(t)
 	if err := c.RegisterDevice(t.Context(), silentDevice("status", 60), nil, nil); err != nil {
 		t.Fatalf("RegisterDevice: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestChangingADeviceLeavesItsNamesakePolled(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			poll, c := startPoller(t)
+			poll, c := startPollerAPI(t)
 			devices := startWebUI(t, c) + "/api/devices"
 			writeDevice(t, http.MethodPost, devices, "core", http.StatusCreated)
 			id := writeDevice(t, http.MethodPost, devices, "core?west", http.StatusCreated)
