@@ -529,7 +529,13 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 
 	// Address types are OCTET STRING with their own rendering; InetAddress has a leading length or family sub-identifier.
 	switch column.Type {
-	case "IpAddress", "InetAddress", "InetAddressIPv4", "InetAddressIPv6":
+	case "InetAddress":
+		// A fixed SIZE leaves no prefix to read the format from.
+		if column.FixedLength == 4 || column.FixedLength == 16 {
+			return renderAddress(parts, 0, column.FixedLength)
+		}
+		return parseIndexValue(parts, column.Type)
+	case "IpAddress", "InetAddressIPv4", "InetAddressIPv6", "InetAddressIPv4z", "InetAddressIPv6z":
 		return parseIndexValue(parts, column.Type)
 	}
 
@@ -673,6 +679,12 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 		// If we reach here, none of the format checks matched
 		return parts[0], 1
 
+	case "InetAddressIPv4z":
+		return renderZonedAddress(parts, 4)
+
+	case "InetAddressIPv6z":
+		return renderZonedAddress(parts, 16)
+
 	case "OCTET STRING", "OctetString", "DisplayString":
 		// Variable length string
 		// First part is the length
@@ -715,6 +727,27 @@ func renderAddress(parts []string, offset, length int) (string, int) {
 		return formatIPv6(octets), end
 	}
 	return strings.Join(octets, "."), end
+}
+
+// renderZonedAddress renders an address of the given length and the four-octet
+// zone index after it as address%zone.
+func renderZonedAddress(parts []string, length int) (string, int) {
+	end := length + 4
+	if len(parts) < end {
+		return "", len(parts)
+	}
+
+	var zone uint32
+	for _, part := range parts[length:end] {
+		octet, err := strconv.ParseUint(part, 10, 8)
+		if err != nil {
+			return strings.Join(parts[:end], "."), end
+		}
+		zone = zone<<8 | uint32(octet)
+	}
+
+	address, _ := renderAddress(parts, 0, length)
+	return address + "%" + strconv.FormatUint(uint64(zone), 10), end
 }
 
 // formatIPv6 formats 16 octets as an IPv6 address
