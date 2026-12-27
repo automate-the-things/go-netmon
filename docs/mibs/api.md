@@ -154,7 +154,8 @@ Tables are inferred from the shape of the OIDs, not read from the parsed
 `TableInfo`: an OID with at least ten sub-identifiers whose parent ends in `.1`
 is taken as a column. `index_column` is the name of column 1, whatever the INDEX
 clause says. Only pollable columns are listed, and a table with none is omitted.
-`404` is an unknown ID and `500` a storage failure.
+Tables and their columns are in OID order. `404` is an unknown ID and `500` a
+storage failure.
 
 ## GET /api/mibs/{id}/dashboard
 

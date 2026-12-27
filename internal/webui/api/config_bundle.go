@@ -22,7 +22,8 @@ const (
 	bundleMIBDir      = "mibs"
 )
 
-// Bundle size limits on decompressed content.
+// Bundle size limits. The upload limit is on compressed bytes; the others are on
+// what the archive unpacks to.
 const (
 	maxBundleUploadSize = 64 << 20  // compressed bytes accepted from a client
 	maxBundleBytes      = 256 << 20 // total decompressed bytes
@@ -230,8 +231,7 @@ func (r *bundleReader) readEntry(header *tar.Header) error {
 		}
 	}
 	if header.Size > maxBundleFileBytes {
-		return &BundleEntryError{Entry: name, Reason: "is larger than " +
-			strconv.Itoa(maxBundleFileBytes/(1<<20)) + " MB"}
+		return entryTooLarge(name)
 	}
 
 	content, err := io.ReadAll(io.LimitReader(r.archive, maxBundleFileBytes+1))
@@ -239,8 +239,7 @@ func (r *bundleReader) readEntry(header *tar.Header) error {
 		return &BundleEntryError{Entry: name, Reason: "could not be read: " + err.Error()}
 	}
 	if int64(len(content)) > maxBundleFileBytes {
-		return &BundleEntryError{Entry: name, Reason: "is larger than " +
-			strconv.Itoa(maxBundleFileBytes/(1<<20)) + " MB"}
+		return entryTooLarge(name)
 	}
 
 	r.total += int64(len(content))
@@ -256,6 +255,14 @@ func (r *bundleReader) readEntry(header *tar.Header) error {
 	}
 	r.files[name] = content
 	return nil
+}
+
+// entryTooLarge refuses a member over the per-file limit.
+func entryTooLarge(name string) error {
+	return &BundleEntryError{
+		Entry:  name,
+		Reason: "is larger than " + strconv.Itoa(maxBundleFileBytes/(1<<20)) + " MB",
+	}
 }
 
 // bundle decodes the accumulated members into a configuration bundle.

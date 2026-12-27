@@ -5,3 +5,5 @@
 - **web-ui**: Listing a device's MIBs now fails when its assignments cannot be read, instead of returning a shorter list. ([#36](../../issues/36))
 - **web-ui**: Stopping the web UI lets the requests that are running complete, for up to 5 seconds, before its storage closes. Their responses were cut off before. ([#36](../../issues/36))
 - **web-ui**: With no alarm firing, the bell says how many alarm rules could not be evaluated. It said that none could be, even when only some had failed. ([#36](../../issues/36))
+- **web-ui**: Adding a MIB to a profile, removing one, or deleting a profile now reaches the poller for every device on the profile. Those devices used to keep polling the old set until something else changed them. ([#36](../../issues/36))
+- **web-ui**: `GET /api/mibs/{id}/tables` lists tables and columns in OID order. The order used to be random, so a limited list could show different tables on each call. ([#36](../../issues/36))
