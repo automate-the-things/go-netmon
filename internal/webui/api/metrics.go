@@ -132,7 +132,6 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 
 	// Parse time range
 	var start, end time.Time
-	var step time.Duration
 
 	if req.Start != "" && req.End != "" {
 		// Custom time range
@@ -147,7 +146,6 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid end time", http.StatusBadRequest)
 			return
 		}
-		step = calculateStep(end.Sub(start))
 	} else {
 		// Use predefined time range
 		end = time.Now()
@@ -156,27 +154,22 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 		switch req.TimeRange {
 		case "6h":
 			duration = 6 * time.Hour
-			step = 30 * time.Second
 		case "1d", "24h":
 			duration = 24 * time.Hour
-			step = 1 * time.Minute
 		case "7d", "1w":
 			duration = 7 * 24 * time.Hour
-			step = 5 * time.Minute
 		case "30d", "1M":
 			duration = 30 * 24 * time.Hour
-			step = 15 * time.Minute
 		case "365d", "1y":
 			duration = 365 * 24 * time.Hour
-			step = 1 * time.Hour
 		default:
 			// Default to last 6 hours
 			duration = 6 * time.Hour
-			step = 30 * time.Second
 		}
 
 		start = end.Add(-duration)
 	}
+	step := calculateStep(end.Sub(start))
 
 	log.Printf("Querying metrics: metric=%s, start=%s, end=%s, step=%s",
 		req.Metric, start.Format(time.RFC3339), end.Format(time.RFC3339), step)
@@ -200,10 +193,9 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log().DebugContext(ctx, "QueryRange returned", "results", len(metrics))
 
-	// The sample below reaches into the first result's nested maps, so the
-	// whole block is skipped rather than gated one record at a time.
-	if len(metrics) > 0 && s.log().Enabled(ctx, slog.LevelDebug) {
-		s.logSampleMetric(ctx, metrics[0])
+	if len(metrics) > 0 {
+		// Carries the labels and values too.
+		s.log().DebugContext(ctx, "first raw metric", "metric", metrics[0])
 	}
 
 	seriesData := convertToTimeSeries(metrics, s.logger)
@@ -218,25 +210,6 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, seriesData)
-}
-
-// logSampleMetric traces one raw Prometheus result; check debug logging is on first.
-func (s *Server) logSampleMetric(ctx context.Context, metric interface{}) {
-	metricMap, ok := metric.(map[string]interface{})
-	if !ok {
-		return
-	}
-
-	s.log().DebugContext(ctx, "first raw metric", "metric", metricMap)
-	if labels, ok := metricMap["metric"].(map[string]interface{}); ok {
-		s.log().DebugContext(ctx, "first metric labels", "labels", labels)
-	}
-	if values, ok := metricMap["values"].([]interface{}); ok {
-		s.log().DebugContext(ctx, "first metric values", "count", len(values))
-		if len(values) > 0 {
-			s.log().DebugContext(ctx, "first value", "value", values[0])
-		}
-	}
 }
 
 // calculateStep determines the appropriate step size based on the duration

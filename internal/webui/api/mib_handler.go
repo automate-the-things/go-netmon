@@ -1,12 +1,15 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/gorilla/mux"
 
@@ -199,6 +202,7 @@ func wireObjects(oids []*mib.OIDMetadata) []MIBObject {
 }
 
 // detectTables identifies a module's SNMP tables from OID patterns, ignoring other modules' objects.
+// Tables and their columns are in OID order.
 func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 	oids := make(map[string]*mib.OIDMetadata, len(allOIDs))
 	for _, oid := range allOIDs {
@@ -219,8 +223,8 @@ func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 		// Check if this looks like a table column (parent ends in .1)
 		if len(parts) >= 2 && parts[len(parts)-2] == "1" {
 			// This is potentially a column
-			entryOID := joinOID(parts[:len(parts)-1])
-			tableOID := joinOID(parts[:len(parts)-2])
+			entryOID := strings.Join(parts[:len(parts)-1], ".")
+			tableOID := strings.Join(parts[:len(parts)-2], ".")
 
 			// Find or create table entry
 			if _, exists := tables[tableOID]; !exists {
@@ -259,43 +263,26 @@ func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 	result := make([]TableMetadata, 0, len(tables))
 	for _, table := range tables {
 		if len(table.Columns) > 0 {
+			slices.SortFunc(table.Columns, func(a, b MIBObject) int { return compareOIDs(a.OID, b.OID) })
 			result = append(result, *table)
 		}
 	}
+	slices.SortFunc(result, func(a, b TableMetadata) int { return compareOIDs(a.TableOID, b.TableOID) })
 
 	return result
+}
+
+// compareOIDs orders OIDs as SNMP does, number by number: column 2 comes before
+// column 10.
+func compareOIDs(a, b string) int {
+	return slices.CompareFunc(splitOID(a), splitOID(b), func(x, y string) int {
+		return cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(x, y))
+	})
 }
 
 // splitOID splits an OID string into parts
 func splitOID(oid string) []string {
-	var parts []string
-	current := ""
-	for _, ch := range oid {
-		if ch == '.' {
-			if current != "" {
-				parts = append(parts, current)
-				current = ""
-			}
-		} else {
-			current += string(ch)
-		}
-	}
-	if current != "" {
-		parts = append(parts, current)
-	}
-	return parts
-}
-
-// joinOID joins OID parts with dots
-func joinOID(parts []string) string {
-	result := ""
-	for i, part := range parts {
-		if i > 0 {
-			result += "."
-		}
-		result += part
-	}
-	return result
+	return strings.FieldsFunc(oid, func(r rune) bool { return r == '.' })
 }
 
 // handleGetMIBDashboard generates one MIB's dashboard for one device with the whole-device builder.
@@ -380,7 +367,7 @@ func (s *Server) prometheusMetricNames(ctx context.Context, matchers map[string]
 	// Always restrict to SNMP families, excluding the poller's own instrumentation.
 	parts := append(matcherParts(matchers),
 		promname.NameLabel+`=~"`+promname.Prefix+`.*"`)
-	selector := "{" + joinStrings(parts, ",") + "}"
+	selector := "{" + strings.Join(parts, ",") + "}"
 
 	values, err := s.promClient.Query(ctx, fmt.Sprintf(
 		"count by (%s) (last_over_time(%s[%s]))",

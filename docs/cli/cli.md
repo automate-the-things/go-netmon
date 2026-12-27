@@ -41,7 +41,8 @@ port 8082. Set `--server` or `NETMON_SERVER` to the address in use, for example
 `--version` after `device add`, `device update` or `device test` is the SNMP version.
 
 The server has its own limit: it closes a request that takes longer than about 15
-seconds, whatever `--timeout` is. A configuration import has 10 minutes.
+seconds, whatever `--timeout` is. A device walk has 50 seconds and a configuration
+import has 10 minutes.
 
 ## Exit status
 
@@ -261,8 +262,8 @@ ignores the address and SNMP flags.
 `--snmp-timeout` is sent but has no effect: the server uses fixed limits.
 
 `device walk` works only on configured devices. The server returns 500 variables
-unless `--limit` is set, at most 20000. A walk longer than about 15 seconds is cut
-off, so narrow the OID on a slow device. See
+unless `--limit` is set, at most 20000. A walk that takes longer than 50
+seconds fails with a timeout, so narrow the OID on a slow device. See
 [walking a device](../snmp-walk/user.md).
 
 ### Poll interval
@@ -390,8 +391,9 @@ netmon profile devices core-routers
 netmon profile delete core-routers --force
 ```
 
-Adding or removing a profile's MIB does not reach a running poller by itself. It
-takes effect at the next change to the device or its assignments.
+Adding or removing a profile's MIB, or deleting the profile, updates every device on
+the profile in the running poller. The command succeeds even when the poller cannot be
+reached or does not answer within 10 seconds. The web UI service then logs a warning.
 
 ## MIBs
 

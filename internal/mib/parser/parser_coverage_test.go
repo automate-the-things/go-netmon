@@ -144,23 +144,17 @@ func TestGetStatusString(t *testing.T) {
 	}
 }
 
-func TestGetModules(t *testing.T) {
-	p, _ := newLoadedParser(t, "IF-MIB", testsupport.MIBDir("standard"))
+func TestLoadedModuleBringsInItsImports(t *testing.T) {
+	newLoadedParser(t, "IF-MIB", testsupport.MIBDir("standard"))
 
-	modules := p.GetModules()
-	if len(modules) == 0 {
-		t.Fatal("GetModules returned nothing after a module was loaded")
+	loaded := make(map[string]bool)
+	for _, module := range gosmi.GetLoadedModules() {
+		loaded[string(module.GetRaw().Name)] = true
 	}
 
-	loaded := make(map[string]bool, len(modules))
-	for _, name := range modules {
-		loaded[name] = true
-	}
-
-	// IF-MIB and the modules it imports must all be listed.
 	for _, want := range []string{"IF-MIB", "SNMPv2-SMI", "SNMPv2-TC"} {
 		if !loaded[want] {
-			t.Errorf("GetModules did not list %s; got %v", want, modules)
+			t.Errorf("%s is not loaded; got %v", want, loaded)
 		}
 	}
 }

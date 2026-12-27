@@ -174,8 +174,8 @@ type MIBConfig struct {
 type Device struct {
 	Name         string            `yaml:"name"`
 	Address      string            `yaml:"address"`
-	SNMPVersion  string            `yaml:"snmp_version"` // "2c" or "3"
-	Community    string            `yaml:"community"`    // for SNMPv2c
+	SNMPVersion  string            `yaml:"snmp_version"` // "1", "2c" or "3"
+	Community    string            `yaml:"community"`    // for SNMPv1 and SNMPv2c
 	Username     string            `yaml:"username"`     // for SNMPv3
 	AuthProtocol string            `yaml:"auth_protocol"`
 	AuthPassword string            `yaml:"auth_password"`

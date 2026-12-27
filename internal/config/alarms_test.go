@@ -116,7 +116,7 @@ func checkShippedRules(t *testing.T, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
-			cfg, err := LoadFromFile(path)
+			cfg, err := loadFile(t, path)
 			if err != nil {
 				t.Fatalf("the shipped configuration does not load: %v", err)
 			}
