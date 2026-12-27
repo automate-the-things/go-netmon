@@ -44,9 +44,7 @@ metrics:
 devices:
   - name: "test-device"
     address: "203.0.113.1"
-    snmp_version: "2c"
-    community: "public"
-    poll_interval: 60
+` + pollableYAML() + `    poll_interval: 60
     enabled: true
 
 logging:
@@ -113,9 +111,7 @@ metrics:
 devices:
   - name: "test-device"
     address: "203.0.113.1"
-    snmp_version: "2c"
-    community: "public"
-    enabled: true
+` + pollableYAML() + `    enabled: true
 `
 
 	if err := os.WriteFile(configPath, []byte(minimalConfig), 0644); err != nil {
@@ -249,16 +245,6 @@ func TestDevice_Validate(t *testing.T) {
 		expectError bool
 	}{
 		{
-			name: "valid SNMPv2c device",
-			device: Device{
-				Name:        "test",
-				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
-				Community:   "public",
-			},
-			expectError: false,
-		},
-		{
 			name: "valid SNMPv3 device",
 			device: Device{
 				Name:        "test",
@@ -294,15 +280,6 @@ func TestDevice_Validate(t *testing.T) {
 				// "2" is not a supported version.
 				SNMPVersion: "2",
 				Community:   "public",
-			},
-			expectError: true,
-		},
-		{
-			name: "SNMPv2c missing community",
-			device: Device{
-				Name:        "test",
-				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
 			},
 			expectError: true,
 		},

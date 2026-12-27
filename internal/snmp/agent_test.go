@@ -67,10 +67,15 @@ type testAgent struct {
 	wg sync.WaitGroup
 }
 
-// newTestAgent starts an agent serving pdus and stops it when the test ends.
+// newTestAgent starts an agent serving pdus to agentDevice and stops it when
+// the test ends.
 func newTestAgent(t *testing.T, pdus ...gosnmp.SnmpPDU) *testAgent {
 	t.Helper()
-	return newConfiguredAgent(t, func(*testAgent) {}, pdus...)
+	engine, err := testsupport.NewPollableEngine()
+	if err != nil {
+		t.Fatalf("agent keys: %v", err)
+	}
+	return newConfiguredAgent(t, func(a *testAgent) { a.usm = engine }, pdus...)
 }
 
 // newConfiguredAgent is newTestAgent with configure applied before the agent
@@ -302,10 +307,27 @@ func oidLess(a, b string) bool {
 	return len(as) < len(bs)
 }
 
-// agentDevice describes a device pointing at the agent.
+// agentDevice describes a device this build can poll, pointing at the agent.
 func agentDevice(t *testing.T, a *testAgent) *config.Device {
 	t.Helper()
-	return agentDeviceVersion(t, a, "2c")
+	return pollableDevice("agent-"+t.Name(), a.addr())
+}
+
+// pollableDevice describes a device this build can poll.
+func pollableDevice(name, address string) *config.Device {
+	access := testsupport.PollableAccess()
+	return &config.Device{
+		Name:         name,
+		Address:      address,
+		SNMPVersion:  access.SNMPVersion,
+		Community:    access.Community,
+		Username:     access.Username,
+		AuthProtocol: access.AuthProtocol,
+		AuthPassword: access.AuthPassword,
+		PrivProtocol: access.PrivProtocol,
+		PrivPassword: access.PrivPassword,
+		Enabled:      true,
+	}
 }
 
 // agentDeviceVersion is agentDevice for a stated SNMP version.

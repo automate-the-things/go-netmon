@@ -288,14 +288,8 @@ func TestAddDeviceLoadsTheDevicesModules(t *testing.T) {
 		t.Fatalf("start poller: %v", err)
 	}
 
-	device := &config.Device{
-		Name:        "core-01",
-		Address:     unreachableSNMPAddress(t),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-		Modules:     []string{"SNMPv2-MIB", "IF-MIB"},
-	}
+	device := pollableDevice("core-01", unreachableSNMPAddress(t))
+	device.Modules = []string{"SNMPv2-MIB", "IF-MIB"}
 	if err := p.AddDevice(ctx, device); err != nil {
 		t.Fatalf("add device: %v", err)
 	}
@@ -332,14 +326,8 @@ func TestAddDeviceKeepsTheDeviceWhenAModuleWillNotLoad(t *testing.T) {
 		t.Fatalf("start poller: %v", err)
 	}
 
-	device := &config.Device{
-		Name:        "core-02",
-		Address:     unreachableSNMPAddress(t),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-		Modules:     []string{"SNMPv2-MIB", "ALSO-BROKEN-MIB"},
-	}
+	device := pollableDevice("core-02", unreachableSNMPAddress(t))
+	device.Modules = []string{"SNMPv2-MIB", "ALSO-BROKEN-MIB"}
 	if err := p.AddDevice(ctx, device); err != nil {
 		t.Fatalf("add device with an unparseable module: %v", err)
 	}

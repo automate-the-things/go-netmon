@@ -42,14 +42,9 @@ func lifecycleConfig() *config.Config {
 }
 
 func silentDevice(name, address string) *config.Device {
-	return &config.Device{
-		Name:         name,
-		Address:      address,
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 30,
-		Enabled:      true,
-	}
+	device := pollableDevice(name, address)
+	device.PollInterval = 30
+	return device
 }
 
 // TestRemoveDeviceDoesNotWaitForAnInFlightPoll is the regression for the

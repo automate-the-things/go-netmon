@@ -639,7 +639,6 @@ network-clean: ## Clean up stale Docker networks
 	@echo "Cleaning up Docker networks..."
 	@docker compose down --remove-orphans 2>/dev/null || true
 	@docker network rm go-netmon_netmon-network 2>/dev/null || true
-	@docker network prune -f 2>/dev/null || true
 
 run: network-clean ## Build and run the entire Docker stack (go-netmon + Prometheus + Grafana + Web UI)
 	@echo "Building Docker images..."

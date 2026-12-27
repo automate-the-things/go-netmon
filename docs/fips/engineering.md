@@ -6,7 +6,7 @@
 go-netmon has an ordinary build and a FIPS build. The FIPS profile is
 incomplete and tracked in
 [#4](https://github.com/jeremyhahn/go-netmon/issues/4): SNMPv3 encryption fails
-in it, and SNMPv1 and v2c are not refused.
+in it, and the web UI does not apply the device policy.
 
 ## Build and run
 
@@ -33,14 +33,27 @@ The table states the behaviour with `GODEBUG=fips140=only`.
 | SNMPv3 `noAuthNoPriv` | works |
 | SNMPv3 `authNoPriv` with SHA224, SHA256, SHA384 or SHA512 | works |
 | SNMPv3 `authPriv` | accepted by the configuration, **fails at the first request** |
-| SNMPv3 `MD5`, `SHA` (SHA-1) and `DES` | refused with a `V3ConfigError` that names the FIPS build |
-| SNMPv1 and v2c | work; **not refused**, although they send the community in clear text |
+| SNMPv3 `MD5`, `SHA` (SHA-1) and `DES` | refused by the poller when the device is configured |
+| SNMPv1 and v2c | refused by the poller when the device is configured: they have no cryptographic protection |
+| Web UI: storing, testing and walking a device | **not refused**; the poller does not poll a refused device that is stored there |
 | Web UI and REST API | work |
 | Live metric stream, `GET /ws` | answers 501 with the reason |
 
 SNMPv3 encryption fails because every AES privacy protocol (AES, AES192,
 AES256, AES192C and AES256C) uses CFB mode, which Go refuses under
 `fips140=only`.
+
+The poller refuses a device in one of these ways. The reason names the setting
+and its value.
+
+| Where the device comes from | Result |
+|---|---|
+| Configuration file | the poller does not start; the error names the device |
+| Synchronization from the web UI | the device is skipped and the reason is logged; the others are polled |
+| Control API, register or update | 400 with the reason; a device already held stays as it was |
+
+`config.example.yaml` has an SNMPv2c device and an SNMPv3 device with SHA-1, so
+a FIPS build refuses it as shipped. Change those devices first.
 
 An ordinary build accepts MD5, SHA-1 and DES, because old devices offer nothing
 else.
@@ -52,7 +65,10 @@ the REST API instead.
 
 - The `fips` tag removes the code that selects a refused algorithm.
   `internal/snmp/v3_legacy.go` registers MD5, SHA-1 and DES and has the
-  constraint `!fips`. `internal/snmp/v3_fips.go` supplies the error text.
+  constraint `!fips`.
+- `internal/snmppolicy` lists what the build refuses and why. `Device.Validate`
+  and the control API call `snmppolicy.Check`, which returns a
+  `*snmppolicy.RefusedError`. The list is empty in an ordinary build.
 - `internal/webui/api/websocket_fips.go` supplies the 501 answer.
 - `GODEBUG=fips140=only` makes the runtime refuse an operation that is not
   approved, also in the standard library and in dependencies.
@@ -75,7 +91,9 @@ put the feature behind the tag.
 
 1. Use an approved algorithm if the protocol permits it.
 2. If not, put the feature and its tests behind `//go:build !fips`, give the
-   FIPS build a clear error, and add a row to the table above.
+   FIPS build a clear error, and add a row to the table above. A refused device
+   setting is an entry in `internal/snmppolicy/policy_fips.go`. A test that
+   needs any device takes it from `testsupport.PollableAccess`.
 3. Keep the feature in the ordinary build.
 4. Build and test both configurations:
 
