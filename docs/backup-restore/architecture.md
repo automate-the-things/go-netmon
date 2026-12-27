@@ -10,10 +10,17 @@ copies the volumes, and starts the services that were running. It starts them
 again on every exit path, also after an error or an interruption, unless
 `--keep-stopped` is given. Downtime is the length of the copy.
 
-When services do not start again, the backup is still completed. The command
-then exits with status 1, and its error says that the backup is complete and
-names the services that are down. Start them by hand. The safety backup of a
-restore only warns, `could not start services again`, and the restore continues.
+Three seconds after the start, the backup checks that the services run, so it
+also sees one that exits shortly after its start. This wait is not part of the
+downtime. The backup is completed in every case, but the command exits with
+status 1 when:
+
+- services are down. The error names them; start them by hand.
+- the runtime does not answer the check. The error says that the state of the
+  services is not verified and names them; look with `docker compose ps`.
+
+Both errors give the path of the complete backup. The safety backup of a restore
+only warns in both cases, and the restore continues.
 
 There is no hot mode. A live copy of a Pebble store or of a Prometheus TSDB can
 be corrupt without showing it. Stopping the whole project also gives one
