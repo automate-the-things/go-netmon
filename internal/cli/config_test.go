@@ -547,6 +547,25 @@ func TestConfigExportRefusesTheLinkOfARunningProgram(t *testing.T) {
 
 // TestLeadToTheSameFile uses descriptor links, whose text describes the open
 // file or directory just as that of exe, cwd, root and map_files does.
+func TestDescribesItsTarget(t *testing.T) {
+	dir := t.TempDir()
+	for _, test := range []struct {
+		dir, text string
+		size      int64
+		want      bool
+	}{
+		{dir: dir, text: "/usr/bin/program", size: 16, want: false},
+		{dir: "", text: "program", size: 7, want: false},
+		{dir: dir, text: "/usr/bin/program", size: 0, want: true},
+		{dir: dir, text: "/usr/bin/program", size: 64, want: true},
+		{dir: filepath.Join(dir, "missing"), text: "program", size: 7, want: true},
+	} {
+		if got := describesItsTarget(test.dir, test.text, test.size); got != test.want {
+			t.Errorf("describesItsTarget(%q, %q, %d) = %t, want %t", test.dir, test.text, test.size, got, test.want)
+		}
+	}
+}
+
 func TestLeadToTheSameFile(t *testing.T) {
 	if _, err := os.Stat("/proc/self/fd"); err != nil {
 		t.Skipf("no /proc here: %v", err)
@@ -628,6 +647,64 @@ func TestConfigExportRefusesADeletedDirectory(t *testing.T) {
 		}
 		assertFile(t, file, []byte("old"), 0o644)
 		assertOnlyFile(t, other, "config.tar.gz")
+	}
+}
+
+// chainOfLinks returns the first of count symbolic links, each naming the next
+// and the last one naming end.
+func chainOfLinks(t *testing.T, count int, end string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for i := range count {
+		next := fmt.Sprintf("link-%d", i+1)
+		if i == count-1 {
+			next = end
+		}
+		if err := os.Symlink(next, filepath.Join(dir, fmt.Sprintf("link-%d", i))); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+	}
+	return filepath.Join(dir, "link-0")
+}
+
+// TestConfigExportFollowsALongChainIntoProc covers a chain that is within the
+// limit of links while the links of /proc behind it are not counted.
+func TestConfigExportFollowsALongChainIntoProc(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.tar.gz")
+	for name, path := range procPaths(t, dir, "config.tar.gz") {
+		t.Run(name, func(t *testing.T) {
+			writeOldExport(t, file, 0o644)
+			if err := exportTo(t, chainOfLinks(t, maxExportLinks-1, path)); err != nil {
+				t.Fatalf("config export: %v", err)
+			}
+			assertFile(t, file, configBundleBytes, 0o600)
+			assertOnlyFile(t, dir, "config.tar.gz")
+		})
+	}
+}
+
+// TestConfigExportRefusesAnExecutableLinkHoweverNamed covers the link to a
+// replaced program behind a long chain and named from its own directory.
+func TestConfigExportRefusesAnExecutableLinkHoweverNamed(t *testing.T) {
+	dir := t.TempDir()
+	program := filepath.Join(dir, "program")
+	process := startCopyOfSleep(t, program)
+	if err := os.Remove(program); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	t.Chdir(process)
+	for _, output := range []string{"exe", "./exe", chainOfLinks(t, maxExportLinks-1, process+"/exe")} {
+		if err := exportTo(t, output); !errors.Is(err, errExportLink) {
+			t.Errorf("%s: error = %v, want %v", output, err, errExportLink)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("directory holds %v, want nothing", entries)
 	}
 }
 
