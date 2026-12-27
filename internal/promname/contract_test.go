@@ -248,10 +248,9 @@ func TestQueryBuilderNamesMatchExporter(t *testing.T) {
 			want := samples[tt.instance].Name
 
 			for label, query := range map[string]string{
-				"BuildQuery":            qb.BuildQuery(tt.object),
-				"BuildTableColumnQuery": qb.BuildTableColumnQuery(tt.object),
-				"BuildRateQuery":        qb.BuildRateQuery(tt.object, "5m"),
-				"BuildColumnQuery":      qb.BuildColumnQuery(tt.object, true, true).Expr,
+				"BuildScalarQuery":  qb.BuildScalarQuery(tt.object, true).Expr,
+				"BuildCounterQuery": qb.BuildCounterQuery(tt.object, true, "5m").Expr,
+				"BuildColumnQuery":  qb.BuildColumnQuery(tt.object, true, true).Expr,
 			} {
 				if !strings.Contains(query, want+"{") {
 					t.Errorf("%s = %q, does not select the exporter's metric %q", label, query, want)

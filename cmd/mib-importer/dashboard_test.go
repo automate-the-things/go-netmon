@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -397,9 +398,13 @@ func TestDashboardGenerateAll_Index(t *testing.T) {
 				t.Errorf("dashboardGenerateAll() error = %v, wantErr %v", err, tt.wantErr)
 			}
 
-			index, err := template.NewWriter(outputDir).LoadIndex()
+			data, err := os.ReadFile(filepath.Join(outputDir, "index.json"))
 			if err != nil {
-				t.Fatalf("load the index: %v", err)
+				t.Fatalf("read the index: %v", err)
+			}
+			var index template.Index
+			if err := json.Unmarshal(data, &index); err != nil {
+				t.Fatalf("decode the index: %v", err)
 			}
 			got := make([]string, 0, len(index.Dashboards))
 			for _, entry := range index.Dashboards {
