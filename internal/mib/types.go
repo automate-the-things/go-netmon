@@ -45,24 +45,24 @@ type OIDMetadata struct {
 	UpdatedAt    time.Time         `json:"updated_at"`
 	Tags         map[string]string `json:"tags,omitempty"`
 
-	// NEW: Semantic classification
+	// Semantic classification
 	ObjectClass ObjectClass `json:"object_class"`
 
-	// NEW: Enhanced hierarchy
+	// Enhanced hierarchy
 	TableOID string `json:"table_oid,omitempty"`
 	EntryOID string `json:"entry_oid,omitempty"`
 
-	// NEW: Index identification
+	// Index identification
 	IsIndex  bool   `json:"is_index"`
 	IndexFor string `json:"index_for,omitempty"`
 
-	// NEW: Display metadata
+	// Display metadata
 	DisplayHint string           `json:"display_hint,omitempty"`
 	EnumValues  map[int64]string `json:"enum_values,omitempty"`
 	RangeMin    *int64           `json:"range_min,omitempty"`
 	RangeMax    *int64           `json:"range_max,omitempty"`
 
-	// NEW: Rendering hints
+	// Rendering hints
 	IsChartable   bool   `json:"is_chartable"`
 	IsDisplayable bool   `json:"is_displayable"`
 	ChartType     string `json:"chart_type,omitempty"`
@@ -134,17 +134,6 @@ type TableInfo struct {
 	// with an IMPLIED column.
 	IndexColumns []IndexColumn `json:"index_columns,omitempty"`
 	Implied      bool          `json:"implied,omitempty"`
-}
-
-// PollingProfile defines which OIDs to poll for a device
-type PollingProfile struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Modules     []string `json:"modules"`  // MIB modules to include
-	OIDs        []string `json:"oids"`     // Specific OIDs to poll
-	Tables      []string `json:"tables"`   // Tables to poll
-	Interval    int      `json:"interval"` // Polling interval in seconds
-	Enabled     bool     `json:"enabled"`
 }
 
 // String returns a string representation of OID metadata

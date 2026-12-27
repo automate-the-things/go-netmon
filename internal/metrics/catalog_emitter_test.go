@@ -624,7 +624,8 @@ func TestPublishedMetricsRecordsOnlyWhatReachedPrometheus(t *testing.T) {
 	}))
 	defer server.Close()
 
-	exporter, err := NewPrometheusExporter(server.URL, 1, time.Hour, nil)
+	// Below the batch size, so only the two flushes reach the endpoint.
+	exporter, err := NewPrometheusExporter(server.URL, 1000, time.Hour, nil)
 	if err != nil {
 		t.Fatalf("NewPrometheusExporter: %v", err)
 	}
@@ -633,28 +634,23 @@ func TestPublishedMetricsRecordsOnlyWhatReachedPrometheus(t *testing.T) {
 	published := exporter.publishedMetricNames()
 	ctx := context.Background()
 
-	// A batch that reaches the batch size flushes immediately, and this one
-	// fails.
-	_ = exporter.Export(ctx, []*Sample{
+	if err := exporter.Export(ctx, []*Sample{
 		{Name: "snmp_never_landed", Timestamp: time.Now(), Value: 1},
-	})
+	}); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	if err := exporter.Flush(ctx); err == nil {
+		t.Fatal("Flush reported success while the endpoint was refusing")
+	}
 
 	if got := published.len(); got != 0 {
 		t.Fatalf("published set holds %d names after a failed write, want 0; "+
 			"the catalog would describe a series that never arrived", got)
 	}
 
-	// The retry lands and only now is it published; bounded loop because the first attempt runs on the sender.
-	var flushErr error
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if flushErr = exporter.Flush(ctx); flushErr == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if flushErr != nil {
-		t.Fatalf("Flush after the endpoint recovered: %v", flushErr)
+	// The retry lands and only now is it published.
+	if err := exporter.Flush(ctx); err != nil {
+		t.Fatalf("Flush after the endpoint recovered: %v", err)
 	}
 	if got := published.len(); got != 1 {
 		t.Errorf("published set holds %d names after the write landed, want 1", got)

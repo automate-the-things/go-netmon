@@ -170,9 +170,9 @@ func TestListingsReportReadFailure(t *testing.T) {
 			out, err := s.GetPollableOIDs("")
 			return len(out), err
 		},
-		"GetTableColumns": func(s *Storage) (int, error) {
-			out, err := s.GetTableColumns("1.3.6.1.2.1.2.2")
-			return len(out), err
+		"Count": func(s *Storage) (int, error) {
+			oids, modules, tables, err := s.Count()
+			return oids + modules + tables, err
 		},
 	}
 
@@ -198,6 +198,7 @@ func TestListModuleOIDsReportsIndexScanFailure(t *testing.T) {
 	failReads()
 
 	_, err := store.ListModuleOIDs("SNMPv2-MIB")
+	injected(t, err)
 
 	var indexErr *IndexError
 	if !errors.As(err, &indexErr) {

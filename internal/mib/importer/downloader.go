@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 
 	"golang.org/x/sync/semaphore"
 )
+
+// errNotFound marks a file the server answered 404 for.
+var errNotFound = errors.New("file not on the server")
 
 // Downloader handles MIB file downloads from GitHub
 type Downloader struct {
@@ -31,10 +35,18 @@ func NewDownloader(baseURL string, timeout time.Duration) *Downloader {
 	}
 }
 
-// DownloadAll downloads multiple MIBs concurrently with progress tracking
+// DownloadAll downloads multiple MIBs concurrently with progress tracking.
+//
+// It refuses a MaxConcurrency below 1. When ctx ends early it starts no further
+// download, waits for those in flight, and returns the statistics of what was
+// attempted along with the error.
 func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *DownloadOptions) (*Statistics, error) {
 	if opts == nil {
 		opts = DefaultDownloadOptions()
+	}
+
+	if opts.MaxConcurrency < 1 {
+		return nil, fmt.Errorf("maximum concurrency must be at least 1, got %d", opts.MaxConcurrency)
 	}
 
 	// Ensure output directory exists
@@ -53,38 +65,22 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 	sem := semaphore.NewWeighted(int64(opts.MaxConcurrency))
 	var wg sync.WaitGroup
 
-	// Atomic counters for progress
-	var downloaded, alreadyExists, notFound, failed atomic.Int32
+	var counts progressCounts
 
-	// Channel for progress updates
-	var progressMu sync.Mutex
-	progressTicker := time.NewTicker(time.Second)
-	defer progressTicker.Stop()
+	// listsMu guards stats.FailedMIBs and stats.NotFoundMIBs.
+	var listsMu sync.Mutex
 
+	stopProgress := func() {}
 	if opts.ProgressUpdates {
-		go func() {
-			for range progressTicker.C {
-				d := downloaded.Load()
-				a := alreadyExists.Load()
-				n := notFound.Load()
-				f := failed.Load()
-				total := int32(len(mibs)) // #nosec G115 -- len of an in-memory MIB list, nowhere near 2^31
-				completed := d + a + n + f
-
-				if completed >= total {
-					return
-				}
-
-				fmt.Printf("\rProgress: %d/%d (Downloaded: %d, Exists: %d, Not Found: %d, Failed: %d)",
-					completed, total, d, a, n, f)
-			}
-		}()
+		stopProgress = counts.report(len(mibs))
 	}
 
 	// Download MIBs concurrently
+	var acquireErr error
 	for _, mib := range mibs {
 		if err := sem.Acquire(ctx, 1); err != nil {
-			return stats, fmt.Errorf("failed to acquire semaphore: %w", err)
+			acquireErr = fmt.Errorf("failed to acquire semaphore: %w", err)
+			break
 		}
 
 		wg.Add(1)
@@ -97,7 +93,7 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 			// Check if file already exists
 			if !opts.Overwrite {
 				if _, err := os.Stat(outputPath); err == nil {
-					alreadyExists.Add(1)
+					counts.alreadyExists.Add(1)
 					return
 				}
 			}
@@ -105,25 +101,26 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 			// Try to download the MIB
 			err := d.downloadMIB(ctx, mibName, outputPath)
 			if err != nil {
-				if strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "not found") {
-					notFound.Add(1)
-					progressMu.Lock()
+				if errors.Is(err, errNotFound) {
+					counts.notFound.Add(1)
+					listsMu.Lock()
 					stats.NotFoundMIBs = append(stats.NotFoundMIBs, mibName)
-					progressMu.Unlock()
+					listsMu.Unlock()
 				} else {
-					failed.Add(1)
-					progressMu.Lock()
+					counts.failed.Add(1)
+					listsMu.Lock()
 					stats.FailedMIBs = append(stats.FailedMIBs, fmt.Sprintf("%s: %v", mibName, err))
-					progressMu.Unlock()
+					listsMu.Unlock()
 				}
 				return
 			}
 
-			downloaded.Add(1)
+			counts.downloaded.Add(1)
 		}(mib)
 	}
 
 	wg.Wait()
+	stopProgress()
 
 	// Final progress update
 	if opts.ProgressUpdates {
@@ -131,13 +128,56 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 	}
 
 	// Update final statistics
-	stats.Downloaded = int(downloaded.Load())
-	stats.AlreadyExists = int(alreadyExists.Load())
-	stats.NotFound = int(notFound.Load())
-	stats.Failed = int(failed.Load())
+	stats.Downloaded = int(counts.downloaded.Load())
+	stats.AlreadyExists = int(counts.alreadyExists.Load())
+	stats.NotFound = int(counts.notFound.Load())
+	stats.Failed = int(counts.failed.Load())
 	stats.Duration = time.Since(start)
 
-	return stats, nil
+	return stats, acquireErr
+}
+
+// progressCounts counts the finished downloads by outcome.
+type progressCounts struct {
+	downloaded, alreadyExists, notFound, failed atomic.Int32
+}
+
+// report prints the progress towards total every second until every download
+// has finished or the returned stop is called. stop waits for the printing to end.
+func (c *progressCounts) report(total int) (stop func()) {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+
+			d, a := int(c.downloaded.Load()), int(c.alreadyExists.Load())
+			n, f := int(c.notFound.Load()), int(c.failed.Load())
+			completed := d + a + n + f
+			if completed >= total {
+				return
+			}
+
+			fmt.Printf("\rProgress: %d/%d (Downloaded: %d, Exists: %d, Not Found: %d, Failed: %d)",
+				completed, total, d, a, n, f)
+		}
+	}()
+
+	return func() {
+		close(done)
+		wg.Wait()
+	}
 }
 
 // downloadMIB downloads a single MIB file
@@ -168,7 +208,7 @@ func (d *Downloader) downloadMIB(ctx context.Context, mibName, outputPath string
 		}
 
 		lastErr = err
-		if !strings.Contains(err.Error(), "404") {
+		if !errors.Is(err, errNotFound) {
 			// If it's not a 404, don't try other patterns
 			break
 		}
@@ -192,6 +232,9 @@ func (d *Downloader) downloadFile(ctx context.Context, url, outputPath string) e
 	// outcome is already determined by what was read above.
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("HTTP %s: %w", resp.Status, errNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}
@@ -228,15 +271,4 @@ func (d *Downloader) downloadFile(ctx context.Context, url, outputPath string) e
 	}
 
 	return nil
-}
-
-// DownloadMIB downloads a single MIB file (convenience method)
-func DownloadMIB(ctx context.Context, mibName, baseURL, outputDir string) error {
-	opts := DefaultDownloadOptions()
-	opts.BaseURL = baseURL
-	opts.OutputDir = outputDir
-	opts.ProgressUpdates = false
-
-	d := NewDownloader(baseURL, opts.Timeout)
-	return d.downloadMIB(ctx, mibName, filepath.Join(outputDir, mibName+".my"))
 }

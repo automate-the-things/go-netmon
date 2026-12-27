@@ -155,7 +155,7 @@ sample arrives. A refresh updates rows in place.
 | `BenchmarkFleetStatusPayload` | `internal/webui/api/fleet_page_test.go` |
 | `BenchmarkClientDisconnect` | `internal/webui/websocket/hub_scale_test.go` |
 | `TestAMovingValueIsNeverDelayed`, `TestASettledValueIsAskedAboutLessOften` | `internal/webui/websocket/delta_test.go` |
-| Frames, chart advance, subscription release, refresh | `tests/e2e/tests/{delta-streaming,subscription-teardown,refresh-stability}.spec.ts` |
+| Frames, chart advance, subscription release, refresh | `test/e2e/tests/{delta-streaming,subscription-teardown,refresh-stability}.spec.ts` |
 
 ## Alarms
 

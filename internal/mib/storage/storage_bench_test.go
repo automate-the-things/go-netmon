@@ -120,26 +120,6 @@ func BenchmarkModuleLookup(b *testing.B) {
 	}
 }
 
-// BenchmarkGetMetricColumns measures the web UI's chart-list lookup, including the value copies.
-func BenchmarkGetMetricColumns(b *testing.B) {
-	for _, total := range []int{2000, 29000} {
-		store := benchStore(b, total)
-
-		b.Run(fmt.Sprintf("store=%d", total), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				got, err := store.GetMetricColumns(targetModule)
-				if err != nil {
-					b.Fatalf("GetMetricColumns: %v", err)
-				}
-				if len(got) != targetOIDs {
-					b.Fatalf("got %d objects, want %d", len(got), targetOIDs)
-				}
-			}
-		})
-	}
-}
-
 // BenchmarkGetPollableOIDs measures the call the poller makes per module.
 func BenchmarkGetPollableOIDs(b *testing.B) {
 	for _, total := range []int{2000, 29000} {

@@ -35,7 +35,7 @@ func retryable(err error) bool {
 	return refused.StatusCode >= 500
 }
 
-// minSampleAgeHorizon floors how long a sample may wait to be written.
+// minSampleAgeHorizon is the smallest value sampleAgeHorizon returns.
 const minSampleAgeHorizon = time.Minute
 
 // sampleAgeMultiplier x flushInterval is the horizon when that is the larger.
@@ -48,8 +48,8 @@ const sampleAgeMultiplier = 6
 // from stalling the one sender behind it.
 const sendTimeout = 30 * time.Second
 
-// sampleAgeHorizon is how long a sample may wait to be written, derived from
-// how often writing is attempted.
+// sampleAgeHorizon is the greatest age, by its own timestamp, at which a queued
+// sample is still written. It is derived from how often writing is attempted.
 func sampleAgeHorizon(flushInterval time.Duration) time.Duration {
 	horizon := flushInterval * sampleAgeMultiplier
 	if horizon < minSampleAgeHorizon {
@@ -58,18 +58,26 @@ func sampleAgeHorizon(flushInterval time.Duration) time.Duration {
 	return horizon
 }
 
+// detachLocked empties the buffer into a batch for the queue, or returns nil when nothing is buffered; caller holds bufferLock.
+func (e *PrometheusExporter) detachLocked() *pending {
+	if len(e.buffer) == 0 {
+		return nil
+	}
+	batch := &pending{samples: e.buffer}
+	e.buffer = nil
+	return batch
+}
+
 // submit hands the buffer to the sender without waiting and always wakes it, so refused batches are retried each interval.
 func (e *PrometheusExporter) submit() {
 	e.bufferLock.Lock()
-	handed := len(e.buffer) > 0
-	if handed {
-		batch := e.buffer
-		e.buffer = nil
-		e.enqueue(&pending{samples: batch})
+	batch := e.detachLocked()
+	if batch != nil {
+		e.enqueue(batch)
 	}
 	e.bufferLock.Unlock()
 
-	if !handed {
+	if batch == nil {
 		e.signal()
 	}
 	e.publishBacklog()
@@ -124,7 +132,7 @@ func (p *pending) finishBarrier() {
 	p.finish(&DroppedError{Samples: total, Reason: reason})
 }
 
-// enqueue hands a batch to the sender without blocking on the network and reports whether it was accepted.
+// enqueue hands a batch to the sender without blocking on the network.
 func (e *PrometheusExporter) enqueue(batch *pending) {
 	e.enqueueAll(batch)
 }
@@ -446,7 +454,7 @@ func (e *PrometheusExporter) sender() {
 			e.drain()
 		case <-e.stopChan:
 			// One last attempt at whatever is queued, bounded by Close's deadline.
-			e.drainUntil(time.Time{})
+			e.drain()
 
 			// Whatever survives is discarded and reported, including after a retryable refusal.
 			e.giveUp()
@@ -517,23 +525,12 @@ func (e *PrometheusExporter) writeCatalog(entry *pending) {
 	entry.finish(err)
 }
 
-// drain writes queued batches until the queue is empty or one is refused.
+// drain writes queued batches until the queue is empty, one is refused, or the
+// shutdown deadline passes.
 func (e *PrometheusExporter) drain() {
-	e.drainUntil(time.Time{})
-}
-
-// drainUntil is drain with a deadline. A zero deadline means no bound, which is
-// the ordinary case: the sender is not in anyone's way.
-func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 	for {
-		// The shutdown deadline also bounds a drain already running.
-		if at := e.shutdownAt.Load(); at != 0 {
-			if closing := time.Unix(0, at); deadline.IsZero() || closing.Before(deadline) {
-				deadline = closing
-			}
-		}
-
-		if !deadline.IsZero() && !e.now().Before(deadline) {
+		// Read each time round, so Close also bounds a drain already running.
+		if at := e.shutdownAt.Load(); at != 0 && !e.now().Before(time.Unix(0, at)) {
 			e.giveUp()
 			return
 		}
@@ -607,7 +604,7 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 
 			log.Printf("[metrics] ERROR: discarding %d sample(s) %s refused for a reason that cannot be retried: %v",
 				len(batch.samples), e.remoteWriteURL, err)
-			_ = e.recordFailure(len(batch.samples), err)
+			e.recordFailure(len(batch.samples), err)
 			batch.finish(err)
 			continue
 		}
@@ -620,7 +617,7 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 		e.queueMu.Unlock()
 
 		e.publishBacklog()
-		_ = e.recordFailure(len(batch.samples), err)
+		e.recordFailure(len(batch.samples), err)
 		batch.finish(err)
 		if released > 0 {
 			log.Printf("[metrics] %d caller(s) waiting behind the refused batch were told it failed", released)
