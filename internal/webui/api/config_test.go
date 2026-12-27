@@ -133,7 +133,7 @@ func (f *configFixture) seed(t *testing.T) {
 	if err := f.records.AssignMIBToProfile(ctx, profile.ID, sensorID); err != nil {
 		t.Fatalf("AssignMIBToProfile: %v", err)
 	}
-	if err := f.records.SetProfileMIBAssignment(ctx, profile.ID, sensorID,
+	if err := f.records.SetProfileMIBAssignment(profile.ID, sensorID,
 		webuistorage.MIBAssignment{
 			Enabled: true, IncludeNames: []string{"^testSensor"}, MaxOIDs: 25,
 		}); err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // TableIndexCache holds the MIB-derived metadata that names and labels the
@@ -290,7 +291,7 @@ func (c *TableIndexCache) tableInfoFor(oid *mib.OIDMetadata) *TableIndexInfo {
 
 	tableInfo := &TableIndexInfo{
 		TableOID:     oid.Parent, // Parent of entry is the table
-		EntryOID:     normalizeOID(entryOID),
+		EntryOID:     snmpoid.DotOID(entryOID),
 		IndexNames:   oid.Index,
 		IndexOIDs:    make([]string, len(oid.Index)),
 		IndexTypes:   make([]string, len(oid.Index)),
@@ -368,7 +369,7 @@ func extractColumnID(columnOID, entryOID string) string {
 // and the index parts, and reports false for an OID that is not below the
 // entry. A column OID without a row has no index parts.
 func splitInstanceOID(oid, entryOID string) (string, []string, bool) {
-	suffix, below := strings.CutPrefix(normalizeOID(oid), normalizeOID(entryOID)+".")
+	suffix, below := strings.CutPrefix(snmpoid.DotOID(oid), snmpoid.DotOID(entryOID)+".")
 	if !below {
 		return "", nil, false
 	}
@@ -719,14 +720,6 @@ func formatIPv6(octets []string) string {
 		words[i] = fmt.Sprintf("%x", word)
 	}
 	return strings.Join(words, ":")
-}
-
-// normalizeOID ensures OID has consistent format (with leading dot)
-func normalizeOID(oid string) string {
-	if !strings.HasPrefix(oid, ".") {
-		return "." + oid
-	}
-	return oid
 }
 
 // ConvertStatusColumnsToInfoMetrics creates info metrics for status columns (both string and enum).

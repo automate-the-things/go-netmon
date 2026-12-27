@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 	"github.com/jeremyhahn/go-netmon/pkg/client"
 )
 
@@ -236,7 +237,7 @@ func TestNewOIDIndexKeepsTheFirstRowDefinition(t *testing.T) {
 		{OID: ifEntryOID, Name: "ifEntryClone", Index: []string{"somethingElse"}},
 	})
 
-	got := index.indexColumns[strings.TrimPrefix(ifEntryOID, ".")]
+	got := index.indexColumns[snmpoid.TrimOID(ifEntryOID)]
 	if len(got) != 1 || got[0] != "ifIndex" {
 		t.Errorf("index columns = %v, want the first definition [ifIndex]", got)
 	}
