@@ -183,7 +183,7 @@ type configState struct {
 	mibNameByID map[int64]string
 	mibIDByName map[string]int64
 
-	profileNameByID map[string]int64
+	profileIDByName map[string]int64
 
 	deviceMIBs     map[int64]map[int64]MIBAssignment
 	profileMIBs    map[int64]map[int64]MIBAssignment
@@ -196,7 +196,7 @@ func (s *Storage) readConfigState() (*configState, error) {
 	state := &configState{
 		mibNameByID:     make(map[int64]string),
 		mibIDByName:     make(map[string]int64),
-		profileNameByID: make(map[string]int64),
+		profileIDByName: make(map[string]int64),
 		deviceMIBs:      make(map[int64]map[int64]MIBAssignment),
 		profileMIBs:     make(map[int64]map[int64]MIBAssignment),
 		deviceProfiles:  make(map[int64][]int64),
@@ -217,7 +217,7 @@ func (s *Storage) readConfigState() (*configState, error) {
 		state.mibIDByName[m.Name] = m.ID
 	}
 	for _, p := range state.profiles {
-		state.profileNameByID[p.Name] = p.ID
+		state.profileIDByName[p.Name] = p.ID
 	}
 
 	if err := s.readJoinAssignments(PrefixDevMIB, state.deviceMIBs); err != nil {
@@ -443,6 +443,8 @@ func copyInterval(interval *int) *int {
 	return &value
 }
 
+// copyFlag copies a device's optional enabled flag so the document cannot alias
+// a stored record.
 func copyFlag(flag *bool) *bool {
 	if flag == nil {
 		return nil
