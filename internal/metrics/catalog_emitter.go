@@ -218,7 +218,7 @@ func (e *CatalogEmitter) render() ([]*Sample, catalogStats) {
 
 	// Derived families are described by the collector rather than by any MIB,
 	// so they are indexed here rather than swept from the store.
-	derived := make(map[string]*CatalogEntry, len(sensorUnitSuffixes)+1)
+	derived := make(map[string]*CatalogEntry, len(sensorUnits)+1)
 	for _, entry := range derivedCatalogEntries() {
 		derived[entry.Metric] = entry
 	}

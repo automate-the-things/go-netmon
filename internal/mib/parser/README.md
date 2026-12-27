@@ -108,9 +108,9 @@ object. The web UI chooses its panel types separately, in
 |---|---|
 | `make test-parser` | the package tests |
 | `make test-parser-enhanced` | the classification tests |
-| `make integration-test-parser` | the package tests with the integration tests |
-| `make integration-test-parser-cisco-bgp` | the check that no `CISCO-BGP4-MIB` object has an empty OID |
-| `make integration-test-parser-critical` | the integration test of the critical modules |
+| `make integration-test-mibs` | the package tests with the integration tests, which read `mibs/`; `RUN=<pattern>` narrows them |
+| `make integration-test-mibs RUN=TestIntegration_CISCO_BGP4_MIB_NoEmptyOIDs` | the check that no `CISCO-BGP4-MIB` object has an empty OID |
+| `make integration-test-mibs RUN=TestIntegration_CriticalMIBs` | the integration test of the critical modules |
 | `make bench-parser` | the benchmarks |
 | `make bench-parser-integration` | the benchmarks with the integration benchmarks |
 | `make coverage-parser` | the coverage report |
@@ -120,7 +120,8 @@ The unit tests read `mibs/standard` from the repository, and some read every MIB
 directory. The integration tests have the `integration` build tag and parse real
 modules, among them each one in `mibs/asr1001`, with every MIB directory on the
 search path (`allMIBDirs`). A shorter path does not fail the parse: objects whose
-imports are missing are lost or have no type.
+imports are missing are lost or have no type. When a test reports such objects,
+look first for a directory missing from the search path.
 
 The MIB files are part of the repository, so a missing one fails a test. Tests do
 not skip.
@@ -128,7 +129,7 @@ not skip.
 To print the first `CISCO-BGP4-MIB` objects with their main fields:
 
 ```bash
-go test -v -tags=integration -run TestIntegration_DetailedOIDDump ./internal/mib/parser/
+make integration-test-mibs RUN=TestIntegration_DetailedOIDDump
 ```
 
 ## See also
