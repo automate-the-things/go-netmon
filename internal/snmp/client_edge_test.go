@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/gosnmp/gosnmp"
-
-	"github.com/jeremyhahn/go-netmon/internal/config"
 )
 
 // TestNewClientRejectsUnparseablePort covers the address the port parser
@@ -18,12 +16,7 @@ import (
 func TestNewClientRejectsUnparseablePort(t *testing.T) {
 	for _, address := range []string{"127.0.0.1:snmp", "127.0.0.1:70000", "127.0.0.1:-1"} {
 		t.Run(address, func(t *testing.T) {
-			_, err := NewClient(&config.Device{
-				Name:        "bad-port",
-				Address:     address,
-				SNMPVersion: "2c",
-				Community:   "public",
-			}, agentTimeout, 0)
+			_, err := NewClient(pollableDevice("bad-port", address), agentTimeout, 0)
 
 			if err == nil {
 				t.Fatalf("NewClient accepted address %q", address)
@@ -38,12 +31,7 @@ func TestNewClientRejectsUnparseablePort(t *testing.T) {
 // TestNewClientDefaultsToPort161 pins the fallback for an address given as a
 // bare host, which is how devices are usually configured.
 func TestNewClientDefaultsToPort161(t *testing.T) {
-	client, err := NewClient(&config.Device{
-		Name:        "bare-host",
-		Address:     "198.51.100.101",
-		SNMPVersion: "2c",
-		Community:   "public",
-	}, agentTimeout, 0)
+	client, err := NewClient(pollableDevice("bare-host", "198.51.100.101"), agentTimeout, 0)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}

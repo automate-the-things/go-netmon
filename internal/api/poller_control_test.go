@@ -10,6 +10,7 @@ import (
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/poller"
+	"github.com/jeremyhahn/go-netmon/internal/testsupport"
 )
 
 func getTestConfig() *config.Config {
@@ -53,16 +54,11 @@ func TestHandleRegisterDevice(t *testing.T) {
 		checkResponse  func(*testing.T, *httptest.ResponseRecorder)
 	}{
 		{
-			name: "Valid SNMPv2c device",
-			request: RegisterDeviceRequest{
-				Name:         "test-router-01",
-				Address:      "198.51.100.252",
-				SNMPVersion:  "2c",
-				Community:    "public",
-				PollInterval: 30,
-				Enabled:      true,
-				Profile:      "default",
-			},
+			name: "Valid device",
+			request: pollableRequest("test-router-01", "198.51.100.252", func(r *RegisterDeviceRequest) {
+				r.PollInterval = 30
+				r.Profile = "default"
+			}),
 			expectedStatus: http.StatusCreated,
 			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
 				var resp DeviceResponse
@@ -78,8 +74,8 @@ func TestHandleRegisterDevice(t *testing.T) {
 					t.Errorf("Expected address '198.51.100.252', got '%s'", resp.Address)
 				}
 
-				if resp.SNMPVersion != "2c" {
-					t.Errorf("Expected SNMP version '2c', got '%s'", resp.SNMPVersion)
+				if want := testsupport.PollableAccess().SNMPVersion; resp.SNMPVersion != want {
+					t.Errorf("Expected SNMP version '%s', got '%s'", want, resp.SNMPVersion)
 				}
 
 				if resp.PollInterval != 30 {
@@ -92,30 +88,13 @@ func TestHandleRegisterDevice(t *testing.T) {
 			},
 		},
 		{
-			name: "Invalid device - missing name",
-			request: RegisterDeviceRequest{
-				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
-				Community:   "public",
-			},
+			name:           "Invalid device - missing name",
+			request:        pollableRequest("", "203.0.113.1", nil),
 			expectedStatus: http.StatusBadRequest,
 		},
 		{
-			name: "Invalid device - missing address",
-			request: RegisterDeviceRequest{
-				Name:        "test-device",
-				SNMPVersion: "2c",
-				Community:   "public",
-			},
-			expectedStatus: http.StatusBadRequest,
-		},
-		{
-			name: "Invalid device - missing community for SNMPv2c",
-			request: RegisterDeviceRequest{
-				Name:        "test-device",
-				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
-			},
+			name:           "Invalid device - missing address",
+			request:        pollableRequest("test-device", "", nil),
 			expectedStatus: http.StatusBadRequest,
 		},
 	}
@@ -160,20 +139,14 @@ func TestHandleListDevices_ReturnsCompleteDeviceDetails(t *testing.T) {
 	ctx := context.Background()
 
 	// Add a test device with all fields populated
-	testDevice := &config.Device{
-		Name:         "core-01",
-		Address:      "198.51.100.252",
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 30,
-		Enabled:      true,
-		Profile:      "default",
-		Tags: map[string]string{
-			"site": "datacenter-1",
-			"role": "core-router",
-		},
-		Modules: []string{"IF-MIB", "SNMPv2-MIB"},
+	testDevice := pollableDevice("core-01", "198.51.100.252")
+	testDevice.PollInterval = 30
+	testDevice.Profile = "default"
+	testDevice.Tags = map[string]string{
+		"site": "datacenter-1",
+		"role": "core-router",
 	}
+	testDevice.Modules = []string{"IF-MIB", "SNMPv2-MIB"}
 
 	err := p.AddDevice(ctx, testDevice)
 	if err != nil {
@@ -219,8 +192,9 @@ func TestHandleListDevices_ReturnsCompleteDeviceDetails(t *testing.T) {
 		t.Errorf("BUG: Expected address '198.51.100.252', got '%s' (address field was empty before fix)", device.Address)
 	}
 
-	if device.SNMPVersion != "2c" {
-		t.Errorf("BUG: Expected SNMP version '2c', got '%s' (snmp_version field was empty before fix)", device.SNMPVersion)
+	if device.SNMPVersion != testDevice.SNMPVersion {
+		t.Errorf("BUG: Expected SNMP version '%s', got '%s' (snmp_version field was empty before fix)",
+			testDevice.SNMPVersion, device.SNMPVersion)
 	}
 
 	if device.PollInterval != 30 {
@@ -259,31 +233,20 @@ func TestHandleListDevices_MultipleDevices(t *testing.T) {
 	ctx := context.Background()
 
 	// Add multiple devices with different configurations
+	router := pollableDevice("router-01", "198.51.100.101")
+	router.Profile = "cisco"
+	switch01 := pollableDevice("switch-01", "198.51.100.102")
+	switch01.PollInterval = 45
+	switch01.Profile = "interfaces"
 	devices := []*config.Device{
-		{
-			Name:         "router-01",
-			Address:      "198.51.100.101",
-			SNMPVersion:  "2c",
-			Community:    "public",
-			PollInterval: 60,
-			Enabled:      true,
-			Profile:      "cisco",
-		},
-		{
-			Name:         "switch-01",
-			Address:      "198.51.100.102",
-			SNMPVersion:  "2c",
-			Community:    "public",
-			PollInterval: 45,
-			Enabled:      true,
-			Profile:      "interfaces",
-		},
+		router,
+		switch01,
 		{
 			Name:         "server-01",
 			Address:      "198.51.100.103",
 			SNMPVersion:  "3",
 			Username:     "admin",
-			AuthProtocol: "SHA",
+			AuthProtocol: "SHA256",
 			AuthPassword: "authpass",
 			PrivProtocol: "AES",
 			PrivPassword: "privpass",
@@ -400,13 +363,7 @@ func TestHandleRemoveDevice(t *testing.T) {
 	ctx := context.Background()
 
 	// Add a device
-	device := &config.Device{
-		Name:        "remove-test",
-		Address:     "203.0.113.100",
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+	device := pollableDevice("remove-test", "203.0.113.100")
 
 	err := p.AddDevice(ctx, device)
 	if err != nil {

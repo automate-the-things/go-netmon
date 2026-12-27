@@ -317,16 +317,7 @@ func TestApplyConfiguration_Success(t *testing.T) {
 	// deferred p.Stop() above on a real network timeout.
 	syncConfig := &ConfigResponse{
 		Devices: []DeviceConfig{
-			{
-				Name:         "test-device",
-				Address:      unreachableSNMPAddress(t),
-				SNMPVersion:  "2c",
-				Community:    "public",
-				PollInterval: 30,
-				Enabled:      true,
-				Profile:      "default",
-				Modules:      []string{"SNMPv2-MIB"},
-			},
+			pollableDeviceConfig("test-device", unreachableSNMPAddress(t), func(d *DeviceConfig) { d.Modules = []string{"SNMPv2-MIB"} }),
 		},
 		Version: 12345,
 	}
@@ -371,15 +362,7 @@ func TestApplyConfiguration_SkipsDisabledDevices(t *testing.T) {
 	// Create sync config with disabled device
 	syncConfig := &ConfigResponse{
 		Devices: []DeviceConfig{
-			{
-				Name:         "disabled-device",
-				Address:      "203.0.113.1:161",
-				SNMPVersion:  "2c",
-				Community:    "public",
-				PollInterval: 30,
-				Enabled:      false, // Disabled
-				Profile:      "default",
-			},
+			pollableDeviceConfig("disabled-device", "203.0.113.1:161", func(d *DeviceConfig) { d.Enabled = false }),
 		},
 		Version: 12345,
 	}
@@ -420,15 +403,7 @@ func TestApplyConfiguration_InvalidDevice(t *testing.T) {
 	// Create sync config with invalid device (missing name)
 	syncConfig := &ConfigResponse{
 		Devices: []DeviceConfig{
-			{
-				Name:         "", // Invalid: empty name
-				Address:      "203.0.113.1:161",
-				SNMPVersion:  "2c",
-				Community:    "public",
-				PollInterval: 30,
-				Enabled:      true,
-				Profile:      "default",
-			},
+			pollableDeviceConfig("", "203.0.113.1:161", nil),
 		},
 		Version: 12345,
 	}

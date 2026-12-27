@@ -108,11 +108,13 @@ gonetmon_device_unreachable == 1
 
 ## SNMP versions
 
-| Version | Configuration value | Requires |
-|---|---|---|
-| SNMPv1 | `1` | `community` |
-| SNMPv2c | `2c` | `community` |
-| SNMPv3 | `3` | `username` |
+| Version | Configuration value | Requires | FIPS build |
+|---|---|---|---|
+| SNMPv1 | `1` | `community` | refused |
+| SNMPv2c | `2c` | `community` | refused |
+| SNMPv3 | `3` | `username` | accepted |
+
+A refused device is never polled; see [FIPS 140-3](../fips/engineering.md).
 
 The transport is UDP, port 161 unless the address carries one.
 
