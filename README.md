@@ -185,7 +185,7 @@ address or service URL is taken from the first of these that sets it:
 ## Development
 
 ```sh
-make install-tools      # golangci-lint, at the version the checks use
+make install-tools      # golangci-lint, at the version the checks use, and govulncheck
 make build-all          # all five binaries into ./bin
 make test               # unit tests with the race detector; no Docker needed
 make integration-test   # integration suite; needs Docker with the Compose plugin

@@ -3,7 +3,9 @@
 `scripts/deploy.sh --host <host>` builds the binaries, stages them with the MIBs, the
 configuration, the alert rules and the unit files, ships the lot over SSH and
 runs `install.sh` on the far side. `make deploy HOST=<host>` runs it with
-`--with-prometheus`.
+`--with-prometheus`. With `--no-start` it installs and enables the units and
+starts nothing. Services that already run keep the old binaries until they are
+restarted.
 
 To install from a published release instead of a checkout, see
 [docs/deployment/user.md](../docs/deployment/user.md#8-installing-a-release):
