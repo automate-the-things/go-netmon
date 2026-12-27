@@ -284,7 +284,7 @@ func TestCatalogEmitterStartsImmediatelyAndStops(t *testing.T) {
 
 	emitter.Start(context.Background())
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for len(exporter.samples()) == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}

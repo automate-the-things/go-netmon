@@ -243,7 +243,7 @@ func TestAnOutageIsRetriedUntilItRecovers(t *testing.T) {
 	}
 
 	// Well past the three attempts the old rule allowed.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for requests.Load() < 6 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -294,7 +294,7 @@ func TestAQueuedBatchIsRetriedWithoutNewSamples(t *testing.T) {
 
 	// Wait for the first refusal, then recover the endpoint and produce nothing
 	// further. Only the tick can drive the retry.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for requests.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -442,6 +442,21 @@ func TestExportQueuesWithoutReleasingTheBuffer(t *testing.T) {
 		exporter.queueMu.Unlock()
 		t.Fatal("Export finished while the queue was held: it did not enqueue at all")
 	case <-time.After(100 * time.Millisecond):
+	}
+
+	// A slow machine may not have started the first Export yet.
+	bufferHeld := func() bool {
+		if exporter.bufferLock.TryLock() {
+			exporter.bufferLock.Unlock()
+			return false
+		}
+		return true
+	}
+	waitFor(bufferHeld)
+	if !bufferHeld() {
+		exporter.queueMu.Unlock()
+		<-queuing
+		t.Fatal("the first Export does not hold the buffer while it is queueing")
 	}
 
 	// The first Export is inside enqueue, waiting for queueMu. The buffer must
