@@ -33,6 +33,8 @@ The command also refuses these targets and writes nothing:
 - a path through such a link to a directory, for example `/proc/<pid>/cwd/FILE`
   after the directory was deleted, or `/proc/<pid>/root/FILE` when that process
   has another root directory
+- a symbolic link that the system does not let you follow, for example one of
+  another user in a shared directory such as `/tmp`
 
 The command refuses to write an archive to a terminal. Without `--output` the
 output is the payload, and `--json` has no effect. With `--output` the command

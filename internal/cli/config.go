@@ -158,6 +158,9 @@ const maxExportLinks = 40
 // replaced, such as /proc/self/exe.
 var errExportLink = errors.New("the link does not give the path of the file it opens")
 
+// statLink asks the kernel to follow a link. A test replaces it.
+var statLink = os.Stat
+
 // writeExport writes an export to path. A regular file is replaced as a whole,
 // so it has exportFileMode from its first byte and a failed write keeps the old
 // one. Anything else, such as a pipe or /dev/stdout, is written through.
@@ -198,6 +201,9 @@ func exportTarget(path string) (target string, replace bool, err error) {
 		if info.Mode()&fs.ModeSymlink == 0 {
 			return target, info.Mode().IsRegular(), nil
 		}
+		if followErr := mayFollow(dir, name); followErr != nil {
+			return "", false, followErr
+		}
 
 		link, linkErr := os.Readlink(target)
 		if linkErr != nil {
@@ -214,6 +220,24 @@ func exportTarget(path string) (target string, replace bool, err error) {
 		target = link
 	}
 	return "", false, &fs.PathError{Op: "open", Path: path, Err: syscall.ELOOP}
+}
+
+// mayFollow returns the error with which the kernel refuses to follow the link
+// name in dir, for example because of fs.protected_symlinks. The kernel decides
+// about this link before any behind it. exportTarget itself finds what is wrong
+// behind it: a missing file, a file in place of a directory, too many links.
+func mayFollow(dir, name string) error {
+	// The links in dir count towards the kernel's limit, and beyond it the
+	// kernel does not reach name.
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	_, err = statLink(filepath.Join(resolved, name))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+		return nil
+	}
+	return err
 }
 
 // isDescriptorDir reports whether the entries of dir are the open descriptors
@@ -344,7 +368,7 @@ func exportPathError(path string, err error) error {
 		return err
 	}
 	op := pathErr.Op
-	if op == "lstat" || op == "readlink" {
+	if op == "lstat" || op == "stat" || op == "readlink" {
 		op = "open"
 	}
 	return &fs.PathError{Op: op, Path: path, Err: pathErr.Err}
