@@ -1,6 +1,6 @@
 # Reading the export counters
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The collector writes samples to Prometheus by remote write. These metrics say
@@ -28,8 +28,9 @@ not have the counter.
 
 ### Batches and samples
 
-`gonetmon_exports_total{status}` counts batches. One batch can take several
-requests. A batch whose samples were all dropped before the send is not counted.
+`gonetmon_exports_total{status}` counts attempts to send a batch. One attempt can
+take several requests, and a batch that is retried counts as `error` at each failed
+attempt. A batch whose samples were all dropped before the send is not counted.
 `gonetmon_export_dropped_samples_total` counts samples. Do not divide one by the
 other.
 
@@ -73,8 +74,8 @@ EXPECT_SHA256=$(sha256sum bin/go-netmon | awk '{print $1}') \
   scripts/measure-export-health.sh edit
 ```
 
-`edit` assigns a MIB to a device, switches the assignment on and off six times,
-and deletes it. **Choose a MIB that the device does not have**: the last step
+`edit` assigns a MIB to a device, switches the assignment six times, on and off
+in turn, and deletes it. **Choose a MIB that the device does not have**: the last step
 deletes the assignment, also one that was there before.
 
 | Variable | Default |
