@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -31,9 +32,15 @@ func (b *syncBuffer) String() string {
 func captureLog(t *testing.T) *syncBuffer {
 	t.Helper()
 	buf := &syncBuffer{}
-	previous := log.Writer()
+	previous, flags, logger := log.Writer(), log.Flags(), slog.Default()
 	log.SetOutput(buf)
-	t.Cleanup(func() { log.SetOutput(previous) })
+	t.Cleanup(func() {
+		// A test can replace the default logger as well.
+		slog.SetDefault(logger)
+		slog.SetLogLoggerLevel(slog.LevelInfo)
+		log.SetOutput(previous)
+		log.SetFlags(flags)
+	})
 	return buf
 }
 
