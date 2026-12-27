@@ -8,3 +8,4 @@
 - **mibs**: A MIB store that cannot be read is reported when a device's profile is applied, instead of looking like a profile with no objects. ([#36](../../issues/36))
 - **mibs**: A module of which some objects could not be stored is reported as failed and loaded again on the next request, instead of being recorded as complete. ([#36](../../issues/36))
 - **mibs**: Closing a MIB store, or failing to open one, releases its block cache of up to 64 MB instead of holding it. ([#36](../../issues/36))
+- **mibs**: The columns of a table that `max_oids` leaves out are shown as `capped-by-max-oids`, instead of as covered by a table walk that does not happen. ([#36](../../issues/36))

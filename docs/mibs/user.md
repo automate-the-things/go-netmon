@@ -113,7 +113,7 @@ reads a listed module again only if its file has changed.
 | Import works, but there are no objects | An imported module is missing. Run `netmon mib validate`, import what is missing, then import again with `--update` |
 | Values show as bare numbers, without labels or units | A module that defines types is missing. Import it, restart the web UI, then import the module again with `--update` |
 | A device polls less than you assigned | Check `gonetmon_mib_module_load_failures_total` on the poller's metrics endpoint. It names the device and the module. Make sure the file is in one of the poller's MIB directories and is named after its module. After the first import on a new Docker install, restart the poller |
-| One object is not polled | The device's MIB page in the web UI gives the reason. An object must be readable and current, and pass the assignment's filters |
+| One object is not polled | The device's MIB page in the web UI gives the reason. An object must be readable and current, and pass the assignment's filters. `capped-by-max-oids` means the assignment's maximum number of objects was reached first: raise it, or exclude objects you do not need |
 | Metrics have names like `snmp__1_3_6_1_...` | No loaded module describes those values. Import and assign the module that does |
 | Many MIBs are missing after a Cisco download | Read `missing-mibs.txt` in the output directory. Some MIBs are not public. Names are requested in upper case, so download a module with a mixed-case name by hand |
 | Downloads fail with network errors | Check that the base URL is reachable, and lower `--concurrency` |
