@@ -85,13 +85,3 @@ func (p *publishedMetrics) snapshot() []string {
 	sort.Strings(names)
 	return names
 }
-
-// len reports how many distinct metric names are currently published.
-func (p *publishedMetrics) len() int {
-	if p == nil {
-		return 0
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.lastSeen)
-}
