@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 
 	"github.com/gosnmp/gosnmp"
+
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // A real SNMPv2c agent on a loopback UDP socket, for tests of the SNMP client and poller.
@@ -145,7 +147,7 @@ func (a *SNMPAgent) SilenceSubtree(oid string) {
 		a.silentSubtree.Store(nil)
 		return
 	}
-	root := normalizeOID(oid)
+	root := snmpoid.TrimOID(oid)
 	a.silentSubtree.Store(&root)
 }
 
@@ -156,7 +158,7 @@ func (a *SNMPAgent) silencedBy(request *gosnmp.SnmpPacket) bool {
 		return false
 	}
 	for _, variable := range request.Variables {
-		name := normalizeOID(variable.Name)
+		name := snmpoid.TrimOID(variable.Name)
 		if name == *root || strings.HasPrefix(name, *root+".") {
 			return true
 		}
@@ -278,7 +280,7 @@ func (a *SNMPAgent) get(requested []gosnmp.SnmpPDU) []gosnmp.SnmpPDU {
 			continue
 		}
 		out = append(out, gosnmp.SnmpPDU{
-			Name: normalizeOID(want.Name),
+			Name: snmpoid.TrimOID(want.Name),
 			Type: gosnmp.NoSuchObject,
 		})
 	}
@@ -326,7 +328,7 @@ func (a *SNMPAgent) getBulk(request *gosnmp.SnmpPacket) []gosnmp.SnmpPDU {
 // successor returns the first served object after oid, or an endOfMibView
 // marker once the walk has run off the end of the subtree.
 func (a *SNMPAgent) successor(oid string) gosnmp.SnmpPDU {
-	target := normalizeOID(oid)
+	target := snmpoid.TrimOID(oid)
 	for _, entry := range a.mib {
 		if oidLess(target, entry.Name) {
 			return entry
@@ -337,9 +339,9 @@ func (a *SNMPAgent) successor(oid string) gosnmp.SnmpPDU {
 
 // lookup finds the object named oid exactly.
 func (a *SNMPAgent) lookup(oid string) (gosnmp.SnmpPDU, bool) {
-	target := normalizeOID(oid)
+	target := snmpoid.TrimOID(oid)
 	for _, entry := range a.mib {
-		if normalizeOID(entry.Name) == target {
+		if snmpoid.TrimOID(entry.Name) == target {
 			return entry, true
 		}
 	}
@@ -366,18 +368,12 @@ func TimeTicks(oid string, value uint32) gosnmp.SnmpPDU {
 	return gosnmp.SnmpPDU{Name: oid, Type: gosnmp.TimeTicks, Value: value}
 }
 
-// normalizeOID strips the leading dot gosnmp puts on decoded names so that
-// dotted and undotted forms of the same OID compare equal.
-func normalizeOID(oid string) string {
-	return strings.TrimPrefix(oid, ".")
-}
-
 // oidLess reports whether a sorts before b in SNMP lexicographic order, which
 // compares sub-identifiers numerically rather than as text: 1.3.6.1.2.1.1.10
 // follows 1.3.6.1.2.1.1.9, where a string comparison would put it first.
 func oidLess(a, b string) bool {
-	as := strings.Split(normalizeOID(a), ".")
-	bs := strings.Split(normalizeOID(b), ".")
+	as := strings.Split(snmpoid.TrimOID(a), ".")
+	bs := strings.Split(snmpoid.TrimOID(b), ".")
 
 	for i := 0; i < len(as) && i < len(bs); i++ {
 		av, aErr := strconv.Atoi(as[i])
