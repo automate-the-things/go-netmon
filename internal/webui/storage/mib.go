@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -274,9 +275,7 @@ func (s *Storage) DeleteMIB(ctx context.Context, id int64) error {
 		return fmt.Errorf("failed to find profile-MIB associations: %w", err)
 	}
 
-	keys := []string{string(key), PrefixNameIndex + "mib:" + m.Name}
-	keys = append(keys, devMIBKeys...)
-	keys = append(keys, profMIBKeys...)
+	keys := slices.Concat([]string{string(key), PrefixNameIndex + "mib:" + m.Name}, devMIBKeys, profMIBKeys)
 	if err := s.deleteKeys(keys); err != nil {
 		return fmt.Errorf("failed to delete MIB: %w", err)
 	}
