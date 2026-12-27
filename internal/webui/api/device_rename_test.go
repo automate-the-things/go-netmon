@@ -341,6 +341,65 @@ func TestADeviceWriteGivesUpWaitingForABusyName(t *testing.T) {
 	}
 }
 
+// slowPoller answers a removal and an update late and, as the poller does, installs no worker for a caller that gave up.
+type slowPoller struct {
+	*workerPoller
+	removal, update time.Duration
+}
+
+func (p *slowPoller) RemoveDevice(ctx context.Context, name string) error {
+	// The poller stops the worker whether or not its caller waits for the answer.
+	if err := p.workerPoller.RemoveDevice(ctx, name); err != nil {
+		return err
+	}
+	return waitFor(ctx, p.removal)
+}
+
+func (p *slowPoller) UpdateDevice(
+	ctx context.Context, d *storage.Device, mibNames []string, filters map[string]config.ModuleFilter,
+) error {
+	if err := waitFor(ctx, p.update); err != nil {
+		return err
+	}
+	return p.workerPoller.UpdateDevice(ctx, d, mibNames, filters)
+}
+
+// waitFor waits for d, or fails when ctx ends first.
+func waitFor(ctx context.Context, d time.Duration) error {
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// TestAContendedRenameStillPushesTheNewName: a long wait for the name and a slow removal leave the push enough time.
+func TestAContendedRenameStillPushesTheNewName(t *testing.T) {
+	t.Parallel()
+
+	const almostAll = PollerSyncBudget - 500*time.Millisecond
+	poller := newWorkerPoller()
+	s, path := renamedServer(t, poller)
+	s.pollerClient = &slowPoller{workerPoller: poller, removal: almostAll, update: PollerRequestTimeout / 2}
+	if err := s.deviceNames.lock(t.Context(), "bastion"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	time.AfterFunc(almostAll, func() { s.deviceNames.unlock("bastion") })
+
+	start := time.Now()
+	rec := serveDevice(t.Context(), s, http.MethodPut, path, updateBody("gateway"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed < almostAll || elapsed >= ServerWriteTimeout {
+		t.Errorf("the rename took %v, want at least %v and less than %v", elapsed, almostAll, ServerWriteTimeout)
+	}
+	if got, want := poller.polled(), map[string]string{"gateway": "192.0.2.14"}; !maps.Equal(got, want) {
+		t.Errorf("polled = %v, want %v", got, want)
+	}
+}
+
 // TestConcurrentDeviceWritesLeaveThePollerInStep: whatever the order, the poller ends up polling the stored devices and no others.
 func TestConcurrentDeviceWritesLeaveThePollerInStep(t *testing.T) {
 	t.Parallel()
