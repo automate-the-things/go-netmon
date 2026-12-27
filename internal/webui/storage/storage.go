@@ -124,7 +124,7 @@ func parseID(key string) (int64, error) {
 }
 
 // storeJSON stores a value as JSON
-func (s *Storage) storeJSON(key []byte, value interface{}) error {
+func (s *Storage) storeJSON(key []byte, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("failed to marshal JSON: %w", err)
@@ -133,11 +133,11 @@ func (s *Storage) storeJSON(key []byte, value interface{}) error {
 }
 
 // getJSON retrieves and unmarshals a JSON value
-func (s *Storage) getJSON(key []byte, value interface{}) error {
+func (s *Storage) getJSON(key []byte, value any) error {
 	data, closer, err := s.db.Get(key)
 	if err != nil {
 		if err == pebble.ErrNotFound {
-			return fmt.Errorf("key not found")
+			return errKeyNotFound
 		}
 		return fmt.Errorf("failed to get key: %w", err)
 	}
@@ -156,37 +156,20 @@ func (s *Storage) deleteKey(key []byte) error {
 	return s.db.Delete(key, pebble.Sync)
 }
 
-// deletePrefix deletes all keys with a given prefix
-func (s *Storage) deletePrefix(prefix string) error {
-	prefixBytes := []byte(prefix)
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: prefixBytes,
-		UpperBound: []byte(prefix + "~"),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create iterator: %w", err)
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
+// deleteKeys deletes all the keys or, when it fails, none of them.
+func (s *Storage) deleteKeys(keys []string) error {
 	batch := s.db.NewBatch()
 	// Close only releases the batch's memory, committed or not.
 	defer func() { _ = batch.Close() }()
 
-	for iter.First(); iter.Valid(); iter.Next() {
-		if err := batch.Delete(iter.Key(), nil); err != nil {
+	for _, key := range keys {
+		if err := batch.Delete([]byte(key), nil); err != nil {
 			return fmt.Errorf("failed to delete key in batch: %w", err)
 		}
 	}
-
-	if err := iter.Error(); err != nil {
-		return fmt.Errorf("iterator error: %w", err)
-	}
-
 	if err := batch.Commit(pebble.Sync); err != nil {
 		return fmt.Errorf("failed to commit batch: %w", err)
 	}
-
 	return nil
 }
 

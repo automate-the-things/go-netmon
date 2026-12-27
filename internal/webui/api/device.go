@@ -62,8 +62,12 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	device, err := s.storage.GetDevice(r.Context(), id)
-	if err != nil {
+	if errors.Is(err, storage.ErrDeviceNotFound) {
 		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 

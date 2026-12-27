@@ -206,7 +206,7 @@ func (b *Builder) GenerateAll() ([]*template.Spec, []*ModuleError, error) {
 	}
 
 	if len(modules) == 0 {
-		return nil, nil, fmt.Errorf("no modules found in storage")
+		return nil, nil, errors.New("no modules found in storage")
 	}
 
 	specs := make([]*template.Spec, 0, len(modules))
@@ -248,7 +248,7 @@ func (b *Builder) generateScalarPanels(oids []*mib.OIDMetadata, startY int) []te
 			gPanel, err = b.panelGen.GenerateScalarPanel(oid, gridPos)
 		}
 
-		if err == nil && gPanel != nil {
+		if err == nil {
 			panel := b.convertGrafanaPanelToTemplate(gPanel)
 			panels = append(panels, panel)
 		}
@@ -394,7 +394,7 @@ func (b *Builder) convertToTemplateVariable(gVar grafana.Variable) template.Vari
 		if q != nil {
 			queryStr = q.Query
 		}
-	case map[string]interface{}:
+	case map[string]any:
 		if qs, ok := q["query"].(string); ok {
 			queryStr = qs
 		}

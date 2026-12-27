@@ -25,7 +25,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/logging"
 	"github.com/jeremyhahn/go-netmon/internal/metrics"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/poller"
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
 )
@@ -187,16 +186,11 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 	log.Printf("Initializing Prometheus exporter (remote_write_url: %s)", cfg.Prometheus.RemoteWriteURL)
 	flushInterval := time.Duration(cfg.Prometheus.FlushInterval) * time.Second
 
-	// Get MIB storage for generic table index extraction
-	// GetStorage boxes a concrete *storage.Storage, so the interface is never nil;
-	// the assertion is what tells us whether a usable store came back.
-	mibStorage, _ := mibLoader.GetStorage().(*storage.Storage)
-
 	exporter, err := metrics.NewPrometheusExporter(
 		cfg.Prometheus.RemoteWriteURL,
 		cfg.Prometheus.BatchSize,
 		flushInterval,
-		mibStorage, // Pass MIB storage for generic index extraction
+		mibLoader.GetStorage(), // Pass MIB storage for generic index extraction
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create Prometheus exporter: %w", err)
