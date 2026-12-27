@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -201,19 +202,11 @@ func validOID(text string) bool {
 	return true
 }
 
-// statusForWalk maps a walk to the status describing it, on the same reasoning
-// as statusForProbe: a silent device is not a server error.
+// statusForWalk maps a walk to its HTTP status by the rule a probe follows.
 func statusForWalk(resp *SNMPWalkResponse) int {
-	switch {
-	case resp.Success:
-		return http.StatusOK
-	case resp.Rejected:
-		return http.StatusBadRequest
-	case resp.TimedOut:
-		return http.StatusGatewayTimeout
-	default:
-		return http.StatusBadGateway
-	}
+	return statusForProbe(&SNMPTestResponse{
+		Success: resp.Success, Rejected: resp.Rejected, TimedOut: resp.TimedOut,
+	})
 }
 
 // performSNMPWalk walks root and reports what the device answered; no varbinds is a success.
@@ -298,15 +291,7 @@ func (s *Server) performSNMPWalk(
 }
 
 // errWalkLimitReached stops a walk that has filled its cap.
-var errWalkLimitReached = &WalkLimitError{}
-
-// WalkLimitError reports that a walk stopped at its cap rather than at the end
-// of the subtree.
-type WalkLimitError struct{ Limit int }
-
-func (e *WalkLimitError) Error() string {
-	return "walk stopped at its limit of " + strconv.Itoa(e.Limit) + " objects"
-}
+var errWalkLimitReached = errors.New("walk stopped at its object limit")
 
 // walkSummary is the one line describing what came back.
 func walkSummary(resp *SNMPWalkResponse) string {
