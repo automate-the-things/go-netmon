@@ -38,7 +38,7 @@ other.
 | Metric | Meaning |
 |---|---|
 | `gonetmon_export_repaired_order_total` | samples sorted before the send; nothing is lost. The usual cause is two overlapping polls of one device |
-| `gonetmon_export_out_of_order_total` | samples the endpoint would refuse; they are dropped as `superseded` |
+| `gonetmon_export_out_of_order_total` | samples the endpoint would refuse. Device samples are dropped as `superseded`; catalog rows are left out of the catalog and counted only here |
 
 See [export ordering](architecture.md#export-ordering).
 
@@ -104,7 +104,7 @@ are discarded.
 |---|---|
 | `repaired_order_total` | may rise by a few |
 | `superseded` | may rise by a few |
-| `out_of_order_total` | flat, or equal to `superseded` |
+| `out_of_order_total` | flat, or equal to `superseded` when no catalog row was left out |
 | `aged`, `depth`, `rejected` | no change |
 
 For any other result, read the collector's log.
