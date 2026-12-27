@@ -72,7 +72,7 @@ func TestListsWarnAboutUnreadableRecords(t *testing.T) {
 				t.Errorf("logged %d lines, want 1: %q", got, line)
 			}
 			for _, key := range []string{badTime, truncated} {
-				if strings.Count(line, `"`+key+`"`) != 1 {
+				if strings.Count(line, key) != 1 {
 					t.Errorf("the warning %q does not name %s once", line, key)
 				}
 			}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -317,7 +316,7 @@ func (s *Server) syncProfileDevicesWithPoller(ctx context.Context, profileID int
 
 	devices, err := s.storage.GetDevicesByProfile(ctx, profileID)
 	if err != nil {
-		log.Printf("Warning: failed to list devices for profile %d: %v", profileID, err)
+		s.log().WarnContext(ctx, "Failed to list devices for profile", "profile_id", profileID, "error", err)
 		return
 	}
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -246,8 +245,8 @@ func (s *Server) generateDashboard(ctx context.Context, device *storage.Device, 
 	// device is polled.
 	read := s.catalogRead(ctx)
 	catalog := read.entries
-	log.Printf("INFO: %s reports %d metrics; the catalog describes %d",
-		device.Name, len(available), len(catalog))
+	s.log().DebugContext(ctx, "Generating dashboard",
+		"device", device.Name, "metrics", len(available), "described", len(catalog))
 
 	// An empty module list means "everything this device reports", which is the
 	// useful default for a device whose MIBs you have not decided about yet.

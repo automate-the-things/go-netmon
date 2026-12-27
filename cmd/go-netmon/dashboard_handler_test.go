@@ -60,7 +60,7 @@ func TestHandleGenerate_ModuleFailure(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outputDir, "good-mib.json")); err != nil {
 		t.Errorf("the dashboard that worked was not written: %v", err)
 	}
-	if want := `No dashboard for module "": `; !strings.Contains(logged.String(), want) {
+	if want := `No dashboard for module module="" error=`; !strings.Contains(logged.String(), want) {
 		t.Errorf("the log does not name the failed module; want %q in:\n%s", want, logged.String())
 	}
 }
