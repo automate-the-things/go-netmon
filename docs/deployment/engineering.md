@@ -39,6 +39,7 @@ The scripts hold these properties. A change that breaks one is a defect.
 
 1. **Idempotent.** A second run changes nothing beyond replacing the binaries,
    the bundled standard MIBs and the alert rules, and restarting the services.
+   With `--no-start` it does not restart them.
    Units are compared before they are written.
 2. **Operator data is never overwritten.** `/etc/go-netmon/config.yaml`,
    `/etc/go-netmon/prometheus.yml` and everything under `/var/lib` survive a
@@ -171,9 +172,10 @@ to a real host, so the scripts also check themselves:
   the target.
 - **Preflight**: SSH, passwordless sudo, target architecture and systemd are
   checked before anything is copied.
-- **After a deploy**: `deploy.sh` waits for every unit to be active and for
-  `http://127.0.0.1:8080/` to answer 200, for up to `WEBUI_READY_TIMEOUT`
-  seconds. On failure it prints the last 30 journal lines of each failed unit.
+- **After a deploy**: `deploy.sh` checks once that every unit is active. Then it
+  waits for `http://127.0.0.1:8080/` to answer 200, for up to
+  `WEBUI_READY_TIMEOUT` seconds. `--no-start` skips both checks. On failure it prints
+  the last 30 journal lines of each failed unit.
 - **After a migration**: `migrate.sh` polls Prometheus on `/-/ready`, then
   reports the unit states. It exits 1 if Prometheus is not ready or a unit is not
   active.

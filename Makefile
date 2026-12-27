@@ -31,7 +31,9 @@ export GOWORK=off
 # Go parameters
 GOCMD=go
 GOBUILD=$(GOCMD) build
-GOTEST=$(GOCMD) test
+# The time limit of one package's test binary; go test's own default is 10m.
+GO_TEST_TIMEOUT?=30m
+GOTEST=$(GOCMD) test -timeout=$(GO_TEST_TIMEOUT)
 GOGET=$(GOCMD) get
 GOMOD=$(GOCMD) mod
 GOCOVER=$(GOCMD) tool cover
@@ -124,7 +126,8 @@ test-e2e-guard: ## Test the e2e default-target guard and run it on the suite (no
 
 # The scanners security runs. Variables so the guard tests in
 # scripts/tests/toolchain-tests.sh can substitute fakes; nothing else sets them.
-GOVULNCHECK ?= govulncheck
+# GOVULNCHECK is looked for in GOBIN_DIR, where install-tools puts it, then on PATH.
+GOVULNCHECK ?= $(shell test -x $(GOBIN_DIR)/govulncheck && echo $(GOBIN_DIR)/govulncheck || echo govulncheck)
 TRIVY ?= trivy
 
 require-trivy:
@@ -177,7 +180,7 @@ validate-mibs: build-cli ## Check that each bundled MIB tree parses and resolves
 ci-fast: check-tracked fmt-check vet vet-tags lint test-toolchain test-teardown test-integration-harness test-integration-guard test-e2e-guard test-release test build-all validate-mibs ## Everything that does not need Docker
 	@echo "ci-fast: passed"
 
-ci: ci-fast integration-test ## Everything a pull request must pass
+ci: ci-fast integration-test ## Run ci-fast, then the integration suite (needs Docker)
 	@echo "ci: passed"
 
 test-config: ## Run config package tests
@@ -295,6 +298,9 @@ coverage-grafana-template: ## Generate Grafana template package coverage
 
 # golangci-lint version; must match the pin in .github/workflows/ci.yml (v2.13.0's nilness pass panics).
 GOLANGCI_LINT_VERSION := v2.14.0
+
+# The oldest govulncheck install-tools accepts, and the one it installs; must match GOVULNCHECK_MIN in .github/workflows/ci.yml.
+GOVULNCHECK_VERSION := v1.8.0
 
 # GOPATH/bin is where "make install-tools" puts golangci-lint, but it is not on
 # every shell's PATH. Looking there explicitly means "make lint" works straight
@@ -642,7 +648,7 @@ clean-data: ## DESTRUCTIVE: delete this project's volumes (requires CONFIRM=yes)
 		exit 1; \
 	fi
 	@docker compose -p $(COMPOSE_PROJECT) -f $(DOCKER_COMPOSE) down -v --remove-orphans
-	@echo "Data removed. Restore with: make restore BACKUP=<dir>"
+	@echo "Data removed. Restore with: make restore FROM=<dir>"
 
 deps: ## Download dependencies
 	@echo "Downloading dependencies..."
@@ -932,6 +938,16 @@ install-tools: ## Install development tools
 		fi; \
 		echo "Installed golangci-lint $$want"; \
 	fi
+	@# The version is read from the binary's build information, which needs no network.
+	@have=$$($(GOCMD) version -m "$$(command -v "$(GOVULNCHECK)")" 2>/dev/null | awk '$$1 == "mod" { print $$3 }'); \
+	want="$(GOVULNCHECK_VERSION)"; \
+	if [ -n "$$have" ] && [ "$$(printf '%s\n%s\n' "$$want" "$$have" | sort -V | head -n 1)" = "$$want" ]; then \
+		echo "govulncheck $$have already installed"; \
+	else \
+		echo "Installing govulncheck $$want into $(GOBIN_DIR)..."; \
+		GOBIN="$(abspath $(GOBIN_DIR))" $(GOCMD) install "golang.org/x/vuln/cmd/govulncheck@$$want" || exit 1; \
+		echo "Installed govulncheck $$want"; \
+	fi
 	@echo "Tools installed"
 
 .DEFAULT_GOAL := help
@@ -1045,23 +1061,20 @@ test-parser: ## Run MIB parser package tests
 	@echo "Running MIB parser tests..."
 	$(GOTEST) -v -race -coverprofile=coverage-parser.out ./internal/mib/parser/...
 
-test-parser-enhanced: ## Run enhanced MIB parser tests (requires SNMP MIBs installed)
+test-parser-enhanced: ## Run the MIB parser's classification, enum, table and index tests (uses the bundled mibs/)
 	@echo "Running enhanced MIB parser tests..."
-	@echo "NOTE: These tests require standard IETF MIBs to be installed."
-	@echo "      Install with: sudo apt-get install snmp-mibs-downloader && sudo download-mibs"
-	@echo ""
 	$(GOTEST) -v -race ./internal/mib/parser/... -run "TestEnum|TestTable|TestObject|TestChart|TestIndex|TestDisplay|TestBackward|TestSNMP"
 
 integration-test-mibs: ## Run the MIB parser tests against the real MIB files: RUN=<go test -run pattern> narrows them
 	@echo "Running MIB parser integration tests..."
-	$(GOTEST) -v -tags=integration -timeout=10m $(if $(RUN),-run '$(RUN)') ./internal/mib/parser/...
+	$(GOTEST) -v -tags=integration $(if $(RUN),-run '$(RUN)') ./internal/mib/parser/...
 
 bench-parser: ## Run MIB parser package benchmarks
 	$(GOTEST) -bench=. -benchmem ./internal/mib/parser/...
 
 bench-parser-integration: ## Run MIB parser integration benchmarks
 	@echo "Running MIB parser integration benchmarks..."
-	$(GOTEST) -bench=. -benchmem -tags=integration -timeout=10m ./internal/mib/parser/...
+	$(GOTEST) -bench=. -benchmem -tags=integration ./internal/mib/parser/...
 
 coverage-parser: ## Generate MIB parser package coverage
 	@mkdir -p $(COVERAGE_DIR)

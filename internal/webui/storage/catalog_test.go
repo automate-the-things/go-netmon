@@ -459,7 +459,7 @@ func TestSetProfileMIBAssignment(t *testing.T) {
 	}
 
 	// A fresh assignment polls everything.
-	got, err := s.ProfileMIBAssignment(ctx, profile.ID, mib.ID)
+	got, err := s.ProfileMIBAssignment(profile.ID, mib.ID)
 	if err != nil {
 		t.Fatalf("ProfileMIBAssignment: %v", err)
 	}
@@ -468,11 +468,11 @@ func TestSetProfileMIBAssignment(t *testing.T) {
 	}
 
 	want := MIBAssignment{Enabled: true, IncludeNames: []string{"^if"}, MaxOIDs: 25}
-	if setErr := s.SetProfileMIBAssignment(ctx, profile.ID, mib.ID, want); setErr != nil {
+	if setErr := s.SetProfileMIBAssignment(profile.ID, mib.ID, want); setErr != nil {
 		t.Fatalf("SetProfileMIBAssignment: %v", setErr)
 	}
 
-	got, err = s.ProfileMIBAssignment(ctx, profile.ID, mib.ID)
+	got, err = s.ProfileMIBAssignment(profile.ID, mib.ID)
 	if err != nil {
 		t.Fatalf("ProfileMIBAssignment: %v", err)
 	}
@@ -485,13 +485,12 @@ func TestSetProfileMIBAssignment(t *testing.T) {
 }
 
 func TestSetProfileMIBAssignmentRejectsUnassignedMIB(t *testing.T) {
-	ctx := t.Context()
 	s := newCatalogStore(t)
 
 	profile := mustCreateProfile(t, s, "switches")
 	mib := mustCreateMIB(t, s, "IF-MIB")
 
-	err := s.SetProfileMIBAssignment(ctx, profile.ID, mib.ID, MIBAssignment{Enabled: false})
+	err := s.SetProfileMIBAssignment(profile.ID, mib.ID, MIBAssignment{Enabled: false})
 	if err == nil {
 		t.Fatal("SetProfileMIBAssignment configured a MIB that is not assigned to the profile")
 	}
