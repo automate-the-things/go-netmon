@@ -188,13 +188,16 @@ func (s *Storage) ListMIBs(ctx context.Context) ([]MIB, error) {
 	// Iteration has finished; a close error cannot change the rows already read.
 	defer func() { _ = iter.Close() }()
 
+	var unreadable []string
 	for iter.First(); iter.Valid(); iter.Next() {
 		var m MIB
 		if err := json.Unmarshal(iter.Value(), &m); err != nil {
-			continue // Skip invalid entries
+			unreadable = append(unreadable, string(iter.Key()))
+			continue
 		}
 		mibs = append(mibs, m)
 	}
+	warnUnreadable("MIB", unreadable)
 
 	if err := iter.Error(); err != nil {
 		return nil, fmt.Errorf("iterator error: %w", err)
