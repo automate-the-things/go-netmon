@@ -209,7 +209,7 @@ func (c *Client) ExportConfigBundle(ctx context.Context, opts ConfigExportOption
 		return nil, &DecodeError{Path: path, Err: err}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, apiError(resp.StatusCode, http.MethodGet, path, body)
+		return nil, configImportError(newAPIError(resp.StatusCode, http.MethodGet, path, body))
 	}
 	return body, nil
 }
@@ -392,20 +392,4 @@ func configImportError(err error) error {
 		SchemaVersion:          body.SchemaVersion,
 		SupportedSchemaVersion: body.SupportedSchemaVersion,
 	}
-}
-
-// apiError builds the error a non-2xx response becomes, bounding the body a
-// misrouted request can return.
-func apiError(status int, method, path string, body []byte) error {
-	const maxSnippet = 2048
-	if len(body) > maxSnippet {
-		body = body[:maxSnippet]
-	}
-	err := &APIError{
-		StatusCode: status,
-		Method:     method,
-		Path:       path,
-		Body:       strings.TrimSpace(string(body)),
-	}
-	return configImportError(err)
 }
