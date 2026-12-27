@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,9 @@ type Loader struct {
 	// objects to clear. Guarded by loadMu.
 	partial map[string]bool
 
+	// files finds a module whose file has another name. Guarded by loadMu.
+	files moduleFiles
+
 	// loadMu serializes parsing and the store write: gosmi keeps global state.
 	loadMu sync.Mutex
 }
@@ -70,6 +74,7 @@ func New(cfg *config.MIBConfig) (*Loader, error) {
 		storage:        store,
 		storeOID:       store.StoreOID,
 		partial:        make(map[string]bool),
+		files:          moduleFiles{paths: cfg.Paths},
 		parser:         mibParser,
 		profileManager: profileMgr,
 	}, nil
@@ -96,7 +101,9 @@ func (l *Loader) report(done, total int, module string) {
 //
 // The auto-load list is a bootstrap, not a limit: it is what the poller holds
 // before it has been told which devices exist. Modules a device turns out to
-// need are brought in afterwards by EnsureModule.
+// need are brought in afterwards by EnsureModule. A stored module whose file has
+// changed is parsed again here, in the list or not, because later is too late:
+// see EnsureModule.
 func (l *Loader) Load() error {
 	log.Println("Loading MIB modules...")
 
@@ -107,7 +114,8 @@ func (l *Loader) Load() error {
 	log.Printf("Loaded %d built-in profiles", len(l.profileManager.ListProfiles()))
 
 	// At startup a changed file can be detected reliably, so reparse only changed modules.
-	for i, moduleName := range l.config.AutoLoad {
+	modules := slices.Concat(l.config.AutoLoad, l.changedModules())
+	for i, moduleName := range modules {
 		if err := l.EnsureModuleCurrent(moduleName); err != nil {
 			log.Printf("Warning: failed to load module %s: %v", moduleName, err)
 			// Continue loading other modules
@@ -115,7 +123,7 @@ func (l *Loader) Load() error {
 		// Reported for the failures too: an operator watching a start needs to
 		// see it moving, and a module that would not parse is still a module
 		// this loop is done with.
-		l.report(i+1, len(l.config.AutoLoad), moduleName)
+		l.report(i+1, len(modules), moduleName)
 	}
 
 	// Get storage statistics
@@ -128,6 +136,43 @@ func (l *Loader) Load() error {
 		oidCount, moduleCount, tableCount)
 
 	return nil
+}
+
+// changedModules names the stored modules outside auto_load whose file was
+// written since they were parsed, and warns about each stored module whose file
+// cannot be read. Call it before anything is parsed.
+func (l *Loader) changedModules() []string {
+	stored, err := l.storage.ListModules()
+	if err != nil {
+		log.Printf("Warning: failed to look for changed MIB files: %v", err)
+		return nil
+	}
+
+	var changed []string
+	for _, info := range stored {
+		if info.Path == "" {
+			continue
+		}
+		if _, err := os.Stat(info.Path); err != nil {
+			log.Printf("Warning: the file of MIB module %s cannot be read, keeping its stored objects: %v", info.Name, err)
+			continue
+		}
+		if moduleFileIsNewer(info) {
+			changed = append(changed, info.Name)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+
+	// An auto_load name can be the module's file name.
+	autoLoaded := make(map[string]bool, len(l.config.AutoLoad))
+	for _, name := range l.config.AutoLoad {
+		if info := l.storedModule(name); info != nil {
+			autoLoaded[info.Name] = true
+		}
+	}
+	return slices.DeleteFunc(changed, func(name string) bool { return autoLoaded[name] })
 }
 
 // Revision returns a counter that increases every time this loader changes what
@@ -158,7 +203,8 @@ func (l *Loader) HasModule(moduleName string) bool {
 // Parser.Reload clears it, so a stale-file check here would reparse into the
 // cached result and stamp the store as current — burying the operator's edit
 // rather than picking it up. Startup, where the cache is empty, is the one
-// place that check is sound, and EnsureModuleCurrent is where it lives.
+// place that check is sound: Load makes it for every stored module, and
+// EnsureModuleCurrent for one.
 func (l *Loader) EnsureModule(moduleName string) error {
 	// The common case is a module that is already present, and answering that
 	// without the lock is what keeps one slow parse from serializing every
@@ -235,6 +281,14 @@ func (l *Loader) storedModule(moduleName string) *mib.ModuleInfo {
 	return nil
 }
 
+// storedPath returns the file the stored copy of moduleName came from, or "".
+func (l *Loader) storedPath(moduleName string) string {
+	if info := l.storedModule(moduleName); info != nil {
+		return info.Path
+	}
+	return ""
+}
+
 // moduleFileIsNewer reports whether a module's file was written since it was parsed; unknown path or stat failure counts as not newer.
 func moduleFileIsNewer(info *mib.ModuleInfo) bool {
 	if info.Path == "" {
@@ -290,8 +344,14 @@ func (l *Loader) loadModule(moduleName string) error {
 }
 
 // parseModule reads a module from the search path without touching the store.
+// l.loadMu is held.
 func (l *Loader) parseModule(moduleName string) (*parsedModule, error) {
 	info, err := l.parser.LoadModule(moduleName)
+	if err != nil {
+		if file := l.files.find(moduleName, l.storedPath(moduleName)); file != "" {
+			info, err = l.parser.LoadModule(file)
+		}
+	}
 	if err != nil {
 		return nil, &ModuleLoadError{Module: moduleName, Op: "read", Err: err}
 	}
