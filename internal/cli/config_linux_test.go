@@ -62,6 +62,16 @@ func TestConfigExportObeysProtectedSymlinks(t *testing.T) {
 			}
 			assertFile(t, file, []byte("old"), 0o644)
 			assertOnlyFile(t, targetDir, "config.tar.gz")
+
+			if err := os.Remove(file); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			if err := exportTo(t, path); !errors.Is(err, fs.ErrPermission) {
+				t.Errorf("no file behind the link: error = %v, want a permission error", err)
+			}
+			if entries, err := os.ReadDir(targetDir); err != nil || len(entries) != 0 {
+				t.Errorf("directory holds %v (%v), want nothing", entries, err)
+			}
 		})
 	}
 }

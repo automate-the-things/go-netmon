@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -158,93 +159,120 @@ const maxExportLinks = 40
 // replaced, such as /proc/self/exe.
 var errExportLink = errors.New("the link does not give the path of the file it opens")
 
-// statLink asks the kernel to follow a link. A test replaces it.
-var statLink = os.Stat
+// openExport opens the file an export goes to. A test replaces it.
+var openExport = os.OpenFile
+
+// exportPath is the path given with --output and the file it led to when its
+// symbolic links were read. The kernel opens given itself, and the export goes
+// only to the file it opened: target is no more than a name for that file.
+type exportPath struct {
+	given string
+	// later is a link further on in a long chain, from which the kernel can
+	// open a path that has more links than it follows in one lookup.
+	later  string
+	target string
+	// info describes target, and is nil if there is no such file.
+	info fs.FileInfo
+	// replace reports whether target can be replaced: it is a regular file or
+	// absent, and it is not reached through an open descriptor.
+	replace bool
+}
 
 // writeExport writes an export to path. A regular file is replaced as a whole,
 // so it has exportFileMode from its first byte and a failed write keeps the old
 // one. Anything else, such as a pipe or /dev/stdout, is written through.
 func writeExport(path string, content io.Reader) error {
-	target, replace, err := exportTarget(path)
+	export, err := findExport(path)
 	if err != nil {
 		return exportPathError(path, err)
 	}
-	if !replace {
-		return writeThrough(path, content)
+	if !export.replace {
+		return exportPathError(path, export.writeThrough(content))
 	}
-	return exportPathError(path, replaceExport(target, content))
+	return exportPathError(path, export.replaceWith(content))
 }
 
-// exportTarget follows the symbolic links of path to the file they name, and
-// reports whether that file can be replaced: it is a regular file or absent,
-// and it is not reached through an open descriptor.
-func exportTarget(path string) (target string, replace bool, err error) {
-	target = path
-	for range maxExportLinks {
-		dir, name := filepath.Split(target)
-		if name == "" || isDescriptorDir(dir) {
+// findExport reads the symbolic links of path up to the file they name.
+func findExport(path string) (*exportPath, error) {
+	export := &exportPath{given: path, target: path}
+	followed := true
+	for links := range maxExportLinks {
+		dir, name := filepath.Split(export.target)
+		if name == "" {
 			// A path that ends in a slash names a directory: opening it gives
 			// the error to report.
-			return path, false, nil
+			return export, nil
+		}
+		if isDescriptorDir(dir) {
+			if info, err := os.Stat(export.target); err == nil {
+				export.info = info
+			}
+			return export, nil
 		}
 		if isRefusedLink(dir, name) {
-			return "", false, errExportLink
+			return nil, errExportLink
 		}
 
-		info, statErr := os.Lstat(target)
-		if errors.Is(statErr, fs.ErrNotExist) {
-			return target, true, nil
+		info, err := os.Lstat(export.target)
+		if errors.Is(err, fs.ErrNotExist) {
+			export.replace = true
+			return export, nil
 		}
-		if statErr != nil {
-			return "", false, statErr
+		if err != nil {
+			return nil, err
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
-			return target, info.Mode().IsRegular(), nil
-		}
-		if followErr := mayFollow(dir, name); followErr != nil {
-			return "", false, followErr
+			export.info, export.replace = info, info.Mode().IsRegular()
+			return export, nil
 		}
 
-		link, linkErr := os.Readlink(target)
-		if linkErr != nil {
-			return "", false, linkErr
+		if links == maxExportLinks/2 && followed {
+			export.later = export.target
 		}
-		describes := describesItsTarget(dir, link, info.Size())
+		followed = followed && followsLinksIn(dir)
+
+		link, err := os.Readlink(export.target)
+		if err != nil {
+			return nil, err
+		}
 		if !filepath.IsAbs(link) {
 			// Not filepath.Join: it would drop a ".." that follows a link.
 			link = dir + link
 		}
-		if describes && !leadToTheSameFile(target, link) {
-			return "", false, errExportLink
-		}
-		target = link
+		export.target = link
 	}
-	return "", false, &fs.PathError{Op: "open", Path: path, Err: syscall.ELOOP}
+	return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.ELOOP}
 }
 
-// mayFollow returns the error with which the kernel refuses to follow the link
-// name in dir, for example because of fs.protected_symlinks. The kernel decides
-// about this link before any behind it. exportTarget itself finds what is wrong
-// behind it: a missing file, a file in place of a directory, too many links.
-func mayFollow(dir, name string) error {
-	// The links in dir count towards the kernel's limit, and beyond it the
-	// kernel does not reach name.
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return err
+// followsLinksIn reports whether the kernel follows every link in dir, whoever
+// made it, to the path its text gives. It does not in a sticky directory that
+// all can write to, nor in /proc.
+func followsLinksIn(dir string) bool {
+	resolved, err := resolveDir(dir)
+	if err != nil || strings.HasPrefix(resolved, "/proc/") {
+		return false
 	}
-	_, err = statLink(filepath.Join(resolved, name))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
-		return nil
+	info, err := os.Stat(resolved)
+	return err == nil && (info.Mode()&fs.ModeSticky == 0 || info.Mode()&0o002 == 0)
+}
+
+// resolveDir returns the path of dir without symbolic links. A relative dir is
+// taken from the working directory, which can be one of /proc.
+func resolveDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		if working, err := os.Getwd(); err == nil {
+			// Not filepath.Join: it would drop a ".." that follows a link.
+			dir = working + string(filepath.Separator) + dir
+		}
 	}
-	return err
+	return filepath.EvalSymlinks(dir)
 }
 
 // isDescriptorDir reports whether the entries of dir are the open descriptors
 // of a process, as in /dev/fd and /proc/self/fd. A directory reached through a
 // descriptor or through /proc/self/cwd is an ordinary one.
 func isDescriptorDir(dir string) bool {
-	resolved, err := filepath.EvalSymlinks(dir)
+	resolved, err := resolveDir(dir)
 	if err != nil {
 		// Opening the file reports what is wrong with its directory.
 		return false
@@ -256,9 +284,9 @@ func isDescriptorDir(dir string) bool {
 // dir is reached through a link whose text gives another directory or none.
 func isRefusedLink(dir, name string) bool {
 	if dir == "" {
-		return false
+		dir = "."
 	}
-	resolved, err := filepath.EvalSymlinks(dir)
+	resolved, err := resolveDir(dir)
 	if err != nil {
 		// A directory that exists although its links give no path is a deleted
 		// one. Opening the file reports any other error.
@@ -269,19 +297,6 @@ func isRefusedLink(dir, name string) bool {
 		return true
 	}
 	return !leadToTheSameFile(dir, resolved)
-}
-
-// describesItsTarget reports whether a link in dir can be one of /proc, which
-// opens an object and has a text that only describes it. The walk alone follows
-// any other link: a lookup of it would follow the whole chain behind it.
-func describesItsTarget(dir, text string, size int64) bool {
-	if size != int64(len(text)) {
-		// The size of an ordinary link is the length of its text. This also
-		// finds a /proc that is mounted elsewhere.
-		return true
-	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	return err != nil || strings.HasPrefix(resolved, "/proc/") || filepath.Base(resolved) == "map_files"
 }
 
 // leadToTheSameFile reports whether link and text, the path its text gives,
@@ -306,37 +321,124 @@ func matchesAny(path string, patterns ...string) bool {
 	return false
 }
 
+// open lets the kernel follow the path. Its error is the one of the export.
+func (e *exportPath) open(flag int) (*os.File, error) {
+	file, err := openExport(e.given, flag, exportFileMode)
+	if errors.Is(err, syscall.ELOOP) && e.later != "" {
+		file, err = openExport(e.later, flag, exportFileMode)
+	}
+	return file, err
+}
+
 // writeThrough writes content to something that cannot be replaced.
-func writeThrough(path string, content io.Reader) error {
-	// path is the file the operator named on the command line.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, exportFileMode) // #nosec G304 -- the export file named on the command line
+func (e *exportPath) writeThrough(content io.Reader) error {
+	file, err := e.open(os.O_WRONLY | os.O_CREATE)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(file, content)
+	info, err := file.Stat()
+	if err == nil && !os.SameFile(info, e.info) {
+		err = errExportLink
+	}
+	if err == nil && info.Mode().IsRegular() {
+		err = file.Truncate(0)
+	}
+	if err == nil {
+		_, err = io.Copy(file, content)
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
 	return err
 }
 
-// replaceExport writes content beside target and renames it into place.
-func replaceExport(target string, content io.Reader) error {
+// replaceWith writes content beside the target and renames it into place.
+func (e *exportPath) replaceWith(content io.Reader) error {
 	// A rename would also replace a file its owner made read-only.
-	existing, err := os.OpenFile(target, os.O_WRONLY, 0) // #nosec G304 -- the export file named on the command line
-	if err == nil {
-		err = existing.Close()
+	opened, err := e.open(os.O_WRONLY)
+	created := false
+	if errors.Is(err, fs.ErrNotExist) {
+		if e.target == e.given {
+			// There is no link that the kernel has to follow.
+			return e.replaceOpened(nil, content)
+		}
+		opened, err = e.open(os.O_WRONLY | os.O_CREATE)
+		created = true
 	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil {
 		return err
 	}
+	defer func() { _ = opened.Close() }()
 
-	// CreateTemp gives the file mode 0600 at most.
-	dir, _ := filepath.Split(target)
-	if dir == "" {
-		dir = "." // CreateTemp takes "" as the system's temporary directory
+	err = e.replaceOpened(opened, content)
+	if err != nil && created {
+		removeCreated(e.given, opened)
 	}
-	temp, err := os.CreateTemp(dir, ".netmon-export-*")
+	return err
+}
+
+// replaceOpened replaces the target if it is the opened file. A nil file stands
+// for one that does not exist, and then the target must not either. The directory stays open, so that the
+// comparison and the rename act in the same one.
+func (e *exportPath) replaceOpened(opened *os.File, content io.Reader) error {
+	dir, name, err := openParent(e.target)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+
+	if opened == nil {
+		if _, err = dir.Lstat(name); err == nil {
+			return &fs.PathError{Op: "open", Path: e.target, Err: syscall.EEXIST}
+		}
+	} else if !isFileIn(dir, name, opened) {
+		return errExportLink
+	}
+	return replaceIn(dir, name, content)
+}
+
+// openParent opens the directory of path and returns the name of path in it.
+func openParent(path string) (*os.Root, string, error) {
+	dir, name := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	root, err := os.OpenRoot(dir)
+	return root, name, err
+}
+
+// isFileIn reports whether name in dir is the opened file, and not a link.
+func isFileIn(dir *os.Root, name string, opened *os.File) bool {
+	info, err := dir.Lstat(name)
+	if err != nil {
+		return false
+	}
+	openedInfo, err := opened.Stat()
+	return err == nil && info.Mode().IsRegular() && os.SameFile(info, openedInfo)
+}
+
+// removeCreated removes the empty file that opening path created. It reads the
+// links again: they can have changed before the file was created.
+func removeCreated(path string, created *os.File) {
+	export, err := findExport(path)
+	if err != nil || export.info == nil || export.info.Size() != 0 {
+		return
+	}
+	dir, name, err := openParent(export.target)
+	if err != nil {
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	if isFileIn(dir, name, created) {
+		// The error of the export is the one to report.
+		_ = dir.Remove(name)
+	}
+}
+
+// replaceIn writes content to a new file in dir and renames it to name.
+func replaceIn(dir *os.Root, name string, content io.Reader) error {
+	tempName := ".netmon-export-" + rand.Text()
+	temp, err := dir.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, exportFileMode)
 	if err != nil {
 		return err
 	}
@@ -351,11 +453,11 @@ func replaceExport(target string, content io.Reader) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(temp.Name(), target)
+		err = dir.Rename(tempName, name)
 	}
 	if err != nil {
 		// The write error is the one to report.
-		_ = os.Remove(temp.Name())
+		_ = dir.Remove(tempName)
 	}
 	return err
 }
@@ -368,7 +470,8 @@ func exportPathError(path string, err error) error {
 		return err
 	}
 	op := pathErr.Op
-	if op == "lstat" || op == "stat" || op == "readlink" {
+	switch op {
+	case "lstat", "readlink", "openat":
 		op = "open"
 	}
 	return &fs.PathError{Op: op, Path: path, Err: pathErr.Err}

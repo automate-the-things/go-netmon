@@ -18,7 +18,7 @@ It takes no arguments. No flag is required.
 
 With `--output` the file has mode 0600, also when it existed with another mode.
 The command writes a temporary file in the same directory and renames it over
-FILE, so the directory must be writable and a failed write keeps the old file. A
+FILE, so you must be able to read and write the directory, and a failed write keeps the old file. A
 symbolic link stays, and the file it names is replaced. A FILE that is an
 open descriptor, such as `/dev/stdout`, or that is not a regular file, such as a
 named pipe, is written to directly and keeps its mode. A FILE that ends in a
@@ -35,6 +35,9 @@ The command also refuses these targets and writes nothing:
   has another root directory
 - a symbolic link that the system does not let you follow, for example one of
   another user in a shared directory such as `/tmp`
+- a symbolic link that leads to another file while the command runs
+- a chain of more than 40 symbolic links, if one of the first 20 is in a shared
+  directory such as `/tmp`
 
 The command refuses to write an archive to a terminal. Without `--output` the
 output is the payload, and `--json` has no effect. With `--output` the command

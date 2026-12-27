@@ -579,25 +579,6 @@ func TestConfigExportRefusesTheLinkOfARunningProgram(t *testing.T) {
 
 // TestLeadToTheSameFile uses descriptor links, whose text describes the open
 // file or directory just as that of exe, cwd, root and map_files does.
-func TestDescribesItsTarget(t *testing.T) {
-	dir := t.TempDir()
-	for _, test := range []struct {
-		dir, text string
-		size      int64
-		want      bool
-	}{
-		{dir: dir, text: "/usr/bin/program", size: 16, want: false},
-		{dir: "", text: "program", size: 7, want: false},
-		{dir: dir, text: "/usr/bin/program", size: 0, want: true},
-		{dir: dir, text: "/usr/bin/program", size: 64, want: true},
-		{dir: filepath.Join(dir, "missing"), text: "program", size: 7, want: true},
-	} {
-		if got := describesItsTarget(test.dir, test.text, test.size); got != test.want {
-			t.Errorf("describesItsTarget(%q, %q, %d) = %t, want %t", test.dir, test.text, test.size, got, test.want)
-		}
-	}
-}
-
 func TestLeadToTheSameFile(t *testing.T) {
 	if _, err := os.Stat("/proc/self/fd"); err != nil {
 		t.Skipf("no /proc here: %v", err)
@@ -734,60 +715,208 @@ func pathsToLink(t *testing.T, link string) map[string]string {
 	}
 }
 
+// onOpen runs before and after each time an export opens its file, until the
+// test ends. An error of before is the answer of the kernel.
+func onOpen(t *testing.T, before func() error, after func()) {
+	t.Helper()
+	original := openExport
+	t.Cleanup(func() { openExport = original })
+	openExport = func(path string, flag int, mode os.FileMode) (*os.File, error) {
+		if err := before(); err != nil {
+			return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		}
+		file, err := original(path, flag, mode)
+		after()
+		return file, err
+	}
+}
+
 // TestConfigExportObeysTheKernelAboutALink answers for the kernel that a link
 // may not be followed. TestConfigExportObeysProtectedSymlinks has a real one.
 func TestConfigExportObeysTheKernelAboutALink(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("EvalSymlinks: %v", err)
-	}
 	targetDir := t.TempDir()
 	file := filepath.Join(targetDir, "config.tar.gz")
-	link := filepath.Join(dir, "link")
+	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(file, link); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-
-	tests := []struct {
-		name   string
-		answer error
-		denied bool
-	}{
-		{"permission denied", syscall.EACCES, true},
-		{"operation not permitted", syscall.EPERM, true},
-		{"too many links behind it", syscall.ELOOP, false},
-		{"nothing behind it", syscall.ENOENT, false},
-		{"a file in place of a directory", syscall.ENOTDIR, false},
-	}
-	for _, tt := range tests {
+	for _, answer := range []error{syscall.EACCES, syscall.EPERM, syscall.ELOOP} {
 		for name, path := range pathsToLink(t, link) {
-			t.Run(tt.name+"/"+name, func(t *testing.T) {
-				original := statLink
-				t.Cleanup(func() { statLink = original })
-				statLink = func(path string) (os.FileInfo, error) {
-					if path == link {
-						return nil, &os.PathError{Op: "stat", Path: path, Err: tt.answer}
-					}
-					return original(path)
-				}
-
+			t.Run(answer.Error()+"/"+name, func(t *testing.T) {
+				onOpen(t, func() error { return answer }, func() {})
 				writeOldExport(t, file, 0o644)
-				err := exportTo(t, path)
-				if tt.denied {
-					if !errors.Is(err, tt.answer) {
-						t.Errorf("error = %v, want %v", err, tt.answer)
-					}
-					assertFile(t, file, []byte("old"), 0o644)
-				} else {
-					if err != nil {
-						t.Errorf("config export: %v", err)
-					}
-					assertFile(t, file, configBundleBytes, 0o600)
+				if err := exportTo(t, path); !errors.Is(err, answer) {
+					t.Errorf("error = %v, want %v", err, answer)
 				}
+				assertFile(t, file, []byte("old"), 0o644)
 				assertOnlyFile(t, targetDir, "config.tar.gz")
 			})
 		}
 	}
+}
+
+// TestConfigExportWritesOnlyTheFileTheKernelOpened replaces a link just before
+// or just after the kernel follows it.
+func TestConfigExportWritesOnlyTheFileTheKernelOpened(t *testing.T) {
+	for _, replaced := range []string{"before", "after"} {
+		for _, name := range []string{"a link", "a chain", "a long chain", "a directory link"} {
+			for _, target := range []string{"file", "missing", "pipe"} {
+				t.Run(replaced+"/"+name+"/"+target, func(t *testing.T) {
+					firstDir, secondDir := t.TempDir(), t.TempDir()
+					first := filepath.Join(firstDir, "config.tar.gz")
+					second := filepath.Join(secondDir, "config.tar.gz")
+					writeOldExport(t, second, 0o644)
+					switch target {
+					case "file":
+						writeOldExport(t, first, 0o644)
+					case "pipe":
+						if err := syscall.Mkfifo(first, 0o600); err != nil {
+							t.Skipf("no named pipes here: %v", err)
+						}
+						// Opened for both directions, so the export does not wait.
+						pipe, err := os.OpenFile(first, os.O_RDWR, 0)
+						if err != nil {
+							t.Fatalf("OpenFile: %v", err)
+						}
+						defer func() { _ = pipe.Close() }()
+					}
+
+					link := filepath.Join(t.TempDir(), "link")
+					from, to, path := first, second, link
+					switch name {
+					case "a chain":
+						path = chainOfLinks(t, 3, link)
+					case "a long chain":
+						// The kernel does not follow all of it in one lookup.
+						path = filepath.Join(chainOfLinks(t, 5, filepath.Dir(link)), "link")
+						path = chainOfLinks(t, maxExportLinks-2, path)
+					case "a directory link":
+						from, to, path = firstDir, secondDir, filepath.Join(link, "config.tar.gz")
+					}
+					point := func(target string) {
+						t.Helper()
+						if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("Remove: %v", err)
+						}
+						if err := os.Symlink(target, link); err != nil {
+							t.Fatalf("Symlink: %v", err)
+						}
+					}
+					point(from)
+					if replaced == "before" {
+						onOpen(t, func() error { point(to); return nil }, func() {})
+					} else {
+						onOpen(t, func() error { return nil }, func() { point(to) })
+					}
+
+					if name == "a directory link" && replaced == "before" && target != "pipe" {
+						// The kernel opens the second file, and the path names it.
+						if err := exportTo(t, path); err != nil {
+							t.Fatalf("config export: %v", err)
+						}
+						assertFile(t, second, configBundleBytes, 0o600)
+						if target == "file" {
+							assertFile(t, first, []byte("old"), 0o644)
+						}
+						return
+					}
+
+					err := exportTo(t, path)
+					assertFile(t, second, []byte("old"), 0o644)
+					assertOnlyFile(t, secondDir, "config.tar.gz")
+					if target != "file" {
+						return
+					}
+					assertOnlyFile(t, firstDir, "config.tar.gz")
+					if err != nil {
+						assertFile(t, first, []byte("old"), 0o644)
+					} else {
+						assertFile(t, first, configBundleBytes, 0o600)
+					}
+					if replaced == "before" && !errors.Is(err, errExportLink) {
+						t.Errorf("error = %v, want %v", err, errExportLink)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestConfigExportCreatesTheFileALinkNames covers a link to a file that does not
+// exist: the kernel creates it, and it goes again if the export fails.
+func TestConfigExportCreatesTheFileALinkNames(t *testing.T) {
+	firstDir, secondDir := t.TempDir(), t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	path := chainOfLinks(t, 2, link)
+	assertEmpty := func(dir string) {
+		t.Helper()
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Errorf("directory holds %v (%v), want nothing", entries, err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(firstDir, "config.tar.gz"), link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if err := writeExport(path, io.MultiReader(strings.NewReader("new"), failingReader{})); err == nil {
+		t.Error("a failed write returned no error")
+	}
+	assertEmpty(firstDir)
+
+	if err := exportTo(t, path); err != nil {
+		t.Fatalf("config export: %v", err)
+	}
+	created := filepath.Join(firstDir, "config.tar.gz")
+	assertFile(t, created, configBundleBytes, 0o600)
+	assertOnlyFile(t, firstDir, "config.tar.gz")
+
+	// The link leads to another missing file by the time the kernel follows it.
+	if err := os.Remove(created); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	onOpen(t, func() error {
+		if err := os.Remove(link); err != nil {
+			return err
+		}
+		return os.Symlink(filepath.Join(secondDir, "config.tar.gz"), link)
+	}, func() {})
+	if err := exportTo(t, path); !errors.Is(err, errExportLink) {
+		t.Errorf("error = %v, want %v", err, errExportLink)
+	}
+	assertEmpty(firstDir)
+	assertEmpty(secondDir)
+}
+
+// TestConfigExportRefusesALongChainThroughASharedDirectory covers a chain that
+// the kernel does not follow as a whole: it is refused if one of the links that
+// the kernel is not asked about is in a sticky directory that all can write to.
+func TestConfigExportRefusesALongChainThroughASharedDirectory(t *testing.T) {
+	shared, dir := t.TempDir(), t.TempDir()
+	file := filepath.Join(dir, "config.tar.gz")
+	writeOldExport(t, file, 0o644)
+	link := filepath.Join(shared, "link")
+	// The directory links bring the path over the limit of the kernel.
+	end := filepath.Join(chainOfLinks(t, 10, dir), "config.tar.gz")
+	if err := os.Symlink(chainOfLinks(t, maxExportLinks-5, end), link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	path := chainOfLinks(t, 2, link)
+
+	if err := os.Chmod(shared, 0o777|os.ModeSticky); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	if err := exportTo(t, path); !errors.Is(err, syscall.ELOOP) {
+		t.Errorf("error = %v, want ELOOP", err)
+	}
+	assertFile(t, file, []byte("old"), 0o644)
+
+	if err := os.Chmod(shared, 0o700); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	if err := exportTo(t, path); err != nil {
+		t.Fatalf("config export: %v", err)
+	}
+	assertFile(t, file, configBundleBytes, 0o600)
 }
 
 // TestConfigExportRefusesAnExecutableLinkHoweverNamed covers the link to a
