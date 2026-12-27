@@ -2,14 +2,18 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-netmon/internal/config"
+	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
 	"github.com/jeremyhahn/go-netmon/internal/poller"
 )
 
@@ -87,6 +91,67 @@ func TestHandleUpdateDeviceReplacesTheDevice(t *testing.T) {
 	}
 	if status.Interval.Seconds() != 120 {
 		t.Errorf("the worker still polls every %s, want 120s", status.Interval)
+	}
+}
+
+// TestAFailedUpdateKeepsTheRunningDevice checks an update that cannot be applied leaves the old device polled.
+func TestAFailedUpdateKeepsTheRunningDevice(t *testing.T) {
+	t.Parallel()
+
+	mibLoader, err := loader.New(&config.MIBConfig{StoragePath: filepath.Join(t.TempDir(), "mib-storage")})
+	if err != nil {
+		t.Fatalf("loader.New: %v", err)
+	}
+	t.Cleanup(func() { _ = mibLoader.Close() })
+	if err := mibLoader.Load(); err != nil {
+		t.Fatalf("load the built-in profiles: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*RegisterDeviceRequest)
+		cancel bool
+	}{
+		{name: "a profile that is not built in", mutate: func(r *RegisterDeviceRequest) { r.Profile = "no-such-profile" }},
+		{name: "a request that is no longer active", mutate: func(*RegisterDeviceRequest) {}, cancel: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := fastFailConfig()
+			p := poller.New(cfg, mibLoader)
+			t.Cleanup(func() { _ = p.Stop() })
+			handler := NewPollerControlHandler(p, cfg)
+
+			held := pollableDevice("bastion", deadAddress(t))
+			if err := p.AddDevice(t.Context(), held); err != nil {
+				t.Fatalf("AddDevice: %v", err)
+			}
+
+			body := pollableRequest("bastion", deadAddress(t), tt.mutate)
+			req := request(t, http.MethodPut, "/api/poller/devices/bastion", body)
+			if tt.cancel {
+				ctx, cancel := context.WithCancel(req.Context())
+				cancel()
+				req = req.WithContext(ctx)
+			}
+
+			w := httptest.NewRecorder()
+			handler.HandleUpdateDevice(w, req)
+			if w.Code != http.StatusInternalServerError {
+				t.Errorf("status = %d, want 500. Body: %s", w.Code, w.Body.String())
+			}
+
+			status, polling := p.WorkerStatus("bastion")
+			if !polling {
+				t.Fatal("the failed update removed the running device")
+			}
+			if status.Device.Address != held.Address {
+				t.Errorf("address = %q, want the old device's %q", status.Device.Address, held.Address)
+			}
+		})
 	}
 }
 

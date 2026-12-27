@@ -19,6 +19,8 @@ registered device over SNMPv1, v2c or v3. Devices come from its
 - Removing a device stops its worker, deletes its unreachable gauge, tells the
   exporter to forget it, closes its SNMP client and destroys its credentials. A
   poll still running then is discarded.
+- Updating a device builds its new worker before the old one is removed. When that
+  fails, or the request was canceled, the old device stays polled.
 - Credentials are sealed in memory and opened only to build a request.
 
 ## What a poll collects
