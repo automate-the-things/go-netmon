@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
+	webuiapi "github.com/jeremyhahn/go-netmon/internal/webui/api"
 	"github.com/jeremyhahn/go-netmon/pkg/client"
 )
 
@@ -418,6 +420,61 @@ func TestDeviceTestNeedsATarget(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "--address") {
 		t.Errorf("error should point at the alternative: %v", err)
+	}
+}
+
+// TestDeviceTestRefusesATimeoutForAConfiguredDevice: the flag has no meaning there, so it is refused before any request.
+func TestDeviceTestRefusesATimeoutForAConfiguredDevice(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	})
+
+	env, _ := newFakeEnv(t, mux)
+	err := runCommand(t, newDeviceCommand(env), "test", "core-01", "--snmp-timeout", "5")
+	if err == nil {
+		t.Fatal("expected an error for --snmp-timeout with a device argument")
+	}
+	for _, want := range []string{"--snmp-timeout", "--address"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error should name %s: %v", want, err)
+		}
+	}
+}
+
+// TestDeviceTestSendsTheTimeout: the flag reaches the server, and its help states the server's own limit.
+func TestDeviceTestSendsTheTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		args []string
+		want int
+	}{
+		{nil, 10},
+		{[]string{"--snmp-timeout", "3"}, 3},
+	} {
+		var sent client.SNMPTestRequest
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/snmp/test", func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			respondJSON(t, w, client.SNMPTestResponse{Success: true, Duration: "3ms"})
+		})
+
+		env, _ := newFakeEnv(t, mux)
+		args := append([]string{"test", "--address", "198.51.100.254"}, tt.args...)
+		if err := runCommand(t, newDeviceCommand(env), args...); err != nil {
+			t.Fatalf("device %v: %v", args, err)
+		}
+		if sent.Timeout != tt.want {
+			t.Errorf("device %v sent timeout %d, want %d", args, sent.Timeout, tt.want)
+		}
+	}
+
+	env, _ := newFakeEnv(t, http.NewServeMux())
+	usage := newDeviceTestCommand(env).Flag("snmp-timeout").Usage
+	limit := strconv.Itoa(int(webuiapi.SNMPProbeBudget.Seconds()))
+	if !strings.Contains(usage, "--address") || !strings.Contains(usage, "at most "+limit) {
+		t.Errorf("help %q should name --address and the server's limit of %s seconds", usage, limit)
 	}
 }
 

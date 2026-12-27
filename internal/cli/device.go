@@ -535,6 +535,9 @@ func newDeviceTestCommand(env *Env) *cobra.Command {
 			if len(args) == 0 && address == "" {
 				return fmt.Errorf("specify a configured device or --address")
 			}
+			if len(args) == 1 && cmd.Flags().Changed("snmp-timeout") {
+				return fmt.Errorf("--snmp-timeout applies only to --address, not to a configured device")
+			}
 			readV3Passwords(cmd, &authPassword, &privPassword)
 
 			return env.runWithRefresh(func(ctx context.Context, out io.Writer) error {
@@ -581,7 +584,8 @@ func newDeviceTestCommand(env *Env) *cobra.Command {
 	f.StringVar(&version, "version", "2c", "SNMP version for --address (1, 2c or 3)")
 	f.StringVar(&community, "community", "public", "community string for --address")
 	f.IntVar(&port, "port", 161, "SNMP port for --address")
-	f.IntVar(&timeout, "snmp-timeout", 10, "SNMP timeout in seconds")
+	f.IntVar(&timeout, "snmp-timeout", 10,
+		"time limit in seconds for the whole test of --address (the server allows at most 8)")
 
 	// Testing an address is how v3 credentials get checked before they are
 	// stored on a device, so the same five settings are available here.
