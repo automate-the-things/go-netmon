@@ -30,6 +30,13 @@ func TimedOut(err error) bool {
 		return false
 	}
 
+	// A credential that could not be opened failed on this side, and its text
+	// carries the device's name, which may say anything.
+	var credential *CredentialError
+	if errors.As(err, &credential) {
+		return false
+	}
+
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return true
 	}
