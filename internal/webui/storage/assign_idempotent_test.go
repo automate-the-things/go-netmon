@@ -24,7 +24,7 @@ func TestAssignMIBToDeviceKeepsExistingAssignment(t *testing.T) {
 		ExcludeOIDs:  []string{`\.99$`},
 		MaxOIDs:      25,
 	}
-	if err := s.SetDeviceMIBAssignment(ctx, device.ID, mib.ID, want); err != nil {
+	if err := s.SetDeviceMIBAssignment(device.ID, mib.ID, want); err != nil {
 		t.Fatalf("SetDeviceMIBAssignment: %v", err)
 	}
 
@@ -33,7 +33,7 @@ func TestAssignMIBToDeviceKeepsExistingAssignment(t *testing.T) {
 		t.Fatalf("re-assign: %v", err)
 	}
 
-	got, err := s.DeviceMIBAssignment(ctx, device.ID, mib.ID)
+	got, err := s.DeviceMIBAssignment(device.ID, mib.ID)
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignment: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestAssignMIBToProfileKeepsExistingAssignment(t *testing.T) {
 	}
 
 	want := MIBAssignment{Enabled: false, IncludeNames: []string{"^ifOut"}, MaxOIDs: 10}
-	if err := s.SetProfileMIBAssignment(ctx, profile.ID, mib.ID, want); err != nil {
+	if err := s.SetProfileMIBAssignment(profile.ID, mib.ID, want); err != nil {
 		t.Fatalf("SetProfileMIBAssignment: %v", err)
 	}
 
@@ -70,7 +70,7 @@ func TestAssignMIBToProfileKeepsExistingAssignment(t *testing.T) {
 		t.Fatalf("re-assign: %v", err)
 	}
 
-	got, err := s.ProfileMIBAssignment(ctx, profile.ID, mib.ID)
+	got, err := s.ProfileMIBAssignment(profile.ID, mib.ID)
 	if err != nil {
 		t.Fatalf("ProfileMIBAssignment: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestAssignMIBToDeviceFirstAssignmentIsEnabledAndUnfiltered(t *testing.T) {
 		t.Fatalf("AssignMIBToDevice: %v", err)
 	}
 
-	got, err := s.DeviceMIBAssignment(ctx, device.ID, mib.ID)
+	got, err := s.DeviceMIBAssignment(device.ID, mib.ID)
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignment: %v", err)
 	}

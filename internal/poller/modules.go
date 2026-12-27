@@ -2,7 +2,6 @@ package poller
 
 import (
 	"context"
-	"log"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -37,8 +36,8 @@ func (p *Poller) hydrateModules(ctx context.Context, device *config.Device) {
 
 		if err := p.mibLoader.EnsureModule(module); err != nil {
 			moduleLoadFailures.WithLabelValues(device.Name, module).Inc()
-			log.Printf("Device %s: MIB module %s could not be loaded and will not be polled: %v",
-				device.Name, module, err)
+			p.logger.WarnContext(ctx, "MIB module could not be loaded and will not be polled",
+				"device", device.Name, "module", module, "error", err)
 		}
 	}
 
@@ -72,7 +71,7 @@ func (p *Poller) refreshMetricMetadata() {
 	if err := refresher.RefreshMIBMetadata(); err != nil {
 		// Reported, not fatal: the previous index is still published, so
 		// polling continues with the names it already had rather than none.
-		log.Printf("MIB index rebuild failed; metric names for newly loaded modules will be stale: %v", err)
+		p.logger.Error("MIB index rebuild failed; metric names for newly loaded modules will be stale", "error", err)
 		return
 	}
 

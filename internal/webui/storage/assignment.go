@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"encoding/json"
 
 	"github.com/cockroachdb/pebble"
@@ -64,22 +63,22 @@ func decodeMIBAssignment(value []byte) MIBAssignment {
 }
 
 // DeviceMIBAssignment returns how a directly assigned MIB is polled for a device.
-func (s *Storage) DeviceMIBAssignment(ctx context.Context, deviceID, mibID int64) (MIBAssignment, error) {
+func (s *Storage) DeviceMIBAssignment(deviceID, mibID int64) (MIBAssignment, error) {
 	return s.assignment(PrefixDevMIB, deviceID, mibID, "device")
 }
 
 // SetDeviceMIBAssignment replaces how a directly assigned MIB is polled.
-func (s *Storage) SetDeviceMIBAssignment(ctx context.Context, deviceID, mibID int64, a MIBAssignment) error {
+func (s *Storage) SetDeviceMIBAssignment(deviceID, mibID int64, a MIBAssignment) error {
 	return s.setAssignment(PrefixDevMIB, deviceID, mibID, "device", a)
 }
 
 // ProfileMIBAssignment returns how a MIB in a profile is polled.
-func (s *Storage) ProfileMIBAssignment(ctx context.Context, profileID, mibID int64) (MIBAssignment, error) {
+func (s *Storage) ProfileMIBAssignment(profileID, mibID int64) (MIBAssignment, error) {
 	return s.assignment(PrefixProfMIB, profileID, mibID, "profile")
 }
 
 // SetProfileMIBAssignment replaces how a MIB in a profile is polled.
-func (s *Storage) SetProfileMIBAssignment(ctx context.Context, profileID, mibID int64, a MIBAssignment) error {
+func (s *Storage) SetProfileMIBAssignment(profileID, mibID int64, a MIBAssignment) error {
 	return s.setAssignment(PrefixProfMIB, profileID, mibID, "profile", a)
 }
 
@@ -126,12 +125,12 @@ func (s *Storage) setAssignment(prefix string, ownerID, mibID int64, kind string
 
 // DeviceMIBAssignments returns every direct assignment for a device, keyed by
 // MIB ID, in one scan.
-func (s *Storage) DeviceMIBAssignments(ctx context.Context, deviceID int64) (map[int64]MIBAssignment, error) {
+func (s *Storage) DeviceMIBAssignments(deviceID int64) (map[int64]MIBAssignment, error) {
 	return s.assignments(PrefixDevMIB, deviceID)
 }
 
 // ProfileMIBAssignments returns every assignment in a profile, keyed by MIB ID.
-func (s *Storage) ProfileMIBAssignments(ctx context.Context, profileID int64) (map[int64]MIBAssignment, error) {
+func (s *Storage) ProfileMIBAssignments(profileID int64) (map[int64]MIBAssignment, error) {
 	return s.assignments(PrefixProfMIB, profileID)
 }
 

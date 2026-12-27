@@ -107,7 +107,7 @@ func TestReplaceMIBContentKeepsAssignments(t *testing.T) {
 		ExcludeNames: []string{"Rate$"},
 		MaxOIDs:      64,
 	}
-	if err := s.SetDeviceMIBAssignment(ctx, device.ID, mib.ID, deviceAssignment); err != nil {
+	if err := s.SetDeviceMIBAssignment(device.ID, mib.ID, deviceAssignment); err != nil {
 		t.Fatalf("SetDeviceMIBAssignment: %v", err)
 	}
 
@@ -118,7 +118,7 @@ func TestReplaceMIBContentKeepsAssignments(t *testing.T) {
 		ExcludeOIDs: []string{"^1\\.3\\.6\\.1\\.2\\.1\\.99\\.1\\.1\\.1\\.1"},
 		MaxOIDs:     8,
 	}
-	if err := s.SetProfileMIBAssignment(ctx, profile.ID, mib.ID, profileAssignment); err != nil {
+	if err := s.SetProfileMIBAssignment(profile.ID, mib.ID, profileAssignment); err != nil {
 		t.Fatalf("SetProfileMIBAssignment: %v", err)
 	}
 
@@ -149,13 +149,13 @@ func TestReplaceMIBContentKeepsAssignments(t *testing.T) {
 		t.Fatalf("profile MIBs = %+v, want the refreshed module still in the profile", profileMIBs)
 	}
 
-	gotDevice, err := s.DeviceMIBAssignment(ctx, device.ID, mib.ID)
+	gotDevice, err := s.DeviceMIBAssignment(device.ID, mib.ID)
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignment: %v", err)
 	}
 	assertAssignmentEqual(t, "device", gotDevice, deviceAssignment)
 
-	gotProfile, err := s.ProfileMIBAssignment(ctx, profile.ID, mib.ID)
+	gotProfile, err := s.ProfileMIBAssignment(profile.ID, mib.ID)
 	if err != nil {
 		t.Fatalf("ProfileMIBAssignment: %v", err)
 	}
