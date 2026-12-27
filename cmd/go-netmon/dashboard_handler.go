@@ -48,13 +48,7 @@ func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request
 	}
 
 	// Create builder
-	config := &builder.Config{
-		PrometheusDataSource: "Prometheus",
-		RefreshInterval:      "30s",
-		DeviceLabel:          "device",
-		OIDLabel:             "oid",
-	}
-	b := builder.New(config, mibStorage)
+	b := builder.New(nil, mibStorage)
 
 	// Generate all dashboards
 	specs, failures, err := b.GenerateAll()
