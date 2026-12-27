@@ -290,10 +290,7 @@ func TestGenerateIndex(t *testing.T) {
 	}
 
 	// Load and verify index
-	index, err := writer.LoadIndex()
-	if err != nil {
-		t.Fatalf("failed to load index: %v", err)
-	}
+	index := readIndex(t, tmpDir)
 
 	if len(index.Dashboards) != 2 {
 		t.Errorf("expected 2 dashboards in index, got %d", len(index.Dashboards))
@@ -365,10 +362,7 @@ func TestGenerateIndexFromSpecs(t *testing.T) {
 	}
 
 	// Load and verify index
-	index, err := writer.LoadIndex()
-	if err != nil {
-		t.Fatalf("failed to load index: %v", err)
-	}
+	index := readIndex(t, tmpDir)
 
 	if len(index.Dashboards) != 2 {
 		t.Errorf("expected 2 dashboards in index, got %d", len(index.Dashboards))
@@ -420,49 +414,16 @@ func TestListDashboardsNonExistentDir(t *testing.T) {
 	}
 }
 
-func TestLoadIndex(t *testing.T) {
-	tmpDir := t.TempDir()
-	writer := NewWriter(tmpDir)
-
-	// Generate index
-	dashboards := []*Dashboard{
-		{
-			UID:           "test",
-			Title:         "Test",
-			Tags:          []string{"snmp", "mib", "test"},
-			SchemaVersion: 39,
-			Templating:    &Templating{List: []Variable{}},
-			Time:          &TimeRange{From: "now-6h", To: "now"},
-			Panels:        []Panel{},
-		},
-	}
-
-	if err := writer.GenerateIndex(dashboards); err != nil {
-		t.Fatalf("failed to generate index: %v", err)
-	}
-
-	// Load index
-	index, err := writer.LoadIndex()
+// readIndex decodes the index.json a writer left in dir.
+func readIndex(t *testing.T, dir string) *Index {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "index.json"))
 	if err != nil {
-		t.Fatalf("failed to load index: %v", err)
+		t.Fatalf("failed to read index: %v", err)
 	}
-
-	if len(index.Dashboards) != 1 {
-		t.Errorf("expected 1 dashboard in index, got %d", len(index.Dashboards))
+	var index Index
+	if err := json.Unmarshal(data, &index); err != nil {
+		t.Fatalf("failed to unmarshal index: %v", err)
 	}
-}
-
-func TestLoadIndexNonExistent(t *testing.T) {
-	tmpDir := t.TempDir()
-	writer := NewWriter(tmpDir)
-
-	// Should return empty index if file doesn't exist
-	index, err := writer.LoadIndex()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(index.Dashboards) != 0 {
-		t.Errorf("expected empty index, got %d dashboards", len(index.Dashboards))
-	}
+	return &index
 }
