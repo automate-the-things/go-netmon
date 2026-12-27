@@ -26,11 +26,13 @@ scrape target in `prometheus.yml` together.
 
 ## 2. Trust
 
-**The management API on 8080 is unauthenticated.** `GET /api/devices` returns
-each device's SNMP community string in clear text, so reaching the port is the
-same as holding the credentials. Do not expose the port to a network you do not
-trust without adding authentication in front of it. See
-[security posture](architecture.md#6-security-posture).
+**The management API on 8080 is unauthenticated.** The device routes, such as
+`GET /api/devices`, do not return a device's SNMP community or SNMPv3
+passphrases; a device record says only whether each one is set. Anyone who
+reaches the port can use the whole API, so do not expose it to a network you do
+not trust without adding authentication in front of it. See
+[security posture](architecture.md#6-security-posture) for what a caller can
+read and change.
 
 **Prometheus on 9090 is unauthenticated too**, which is why it binds loopback.
 `--web.enable-lifecycle` means `POST /-/reload` and `POST /-/quit` are live;
