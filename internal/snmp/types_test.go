@@ -36,7 +36,7 @@ func TestHasValueAcceptsAReading(t *testing.T) {
 	readings := []struct {
 		name  string
 		typ   gosnmp.Asn1BER
-		value interface{}
+		value any
 	}{
 		{"Integer", gosnmp.Integer, 42},
 		{"Counter32", gosnmp.Counter32, uint(1000)},
