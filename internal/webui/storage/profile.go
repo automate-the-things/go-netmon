@@ -165,9 +165,9 @@ func (s *Storage) DeleteDeviceProfile(ctx context.Context, id int64) error {
 
 	// Find every assignment before deleting anything, so that a failed read
 	// leaves the profile in place and the delete can be repeated.
-	var profMIBKeys []string
+	keys := []string{string(key), PrefixNameIndex + "profile:" + p.Name}
 	if err := s.scanKeys(PrefixProfMIB+formatID(id)+":", func(key string) {
-		profMIBKeys = append(profMIBKeys, key)
+		keys = append(keys, key)
 	}); err != nil {
 		return fmt.Errorf("failed to find profile-MIB associations: %w", err)
 	}
@@ -176,31 +176,9 @@ func (s *Storage) DeleteDeviceProfile(ctx context.Context, id int64) error {
 		return fmt.Errorf("failed to find device-profile associations: %w", err)
 	}
 
-	// Delete profile
-	if err := s.deleteKey(key); err != nil {
+	if err := s.deleteKeys(append(keys, devProfKeys...)); err != nil {
 		return fmt.Errorf("failed to delete device profile: %w", err)
 	}
-
-	// Delete name index
-	nameKey := []byte(PrefixNameIndex + "profile:" + p.Name)
-	if err := s.deleteKey(nameKey); err != nil {
-		return fmt.Errorf("failed to delete name index: %w", err)
-	}
-
-	// Delete all profile-MIB associations
-	for _, k := range profMIBKeys {
-		if err := s.deleteKey([]byte(k)); err != nil {
-			return fmt.Errorf("failed to delete profile-MIB association: %w", err)
-		}
-	}
-
-	// Delete all device-profile associations
-	for _, k := range devProfKeys {
-		if err := s.deleteKey([]byte(k)); err != nil {
-			return fmt.Errorf("failed to delete device-profile association: %w", err)
-		}
-	}
-
 	return nil
 }
 
