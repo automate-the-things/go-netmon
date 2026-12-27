@@ -1,6 +1,7 @@
 package snmp
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -54,9 +55,11 @@ func TestNewClient_ValidSNMPv3(t *testing.T) {
 }
 
 func TestNewClient_NilDevice(t *testing.T) {
-	_, err := NewClient(nil, 10*time.Second, 3)
-	if err == nil {
-		t.Error("Expected error for nil device")
+	if _, err := NewClient(nil, 10*time.Second, 3); !errors.Is(err, ErrNilDevice) {
+		t.Errorf("NewClient(nil) = %v, want ErrNilDevice", err)
+	}
+	if _, err := NewClientWithCredentials(nil, nil, 10*time.Second, 3); !errors.Is(err, ErrNilDevice) {
+		t.Errorf("NewClientWithCredentials(nil) = %v, want ErrNilDevice", err)
 	}
 }
 
@@ -124,7 +127,7 @@ func TestNewClient_UnsupportedPrivProtocol(t *testing.T) {
 	}
 }
 
-func TestClient_GetDevice(t *testing.T) {
+func TestNewClient_DeviceRecordHasNoCredential(t *testing.T) {
 	device := pollableDevice("test-device", "203.0.113.1")
 
 	client, err := NewClient(device, 10*time.Second, 3)
@@ -132,12 +135,12 @@ func TestClient_GetDevice(t *testing.T) {
 		t.Fatalf("Failed to create client: %v", err)
 	}
 
-	got := client.GetDevice()
+	got := client.device
 	if got.Name != device.Name || got.Address != device.Address || got.SNMPVersion != device.SNMPVersion {
-		t.Errorf("GetDevice() returned wrong device: %+v", got)
+		t.Errorf("the client records the wrong device: %+v", got)
 	}
-	if got.Community != "" || got.AuthPassword != "" {
-		t.Error("GetDevice() exposes a credential")
+	if got.Community != "" || got.AuthPassword != "" || got.PrivPassword != "" {
+		t.Error("the client's device record holds a credential")
 	}
 }
 

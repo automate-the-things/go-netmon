@@ -1,10 +1,14 @@
 package snmp
 
 import (
+	"errors"
 	"strconv"
 
 	"github.com/gosnmp/gosnmp"
 )
+
+// ErrNilDevice reports a client requested for no device.
+var ErrNilDevice = errors.New("device cannot be nil")
 
 // CredentialError reports a device credential that could not be sealed, or
 // could not be opened for a request. It never carries the credential.
