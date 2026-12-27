@@ -31,24 +31,23 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 ## Now
 
 - **snmp-credentials** — credentials encrypted at rest and returned by no API response — [#1](../../issues/1) — open
-- **metrics** — one sender is the only writer to the remote-write endpoint — [#2](../../issues/2) — open
+- **metrics** — every export counter exists from start — [#2](../../issues/2) — open
 - **api** — endpoints serve poller-updated state — [#3](../../issues/3) — open
 - **fips** — SNMPv1 and v2c refused, SNMPv3 `authPriv` supported — [#4](../../issues/4) — open
 
 ## Next
 
 - **ci** — CI template files current — [#12](../../issues/12) — in review
-- **ci** — no Docker prune in job paths — [#10](../../issues/10) — open
 - **docs** — every page indexed, with a verified banner — release checklist — open
 - **testing** — integration suite pinned to production's Prometheus major version — release checklist — open
 - **devices** — a renamed device stops polling under its old name — release checklist — open
-- **startup-sync** — SNMPv1 devices are read at start too — release checklist — open
-- **mibs** — an unresolved import is reported wherever a module is loaded — release checklist — open
-- **config-export-import** — an import keeps stored SNMPv3 credentials — [#1](../../issues/1) — open
+- **startup-sync** — later device and MIB changes reach a running poller — release checklist — open
+- **mibs** — a module whose file name differs from its module name is loaded on demand — release checklist — open
+- **config-export-import** — devices, profiles and rules move between instances as one archive — release checklist — open
+- **docs-match-main** — the SPEC, feature folders, README and references describe what main does — [#20](../../issues/20) — open
 
 ## Later
 
-- **docs-match-main** — the SPEC, feature folders, README and references describe what main does — [#20](../../issues/20) — open
 - **qrdb-storage** — the store moves onto go-qrdb as a client — no issue — open
 
 ## Future
