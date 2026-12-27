@@ -1,6 +1,6 @@
 # Cutting a release
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Every release is a tag on `main`, of one of three kinds. `main` takes changes
@@ -86,7 +86,9 @@ a successful CI run for a push to `main`, and reads `VERSION` at that commit:
 
 - if `v$VERSION` is already a tag, the merge changed no version and nothing is
   published;
-- if the commit is no longer `main`'s tip, the newer commit's CI run decides;
+- if the commit is no longer `main`'s tip, nothing is tagged, and the newer
+  commit's run fails because that commit does not raise `VERSION`. Push the tag
+  on the release commit by hand;
 - otherwise it runs `make release-verify` (the check release.yml's verify job
   makes) and `scripts/release-version-check.sh` against the previous commit,
   tags the commit as `github-actions[bot]`, pushes the tag, and calls
@@ -127,7 +129,8 @@ GitHub release both follow it:
 
 A latest release becomes GitHub's Latest release (chosen by date and SemVer,
 so re-running an older release never takes it from a newer one) and moves the
-images' `X.Y` and `latest` tags.
+images' `X.Y` and `latest` tags. Re-running an older release does move those
+image tags back to it, unless it is an `-alpha` or `-rc.N` of 1.0 or later.
 
 ### What gets published
 
@@ -155,11 +158,16 @@ The archives are reproducible: building the same commit with
 
 ### When a run fails
 
-Nothing is published until the gate passes, and the release is a draft until
-every asset is attached. Re-run the failed jobs. A publish that stopped after
-creating the draft leaves it on the Releases page: delete the draft, then
-re-run publish. Images pushed by digest without a tag are inert until
-manifest tags them.
+Nothing is published until the gate passes. The image tags, `latest` included,
+become public before the GitHub release is created; the release is a draft until
+every asset is attached.
+
+Re-run the failed jobs within a day. After that the image digests that manifest
+reads have expired: start the release again with
+`gh workflow run release.yml -f version=vX.Y.Z`. A publish that stopped after
+creating the draft leaves it on the Releases page: delete the draft, then re-run
+publish. Images pushed by digest without a tag are inert until manifest tags
+them.
 
 ## Testing the release tooling
 

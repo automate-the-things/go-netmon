@@ -1,10 +1,11 @@
 # Logging
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-The poller and the web UI read the `logging` section of `config.yaml` at start.
-Restart a service to apply a change.
+The poller and the web UI read the `logging` section of the configuration file at
+start. `CONFIG_PATH` names the file; without it, it is `config.yaml` in the working
+directory. Restart a service to apply a change.
 
 ## Configure
 
@@ -28,9 +29,12 @@ configuration does not load:
 
 - The poller stops with an error.
 - The web UI prints `Warning: failed to load config, using defaults` and runs with
-  the defaults, not with the rest of the file.
+  the defaults, not with the rest of the file. Addresses given as flags or
+  environment variables still apply.
 
-A log file that cannot be opened stops either service.
+A log file that cannot be opened stops either service. The file is not rotated.
+Under the supplied systemd units, the service can write only below
+`/var/lib/go-netmon`.
 
 ## Find out why a device or a graph has no data
 
@@ -48,6 +52,7 @@ you are done.
 ## Output that ignores these settings
 
 Startup, shutdown and some component messages are plain text on standard error at
-every level, whatever `format` and `output` say. Examples are the exporter's flush
-messages and the web UI's `DEBUG GetMIB` lines. To keep them, capture the
-service's standard error as well as the log file.
+every level, whatever `format` and `output` say. Examples are the exporter's
+flush messages, a line for each poll's result, failed live-stream queries and the
+web UI's `DEBUG GetMIB` lines. To keep them, capture the service's standard error
+as well as the log file.
