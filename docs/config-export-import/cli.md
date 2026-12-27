@@ -19,9 +19,10 @@ It takes no arguments. No flag is required.
 With `--output` the file has mode 0600, also when it existed with another mode.
 The command writes a temporary file in the same directory and renames it over
 FILE, so the directory must be writable and a failed write keeps the old file. A
-symbolic link stays, and the file it names is replaced. A FILE that is not a
-regular file, such as a named pipe or `/dev/stdout`, is written to directly and
-keeps its mode.
+symbolic link stays, and the file it names is replaced. A FILE that is an
+open descriptor, such as `/dev/stdout`, or that is not a regular file, such as a
+named pipe, is written to directly and keeps its mode. A FILE that ends in a
+slash names a directory, so the command refuses it.
 
 The command refuses to write an archive to a terminal. Without `--output` the
 output is the payload, and `--json` has no effect. With `--output` the command

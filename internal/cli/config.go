@@ -175,17 +175,11 @@ func exportTarget(path string) (target string, replace bool, err error) {
 	target = path
 	for range maxExportLinks {
 		dir, name := filepath.Split(target)
-		if dir == "" {
-			dir = "."
-		}
-		dir, err = filepath.EvalSymlinks(dir)
-		if err != nil {
-			return "", false, err
-		}
-		if dir == "/dev/fd" || strings.HasPrefix(dir, "/proc/") {
+		if name == "" || isDescriptorDir(dir) {
+			// A path that ends in a slash names a directory: opening it gives
+			// the error to report.
 			return path, false, nil
 		}
-		target = filepath.Join(dir, name)
 
 		info, statErr := os.Lstat(target)
 		if errors.Is(statErr, fs.ErrNotExist) {
@@ -204,11 +198,28 @@ func exportTarget(path string) (target string, replace bool, err error) {
 		}
 		if !filepath.IsAbs(link) {
 			// Not filepath.Join: it would drop a ".." that follows a link.
-			link = dir + string(filepath.Separator) + link
+			link = dir + link
 		}
 		target = link
 	}
 	return "", false, &fs.PathError{Op: "open", Path: path, Err: syscall.ELOOP}
+}
+
+// isDescriptorDir reports whether the entries of dir are the open descriptors
+// of a process, as in /dev/fd and /proc/self/fd. A directory reached through a
+// descriptor or through /proc/self/cwd is an ordinary one.
+func isDescriptorDir(dir string) bool {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		// Opening the file reports what is wrong with its directory.
+		return false
+	}
+	for _, pattern := range []string{"/dev/fd", "/proc/*/fd", "/proc/*/task/*/fd"} {
+		if match, matchErr := filepath.Match(pattern, resolved); matchErr == nil && match {
+			return true
+		}
+	}
+	return false
 }
 
 // writeThrough writes content to something that cannot be replaced.
@@ -237,7 +248,11 @@ func replaceExport(target string, content io.Reader) error {
 	}
 
 	// CreateTemp gives the file mode 0600 at most.
-	temp, err := os.CreateTemp(filepath.Dir(target), ".netmon-export-*")
+	dir, _ := filepath.Split(target)
+	if dir == "" {
+		dir = "." // CreateTemp takes "" as the system's temporary directory
+	}
+	temp, err := os.CreateTemp(dir, ".netmon-export-*")
 	if err != nil {
 		return err
 	}
