@@ -75,9 +75,9 @@ The objects already read are good.
 The default limit of 500 suits a survey. The server never returns more than 20000
 objects.
 
-A walk must finish within about 15 seconds. After that the server closes the
-connection and the command fails without a result. A core router holds tens of
-thousands of objects, so walk one subtree at a time:
+A walk must finish within 50 seconds. After that the server stops it and answers
+that the device timed out, and the command exits non-zero. A core router holds
+tens of thousands of objects, so walk one subtree at a time:
 
 ```
 netmon device walk core-01 1.3.6.1.2.1.2.2                # the interface table
@@ -100,7 +100,7 @@ The `POST` form walks an address that is not a registered device. It requires
 |---|---|
 | `400` | the request was refused |
 | `404` | no registered device has that id (`GET` only) |
-| `504` | the device did not answer |
+| `504` | the device did not answer, or the walk did not finish within 50 seconds |
 | `502` | any other failure |
 
 The fields are in the [HTTP API reference](../api/api.md#snmp-test-and-walk).
