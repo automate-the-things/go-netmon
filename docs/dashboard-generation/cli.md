@@ -1,6 +1,6 @@
 # `mib-importer dashboard`
 
-> **Status: NORMATIVE** · Scope: `cmd/mib-importer` dashboard commands · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/mib-importer` dashboard commands · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Generates Grafana dashboard files from the MIB store. The other `mib-importer`
@@ -37,7 +37,8 @@ mib-importer dashboard generate [options] <module>
 | `--validate` | bool | `true` | Check the dashboard before writing |
 | `--prometheus-url` | URL | see below | Prometheus to filter by |
 
-`<module>` is required. The file is `<module>.json`. The command fails when the
+`<module>` is required. The file is `<module>.json`, with the name as it is in the
+store. The poller's endpoint writes `IF-MIB` as `if-mib.json` instead. The command fails when the
 module is not in the store, has no pollable objects, has no series in a reachable
 Prometheus, or already has a file and `--overwrite` is not set.
 
@@ -62,6 +63,8 @@ Takes the options of `generate`, and:
 - Without `--overwrite`, a module that has a file is skipped.
 - A module with nothing to show is left out and named in the output. It does not
   change the exit status.
+- `index.json` is written only when the run wrote at least one dashboard. A failure
+  to write it is a warning.
 - The command fails when no module gives a dashboard.
 
 ```bash
@@ -96,7 +99,8 @@ mib-importer dashboard clean [options]
 | `--output-dir` | path | `./grafana/provisioning/dashboards/_generated` | Directory to clean |
 | `--force` | bool | `false` | Do not ask first |
 
-Lists and removes the `*.json` files. `index.json` stays.
+Lists the `*.json` files, asks, and removes them. `index.json` stays. Any answer but
+`y` cancels, with status 0. Without a terminal, use `--force`.
 
 ```bash
 mib-importer dashboard clean --output-dir ./dashboards --force
@@ -104,7 +108,8 @@ mib-importer dashboard clean --output-dir ./dashboards --force
 
 ## help
 
-`mib-importer dashboard help` prints the usage.
+`mib-importer dashboard help` prints the usage. A missing or unknown subcommand
+prints it too, with status 1.
 
 ```bash
 mib-importer dashboard help
