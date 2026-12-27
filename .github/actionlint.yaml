@@ -1,3 +1,25 @@
 # actionlint configuration.
-# Jobs run on GitHub-hosted runners; the empty list makes any vars.* reference a lint error.
-config-variables: []
+# Every label and vars.* name that is not listed here is a lint error.
+self-hosted-runner:
+  # The runners of the code-review workflows; every other job is GitHub-hosted.
+  labels:
+    - bigdisk
+    - claude
+    - codex
+    - qwen
+# The repository variables the code-review workflows read.
+config-variables:
+  - CLAUDE_REVIEW_IMAGE
+  - CLAUDE_REVIEW_SOCKET
+  - CODEX_REVIEW
+  - CODEX_REVIEWER
+  - OLLAMA_URL
+  - REVIEW_APPROVERS
+  - REVIEW_BLOCKING
+  - REVIEW_CODEX_DAILY_TOKENS
+  - REVIEW_DEFAULT
+  - REVIEW_GATE
+  - REVIEW_LABELERS
+  - REVIEW_ROUTES
+  - REVIEW_ROUTES_REPO
+  - TRUSTED_AUTHORS

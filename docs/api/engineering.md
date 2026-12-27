@@ -100,10 +100,10 @@ The tests check the counts, not the sizes. A size changes with the fixture.
 | `POST /api/profiles` | live: storage | 0 | 0 | 0 | one record | reply 0.1 kB | `app.js`: `saveProfile`; client: `CreateProfile` |
 | `GET /api/profiles/{id}` | live: storage | 0 | 0 | 0 | one record | reply 0.1 kB | `app.js`: `showProfileDetails`, `showEditProfileModal`; client: `GetProfile` |
 | `PUT /api/profiles/{id}` | live: storage | 0 | 0 | 0 | one record | reply 0.1 kB | `app.js`: `saveProfile`; client: `UpdateProfile` |
-| `DELETE /api/profiles/{id}` | live: storage | 0 | 0 | 0 | one record and its assignments | reply empty | `app.js`: `deleteProfile`; client: `DeleteProfile` |
+| `DELETE /api/profiles/{id}` | live: storage | 0 | 0 | 0 | one record and its assignments; one poller call per device with the profile, and the fixture's has none | reply empty | `app.js`: `deleteProfile`; client: `DeleteProfile` |
 | `GET /api/profiles/{id}/mibs` | live: storage | 0 | 0 | 0 | assignments of the profile | reply 0.3 kB | `app.js`: `loadProfileMIBs`; client: `ProfileMIBs` |
-| `POST /api/profiles/{id}/mibs` | live: storage | 0 | 0 | 0 | one record; the poller is not told | reply empty | `app.js`: `assignMIBToProfile`; client: `AddMIBToProfile` |
-| `DELETE /api/profiles/{id}/mibs/{mibId}` | live: storage | 0 | 0 | 0 | one record; the poller is not told | reply empty | `app.js`: `removeMIBFromProfile`; client: `RemoveMIBFromProfile` |
+| `POST /api/profiles/{id}/mibs` | live: storage | 0 | 1 | 0 | one poller call per device with the profile; the fixture has one | poller < 0.1 kB, reply empty | `app.js`: `assignMIBToProfile`; client: `AddMIBToProfile` |
+| `DELETE /api/profiles/{id}/mibs/{mibId}` | live: storage | 0 | 1 | 0 | one poller call per device with the profile; the fixture has one | poller < 0.1 kB, reply empty | `app.js`: `removeMIBFromProfile`; client: `RemoveMIBFromProfile` |
 | `GET /api/profiles/{id}/mibs/{mibId}/assignment` | live: storage | 0 | 0 | 0 | one record | reply < 0.1 kB | client: `ProfileMIBAssignment` |
 | `PUT /api/profiles/{id}/mibs/{mibId}/assignment` | live: storage | 0 | 1 | 0 | one poller call per device with the profile; the fixture has one | poller < 0.1 kB, reply < 0.1 kB | `app.js`: `saveMibAssignment`; client: `SetProfileMIBAssignment` |
 | `GET /api/profiles/{id}/devices` | live: storage | 0 | 0 | 0 | devices with the profile | reply 0.2 kB | `app.js`: `loadProfileDevices`; client: `ProfileDevices` |
@@ -172,8 +172,9 @@ The tests check the counts, not the sizes. A size changes with the fixture.
   field: a PromQL expression, and `label_values(…)`.
 - `GET /api/devices/status` makes one poller call for all devices, not one per
   device.
-- Adding a MIB to a profile or removing one, and changing or deleting a profile,
-  makes no call to the poller. Changing the settings of a profile's MIB does.
+- Adding a MIB to a profile or removing one, changing the settings of a
+  profile's MIB, and deleting a profile each make one poller call per device
+  with the profile. Changing the profile itself makes none.
 
 ## Collectors
 
