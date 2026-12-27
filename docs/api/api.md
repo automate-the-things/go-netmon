@@ -16,8 +16,9 @@ The Go client is described in [sdk.md](sdk.md) and the CLI in [cli.md](../cli/cl
 ## Conventions
 
 **Authentication.** Neither API authenticates or authorises a caller. Restrict
-access at the network. Device responses carry SNMP communities and SNMPv3
-passwords in clear text.
+access at the network. Some routes still return SNMP credentials in clear text,
+among them those in
+[snmp-credentials/architecture.md](../snmp-credentials/architecture.md#web-ui-api).
 
 **Data source.** Each endpoint table states where the answer comes from:
 
@@ -73,9 +74,9 @@ the line there. The Handler column is relative to `internal/webui/api/`.
 |---|---|---|---|---|---|
 | `GET /api/devices` | 200 `{"devices": [Device]}` | 500 | storage | 341 | `device.go:17` |
 | `POST /api/devices` | 201 Device | 400, 500 | storage, then poller | 342 | `device.go:30` |
-| `GET /api/devices/{id}` | 200 Device | 404 | storage | 343 | `device.go:79` |
-| `PUT /api/devices/{id}` | 200 Device | 400, 500 | storage, then poller | 344 | `device.go:97` |
-| `DELETE /api/devices/{id}` | 204 | 400, 500, 503 | poller, then storage | 345 | `device.go:172` |
+| `GET /api/devices/{id}` | 200 Device | 404 | storage | 343 | `device.go:66` |
+| `PUT /api/devices/{id}` | 200 Device | 400, 500 | storage, then poller | 344 | `device.go:84` |
+| `DELETE /api/devices/{id}` | 204 | 400, 500, 503 | poller, then storage | 345 | `device.go:152` |
 
 Device:
 
@@ -85,9 +86,11 @@ Device:
 | `name` | string | Required, unique |
 | `address` | string | Required. Host or IP |
 | `snmp_version` | string | Required. `v1`, `v2c` or `v3`. The value is not validated |
-| `port` | integer | `161` when omitted on create |
-| `community` | string | SNMPv1 and v2c |
-| `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password` | string | SNMPv3 |
+| `port` | integer | `161` when omitted |
+| `community` | string | Request only. SNMPv1 and v2c |
+| `username`, `auth_protocol`, `priv_protocol` | string | SNMPv3 |
+| `auth_password`, `priv_password` | string | Request only. SNMPv3 |
+| `community_set`, `auth_password_set`, `priv_password_set` | boolean | Response only. Whether the device has the credential |
 | `poll_interval` | integer | Seconds, at least 1. Omit to inherit the poller's default |
 | `enabled` | boolean | Default `true` |
 | `created_at` | timestamp | Response only |
@@ -97,10 +100,13 @@ Device:
 - **Create** answers `400` for bad JSON, a missing required field or an invalid
   interval, and `500` for a name already in use. The device is stored even when the
   poller cannot be reached; that failure is logged and is not in the response.
-- **Update** replaces the record. An omitted `enabled` keeps the stored value.
-  Every other omitted field is reset, including credentials, port and
-  interval. Send the whole device. An unknown ID or a name already in use
-  answers `500`. A poller failure is only logged.
+- **Update** replaces the record. An omitted `enabled` keeps the stored value, and
+  so does an omitted or empty credential. Every other omitted field is reset,
+  including port and interval: send the whole device. A credential that the
+  version and the protocols do not use is dropped. It answers `400` for the same
+  reasons as create, and when it changes the address or the port without every
+  credential the device uses; the answer names the missing ones. An unknown ID or
+  a name already in use answers `500`. A poller failure is only logged.
 - **Delete** detaches the device from the poller first, within 5 s. If that fails
   the answer is `503` and the record is kept. A device the poller does not hold
   counts as detached. An unknown ID answers `500`.
@@ -186,9 +192,9 @@ first. Narrow the root or the limit for a slow device.
 
 | Method and path | Success | Errors | Source | Route | Handler |
 |---|---|---|---|---|---|
-| `GET /api/devices/{id}/mibs` | 200 `{"direct_mibs", "all_mibs"}` | 400, 500 | storage | 363 | `device.go:221` |
-| `POST /api/devices/{id}/mibs` | 200 assignment result | 400, 500 | storage, poller state, live Prometheus | 364 | `device.go:248` |
-| `DELETE /api/devices/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | 365 | `device.go:341` |
+| `GET /api/devices/{id}/mibs` | 200 `{"direct_mibs", "all_mibs"}` | 400, 500 | storage | 363 | `device.go:201` |
+| `POST /api/devices/{id}/mibs` | 200 assignment result | 400, 500 | storage, poller state, live Prometheus | 364 | `device.go:228` |
+| `DELETE /api/devices/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | 365 | `device.go:321` |
 | `GET /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | 366 | `assignment.go:233` |
 | `PUT /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | 367 | `assignment.go:250` |
 | `GET /api/devices/{id}/mibs/{mibId}/estimate` | 200 estimate | 400, 404, 500 | storage, poller state, live Prometheus | 368 | `mib_cost.go:359` |
@@ -213,9 +219,9 @@ first. Narrow the root or the limit for a slow device.
 
 | Method and path | Success | Errors | Source | Route | Handler |
 |---|---|---|---|---|---|
-| `GET /api/devices/{id}/profiles` | 200 `{"profiles": [Profile]}` | 400, 500 | storage | 372 | `device.go:358` |
-| `POST /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | 373 | `device.go:346` |
-| `DELETE /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | 374 | `device.go:352` |
+| `GET /api/devices/{id}/profiles` | 200 `{"profiles": [Profile]}` | 400, 500 | storage | 372 | `device.go:338` |
+| `POST /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | 373 | `device.go:326` |
+| `DELETE /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | 374 | `device.go:332` |
 
 ### Profiles
 

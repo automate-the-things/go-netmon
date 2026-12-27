@@ -2235,7 +2235,6 @@ class MonitoringApp {
         document.querySelector('#deviceForm input[name="name"]').readOnly = false;
         document.querySelector('#deviceForm input[name="community"]').placeholder = 'public';
         document.getElementById('deviceMoveHint').hidden = true;
-        this.communityStored = false;
         this.syncDeviceVersionFields();
         this.showModal('deviceModal');
     }
@@ -2268,7 +2267,6 @@ class MonitoringApp {
             const community = form.querySelector('input[name="community"]');
             community.value = '';
             community.placeholder = device.community_set ? 'leave blank to keep the stored one' : 'public';
-            this.communityStored = device.community_set === true;
             document.getElementById('deviceMoveHint').hidden = false;
             form.querySelector('input[name="auth_password"]').value = '';
             form.querySelector('input[name="priv_password"]').value = '';
@@ -2304,7 +2302,9 @@ class MonitoringApp {
         const username = form.querySelector('input[name="username"]');
         if (username) username.required = isV3;
         const communityInput = form.querySelector('input[name="community"]');
-        if (communityInput) communityInput.required = !isV3 && !this.communityStored;
+        // An edit may leave it blank: the server keeps the stored one.
+        const isEdit = form.querySelector('input[name="id"]').value !== '';
+        if (communityInput) communityInput.required = !isV3 && !isEdit;
     }
 
     // selectStoredOption selects a stored value, adding an option for one the

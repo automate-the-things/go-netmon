@@ -101,7 +101,8 @@ native install and the Compose stack.
 
 **Anyone who can reach the web UI can read the SNMP community and SNMPv3
 passphrases of every device.** They can also add, change and delete devices and
-import MIBs. The routes that return credentials are listed in
+import MIBs. The device routes accept credentials but do not return them. Some
+routes still return SNMP credentials in clear text, among them those in
 [snmp-credentials/architecture.md](../snmp-credentials/architecture.md#web-ui-api),
 and the correction is tracked in
 [#1](https://github.com/jeremyhahn/go-netmon/issues/1).
@@ -143,8 +144,9 @@ listens on loopback only.
 ### What is defended
 
 - **SNMP credentials in the poller's memory.** They are sealed with go-enclave
-  and opened only for the length of a request. The web UI, the API, the CLI and
-  the disk are not covered. See
+  and opened only for the length of a request. The web UI, the CLI and the disk
+  are not covered. The device routes of the API keep credentials out of their
+  responses; some other routes do not. See
   [snmp-credentials/architecture.md](../snmp-credentials/architecture.md).
 - **Filesystem containment in `netmon-backup`.** Each path is resolved against an
   open directory handle, so a path cannot leave the chosen directory.

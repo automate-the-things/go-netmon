@@ -23,9 +23,9 @@ type Device struct {
 	CreatedAt   time.Time `json:"created_at"`
 
 	// Community is the credential of a v1 or v2c device. Like AuthPassword and
-	// PrivPassword it is write-only: the server never returns it. On an update,
-	// empty keeps the stored one, except that an update that changes Address or
-	// Port must carry every credential the device uses.
+	// PrivPassword it is write-only: a device that was read has it empty. On an
+	// update, empty keeps the stored one, except that an update that changes
+	// Address or Port must carry every credential the device uses.
 	Community string `json:"community,omitempty"`
 
 	// CommunitySet, AuthPasswordSet and PrivPasswordSet state whether the device
