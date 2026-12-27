@@ -3,6 +3,7 @@
 package snmp
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gosnmp/gosnmp"
@@ -39,9 +40,9 @@ func TestV1BulkWalkFallsBackToWalk(t *testing.T) {
 
 	client := connectedClient(t, agent, "1")
 
-	results, err := client.BulkWalkAll("1.3.6.1.2.1.2.2.1.2")
+	results, err := client.BulkWalkAllContext(context.Background(), "1.3.6.1.2.1.2.2.1.2")
 	if err != nil {
-		t.Fatalf("BulkWalkAll over v1: %v", err)
+		t.Fatalf("BulkWalkAllContext over v1: %v", err)
 	}
 	if len(results) != 3 {
 		t.Fatalf("walked %d rows, want 3", len(results))
@@ -62,8 +63,8 @@ func TestV2cStillUsesGetBulk(t *testing.T) {
 	if _, op := client.bulkWalker(); op != "BULKWALK" {
 		t.Errorf("a v2c client walks with %q, want BULKWALK", op)
 	}
-	if _, err := client.BulkWalkAll("1.3.6.1.2.1.2.2.1.2"); err != nil {
-		t.Fatalf("BulkWalkAll over v2c: %v", err)
+	if _, err := client.BulkWalkAllContext(context.Background(), "1.3.6.1.2.1.2.2.1.2"); err != nil {
+		t.Fatalf("BulkWalkAllContext over v2c: %v", err)
 	}
 }
 

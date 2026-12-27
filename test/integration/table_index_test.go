@@ -938,7 +938,7 @@ func pollAgent(t *testing.T, agent *testsupport.SNMPAgent) []*snmp.Result {
 
 	var results []*snmp.Result
 	for _, root := range []string{ifEntryOID, bgpEntryOID} {
-		walked, walkErr := client.BulkWalkAll(root)
+		walked, walkErr := client.BulkWalkAllContext(context.Background(), root)
 		if walkErr != nil {
 			t.Fatalf("bulk walk %s: %v", root, walkErr)
 		}

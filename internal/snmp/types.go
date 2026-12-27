@@ -12,7 +12,7 @@ import (
 type Result struct {
 	OID       string
 	Type      gosnmp.Asn1BER
-	Value     interface{}
+	Value     any
 	Timestamp time.Time
 }
 

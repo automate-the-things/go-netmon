@@ -234,7 +234,7 @@ func TestResult_IsGauge(t *testing.T) {
 func TestResult_GetInt64Value(t *testing.T) {
 	tests := []struct {
 		name        string
-		value       interface{}
+		value       any
 		expected    int64
 		expectError bool
 	}{
@@ -268,7 +268,7 @@ func TestResult_GetInt64Value(t *testing.T) {
 func TestResult_GetStringValue(t *testing.T) {
 	tests := []struct {
 		name        string
-		value       interface{}
+		value       any
 		expected    string
 		expectError bool
 	}{
