@@ -1,10 +1,15 @@
 package metrics
 
 import (
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gosnmp/gosnmp"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
+	"github.com/jeremyhahn/go-netmon/internal/snmp"
 )
 
 // newCacheWithOIDs builds a TableIndexCache backed by a temporary store holding
@@ -140,6 +145,113 @@ func TestExtractIndexLabelsFallsBackWithoutIndexColumns(t *testing.T) {
 
 	if got := labels["ifindex"]; got != "5" {
 		t.Errorf("ifindex = %q, want %q", got, "5")
+	}
+}
+
+// TestConvertFixedLengthAddressIndex converts a reading of a table indexed by
+// InetAddressIPv4 or InetAddressIPv6. Both have a fixed SIZE, so the index is
+// the bare octets, whatever type or length the first one looks like.
+func TestConvertFixedLengthAddressIndex(t *testing.T) {
+	const entryOID = "1.3.6.1.4.1.99999.1.1"
+
+	families := []struct {
+		indexType string
+		length    int
+		rest      string // the octets after the first one
+		wantAfter map[string]string
+	}{
+		{
+			indexType: "InetAddressIPv4",
+			length:    4,
+			rest:      ".4.100.7",
+			wantAfter: map[string]string{"1": "1.4.100.7", "2": "2.4.100.7", "4": "4.4.100.7", "16": "16.4.100.7"},
+		},
+		{
+			indexType: "InetAddressIPv6",
+			length:    16,
+			rest:      ".16.0.0.0.0.0.0.0.0.0.0.0.0.0.9",
+			wantAfter: map[string]string{
+				"1": "110:0:0:0:0:0:0:9", "2": "210:0:0:0:0:0:0:9",
+				"4": "410:0:0:0:0:0:0:9", "16": "1010:0:0:0:0:0:0:9",
+			},
+		},
+	}
+
+	for _, family := range families {
+		address := mib.IndexColumn{Name: "peerAddr", Type: family.indexType, BaseType: "OctetString", FixedLength: family.length}
+		port := mib.IndexColumn{Name: "peerPort", Type: "Integer32", BaseType: "Integer32"}
+
+		// The MIB parser records the index columns; a learned table has only
+		// their types.
+		withColumns := &TableIndexInfo{
+			EntryOID:     entryOID,
+			IndexNames:   []string{address.Name, port.Name},
+			IndexTypes:   []string{address.Type, port.Type},
+			IndexColumns: []mib.IndexColumn{address, port},
+		}
+		typesOnly := &TableIndexInfo{
+			EntryOID:   entryOID,
+			IndexNames: withColumns.IndexNames,
+			IndexTypes: withColumns.IndexTypes,
+		}
+
+		for source, table := range map[string]*TableIndexInfo{"index columns": withColumns, "index types": typesOnly} {
+			for first, want := range family.wantAfter {
+				for _, wantPort := range []string{"", "179"} {
+					suffix := first + family.rest
+					if wantPort != "" {
+						suffix += "." + wantPort
+					}
+					t.Run(strings.Join([]string{family.indexType, source, suffix}, "/"), func(t *testing.T) {
+						info := *table
+						cache := newTestCache([]*TableIndexInfo{&info}, nil)
+
+						samples := ConvertSNMPResultsWithTableIndexes("router1", []*snmp.Result{{
+							OID:       entryOID + ".3." + suffix,
+							Type:      gosnmp.Counter32,
+							Value:     uint(7),
+							Timestamp: time.Now(),
+						}}, nil, cache, nil)
+						if len(samples) != 1 {
+							t.Fatalf("got %d samples, want 1", len(samples))
+						}
+						if got := samples[0].Labels["peeraddr"]; got != want {
+							t.Errorf("peeraddr = %q, want %q", got, want)
+						}
+						if got := samples[0].Labels["peerport"]; got != wantPort {
+							t.Errorf("peerport = %q, want %q", got, wantPort)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestParseIndexValueShortFixedLengthAddress pins what an index with fewer
+// values than its address type has decodes to.
+func TestParseIndexValueShortFixedLengthAddress(t *testing.T) {
+	tests := []struct {
+		name         string
+		indexType    string
+		parts        []string
+		wantValue    string
+		wantConsumed int
+	}{
+		{name: "one IPv4 value", indexType: "InetAddressIPv4", parts: []string{"10"}, wantValue: "", wantConsumed: 1},
+		{name: "IPv4 that looks like a length", indexType: "InetAddressIPv4", parts: []string{"4", "0", "0"}, wantValue: "", wantConsumed: 3},
+		{name: "IPv4 without a format", indexType: "InetAddressIPv4", parts: []string{"10", "0", "0"}, wantValue: "10", wantConsumed: 1},
+		{name: "IPv6 that looks like a length", indexType: "InetAddressIPv6", parts: []string{"16", "0", "0"}, wantValue: "", wantConsumed: 3},
+		{name: "IPv6 without a format", indexType: "InetAddressIPv6", parts: []string{"32", "1", "13"}, wantValue: "32", wantConsumed: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			value, consumed := parseIndexValue(tt.parts, tt.indexType)
+			if value != tt.wantValue || consumed != tt.wantConsumed {
+				t.Errorf("parseIndexValue(%v) = %q, %d, want %q, %d", tt.parts, value, consumed, tt.wantValue, tt.wantConsumed)
+			}
+		})
 	}
 }
 

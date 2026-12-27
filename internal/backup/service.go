@@ -42,6 +42,12 @@ import (
 	"time"
 )
 
+// DefaultRestartWait is 3 seconds: long enough to see a service that exits on a
+// bad configuration or store, short enough not to matter to a backup. The start
+// command does not wait for that, and a container the runtime keeps restarting
+// does not count as running between its attempts, which are further apart each time.
+const DefaultRestartWait = 3 * time.Second
+
 // Config configures a Service. Every field that names a location is explicit;
 // nothing is inferred from the working directory.
 type Config struct {
@@ -72,6 +78,10 @@ type Config struct {
 	// Now supplies the clock, so timestamps in tests are not the wall clock.
 	// Nil means time.Now.
 	Now func() time.Time
+
+	// RestartWait is how long a backup waits after starting the services again
+	// before it checks that they run. Zero means DefaultRestartWait.
+	RestartWait time.Duration
 
 	// CreatedBy is recorded in manifests as the provenance of a backup.
 	CreatedBy string
@@ -128,6 +138,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	if cfg.Out == nil {
 		cfg.Out = io.Discard
+	}
+	if cfg.RestartWait == 0 {
+		cfg.RestartWait = DefaultRestartWait
 	}
 	if cfg.CreatedBy == "" {
 		cfg.CreatedBy = "unknown"
