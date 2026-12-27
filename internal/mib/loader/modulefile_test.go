@@ -3,7 +3,7 @@ package loader
 import (
 	"bytes"
 	"errors"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,14 +11,16 @@ import (
 	"time"
 )
 
-// captureLog collects what the standard logger writes until the test ends.
+// captureLog collects what the default logger writes until the test ends.
+//
+// Later lines go to stderr through a handler of their own: slog's initial
+// logger, once replaced, would keep writing to the buffer.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 
 	var buf bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(previous) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil))) })
 	return &buf
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -54,6 +55,37 @@ func TestParseLevelRejectsUnknown(t *testing.T) {
 		if levelErr.Level != in {
 			t.Errorf("LevelError.Level = %q, want %q", levelErr.Level, in)
 		}
+	}
+}
+
+// TestSetDefaultKeepsUnconvertedLinesAtLevelWarn writes through the standard
+// log package, as a package that is not converted does: the failure it may
+// report has to pass level warn, in the configured format.
+func TestSetDefaultKeepsUnconvertedLinesAtLevelWarn(t *testing.T) {
+	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		slog.SetLogLoggerLevel(slog.LevelInfo)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+
+	var sink bytes.Buffer
+	logger, err := NewWithWriter(levelConfig("warn"), &sink)
+	if err != nil {
+		t.Fatalf("NewWithWriter: %v", err)
+	}
+	SetDefault(logger)
+
+	slog.Info("progress")
+	log.Print("the store is gone")
+
+	var record struct{ Level, Msg string }
+	if err := json.Unmarshal(sink.Bytes(), &record); err != nil {
+		t.Fatalf("the output is not one JSON record: %v\n%s", err, sink.String())
+	}
+	if record.Level != "WARN" || record.Msg != "the store is gone" {
+		t.Errorf("record = %+v, want the unconverted line at WARN", record)
 	}
 }
 
