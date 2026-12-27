@@ -496,17 +496,6 @@ func (w *worker) ensureClient() error {
 	return nil
 }
 
-// isScalarOID determines if an OID is a scalar that needs .0 appended
-// An OID is scalar if it's NOT a table, column, or table entry
-func isScalarOID(oid *mib.OIDMetadata) bool {
-	// If it's a table, column, or table entry, it's NOT scalar
-	if oid.IsTable || oid.IsColumn || oid.IsTableEntry {
-		return false
-	}
-	// Everything else (including objects marked as IsScalar=false) is scalar
-	return true
-}
-
 // ensureScalarSuffix ensures a scalar OID ends with .0
 func ensureScalarSuffix(oidStr string) string {
 	// Check if it doesn't already end with .0
@@ -597,7 +586,8 @@ func (w *worker) poll(ctx context.Context) {
 	var health cycle
 
 	// planned counts this cycle's SNMP operations and attempted those sent.
-	planned := len(tableOIDs) + (len(scalarOIDs)+maxOIDsPerRequest-1)/maxOIDsPerRequest
+	chunks := (len(scalarOIDs) + maxOIDsPerRequest - 1) / maxOIDsPerRequest
+	planned := len(tableOIDs) + chunks
 	attempted := 0
 
 	// Poll scalar OIDs using GetMultiple (batch operation with chunking)
@@ -618,7 +608,7 @@ func (w *worker) poll(ctx context.Context) {
 			w.logger.DebugContext(ctx, "polling scalar OID chunk",
 				"oids", len(chunk),
 				"chunk", i/maxOIDsPerRequest+1,
-				"chunks", (len(scalarOIDs)+maxOIDsPerRequest-1)/maxOIDsPerRequest)
+				"chunks", chunks)
 			// Slicing the sample is only worth doing if it will be printed.
 			if i == 0 && len(chunk) > 0 && traceOIDs {
 				w.logger.DebugContext(ctx, "first chunk sample", "oids", chunk[:min(5, len(chunk))])
@@ -640,7 +630,7 @@ func (w *worker) poll(ctx context.Context) {
 
 		if pollErr == nil && len(allResults) > 0 {
 			log.Printf("Successfully polled %d scalar OIDs in %d chunks for device %s",
-				len(scalarOIDs), (len(scalarOIDs)+maxOIDsPerRequest-1)/maxOIDsPerRequest, w.device.Name)
+				len(scalarOIDs), chunks, w.device.Name)
 		}
 	}
 
@@ -940,14 +930,4 @@ func (p *Poller) RemoveDevice(deviceName string) error {
 	}
 
 	return nil
-}
-
-// GetPoolSize returns the number of SNMP clients in the pool
-func (p *Poller) GetPoolSize() int {
-	return p.pool.Size()
-}
-
-// HealthCheck performs a health check on all devices
-func (p *Poller) HealthCheck() map[string]error {
-	return p.pool.HealthCheck()
 }

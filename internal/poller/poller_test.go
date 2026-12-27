@@ -498,11 +498,11 @@ func TestPoller_AddDevice_PreservesAllFields(t *testing.T) {
 	}
 }
 
-func TestPoller_GetPoolSize(t *testing.T) {
+func TestPoller_NewPoolIsEmpty(t *testing.T) {
 	cfg := getTestConfig(t)
 	poller := New(cfg, nil)
 
-	size := poller.GetPoolSize()
+	size := poller.pool.Size()
 	if size != 0 {
 		t.Errorf("Expected pool size 0, got %d", size)
 	}
@@ -614,16 +614,6 @@ func TestPoller_RemoveDevice_Success(t *testing.T) {
 	}
 }
 
-func TestPoller_HealthCheck_Empty(t *testing.T) {
-	cfg := getTestConfig(t)
-	poller := New(cfg, nil)
-
-	results := poller.HealthCheck()
-	if len(results) != 0 {
-		t.Errorf("Expected 0 health check results, got %d", len(results))
-	}
-}
-
 func TestPollResult(t *testing.T) {
 	result := &PollResult{
 		DeviceName: "test-device",
@@ -710,7 +700,7 @@ func TestPoller_ConcurrentPolling(t *testing.T) {
 		}
 	}
 
-	if size := p.GetPoolSize(); size != len(names) {
+	if size := p.pool.Size(); size != len(names) {
 		t.Errorf("pool size = %d, want one client per device (%d)", size, len(names))
 	}
 
