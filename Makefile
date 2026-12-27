@@ -297,7 +297,7 @@ coverage-grafana-template: ## Generate Grafana template package coverage
 	@echo "Grafana template coverage: $(COVERAGE_DIR)/coverage-grafana-template.html"
 
 # golangci-lint version; must match the pin in .github/workflows/ci.yml (v2.13.0's nilness pass panics).
-GOLANGCI_LINT_VERSION := v2.14.0
+GOLANGCI_LINT_VERSION := v2.16.0
 
 # The oldest govulncheck install-tools accepts, and the one it installs; must match GOVULNCHECK_MIN in .github/workflows/ci.yml.
 GOVULNCHECK_VERSION := v1.8.0
@@ -326,7 +326,7 @@ require-golangci-lint:
 	@# looking for a defect that is not there.
 	@#
 	@# The version is read as the field after the literal word "version"
-	@# ("golangci-lint has version 2.14.0 built with go1.27.1 from ...") rather
+	@# ("golangci-lint has version 2.16.0 built with go1.27.5 from ...") rather
 	@# than by column, so a change to the surrounding wording does not silently
 	@# turn this check into a no-op. version_of also fails on a binary that
 	@# prints a banner and then exits nonzero; see its definition.

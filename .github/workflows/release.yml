@@ -99,7 +99,7 @@ jobs:
 
       - name: Provide golangci-lint
         env:
-          GOLANGCI_LINT_MIN: "2.14.0"    # keep in step with the Makefile
+          GOLANGCI_LINT_MIN: "2.16.0"    # keep in step with the Makefile
         run: |
           set -eu
           gobin="$(go env GOPATH)/bin"
