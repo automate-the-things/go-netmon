@@ -1,6 +1,6 @@
 # Web UI architecture
 
-> **Status: NORMATIVE** · Scope: `cmd/webui`, `internal/webui` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/webui`, `internal/webui` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -41,7 +41,7 @@ own records and reads all metrics from Prometheus.
    direct assignments and those of its profiles.
 2. **Poller startup.** With `WEBUI_URL` set, the poller fetches its device list
    from the web UI once at start. See [configuration sync](../startup-sync/engineering.md).
-3. **Web UI startup.** The web UI registers every stored device with the poller.
+3. **Web UI startup.** The web UI registers every enabled device with the poller.
 4. **Dashboards.** The server builds panels and their queries from the metric
    catalog in Prometheus. See
    [dashboard generation](../dashboard-generation/architecture.md).
@@ -56,7 +56,7 @@ own records and reads all metrics from Prometheus.
 | Create or update a device | The record is saved. The push failure is logged. |
 | Change an assignment or profile | The record is saved. The push failure is logged. |
 | Delete a device | `503`, and nothing is deleted. |
-| Fleet status | Every device is listed as `unknown` with the reason. |
+| Fleet status | Every enabled device is listed as `unknown` with the reason, and a disabled one as `disabled`. |
 
 A delete detaches the device from the poller first
 (`internal/webui/api/device.go`). A record deleted while its polling continues
@@ -75,7 +75,9 @@ is given.
 
 - There is no authentication or authorization. Whoever reaches the port has full
   control. See [security posture](../deployment/architecture.md#6-security-posture).
-- Device responses and exports carry SNMP credentials in clear text.
+- Device responses state which credentials are set, never their values. Exports
+  and some other routes carry SNMP credentials in clear text. See
+  [SNMP credentials](../snmp-credentials/architecture.md#web-ui-api).
 - The WebSocket upgrader accepts any origin
   (`internal/webui/api/websocket.go:18`).
 - The browser loads the chart library from a public CDN.

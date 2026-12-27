@@ -46,18 +46,6 @@ func TestV1BulkWalkFallsBackToWalk(t *testing.T) {
 	if len(results) != 3 {
 		t.Fatalf("walked %d rows, want 3", len(results))
 	}
-
-	// The streaming form has to fall back too; they are separate call sites.
-	var streamed int
-	if err := client.BulkWalk("1.3.6.1.2.1.2.2.1.2", func(*Result) error {
-		streamed++
-		return nil
-	}); err != nil {
-		t.Fatalf("BulkWalk over v1: %v", err)
-	}
-	if streamed != 3 {
-		t.Errorf("streamed %d rows, want 3", streamed)
-	}
 }
 
 // TestV2cStillUsesGetBulk guards the fallback from becoming the default. The

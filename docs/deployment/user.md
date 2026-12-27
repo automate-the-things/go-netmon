@@ -1,6 +1,6 @@
 # Deployment — user guide
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 How to put go-netmon on a machine and keep it there. `HOST` is the appliance
@@ -17,16 +17,19 @@ and `USER` is an SSH account on it that can `sudo` without a password.
   it themselves, see [Locked memory](#locked-memory).
 - Nothing else. No Docker, no Go toolchain, no checkout of this repository.
 
+The machine that runs `make deploy` needs a Go toolchain and, for
+`make prometheus-bin`, Docker.
+
 ### Locked memory
 
-The poller and the web UI keep every device's SNMP community string and v3
-passphrases sealed, and open them into locked memory only for the length of
-one request. One open locks at most 24 KiB: three secrets, each a 4 KiB
-plaintext page and its data key's page. The sealer keeps 12 KiB of keys locked
-for the life of the process. Both processes size a budget from the
-`RLIMIT_MEMLOCK` they start with, log it once
-(`credential locked-memory budget`), and make an open wait while the budget is
-in use rather than fail.
+The poller keeps every device's SNMP community string and v3 passphrases
+sealed, and opens them into locked memory only for the length of one request.
+The web UI does not seal credentials. One open locks at most 24 KiB: three
+secrets, each a 4 KiB plaintext page and its data key's page. The poller also
+keeps 12 KiB of keys locked while it runs. When it seals the first credential,
+it sizes a budget from its `RLIMIT_MEMLOCK` and logs it once
+(`credential locked-memory budget`). An open waits while the budget is in use;
+it does not fail.
 
 | Where | Setting | Holds at once |
 |---|---|---|
@@ -34,15 +37,13 @@ in use rather than fail.
 | Docker Compose files | `ulimits: memlock` of 16777216 | the same |
 | Docker default, or systemd before 253 | 64 KiB | two; every other poll waits |
 
-A limit too small to open even one device's credentials stops the service at
-startup with `RLIMIT_MEMLOCK is N bytes, below the M bytes opening a credential
-needs`. Raise it: `LimitMEMLOCK=` in the unit, `ulimits: memlock` in Compose,
+With a limit too small for a device's credentials, the poller does not poll that
+device and logs `RLIMIT_MEMLOCK is N bytes, below the M bytes opening a
+credential needs`. If the device is in the poller's own `config.yaml`, the poller
+does not start. Raise the limit: `LimitMEMLOCK=` in the unit, `ulimits: memlock` in Compose,
 `docker run --ulimit memlock=<bytes>`, or `ulimit -l`. To size it
 for a fleet that polls all at once, allow 24 KiB per device plus 12 KiB in all,
 and round up.
-
-The machine that runs `make deploy` needs a Go toolchain and, for
-`make prometheus-bin`, Docker.
 
 ## 2. First deployment
 
@@ -52,15 +53,15 @@ make deploy HOST=monitor.example.com USER=ops
 ```
 
 That builds five static binaries, ships them with the bundled standard MIBs,
-the alert rules and the unit files, creates the `go-netmon` and `prometheus` system accounts,
-writes `/etc/go-netmon/`, and enables and starts three services. It prints each
+the alert rules and the unit files, creates the `go-netmon` and `prometheus`
+system accounts, writes `/etc/go-netmon/`, and enables and starts three services. It prints each
 step and exits non-zero if any unit fails to come up, with that unit's last 30
 journal lines.
 
 Then open `http://HOST:8080` and add devices. **Read
 [security posture](architecture.md#6-security-posture) first**:
-the web UI is unauthenticated and returns SNMP community strings to anyone who
-reaches it.
+the web UI is unauthenticated, and some of its routes return SNMP credentials in
+clear text to anyone who reaches it.
 
 To see what would happen without doing it:
 
@@ -70,10 +71,13 @@ make deploy-dry-run HOST=monitor.example.com USER=ops
 
 ## 3. Redeploying
 
-Use the same command. New binaries and alert rules replace the old ones, unit
-files are rewritten only if they changed, and your configuration and data are
-left alone. Put your own alert rules in the checkout's `deploy/rules/`, not on
-the appliance: a deploy replaces that directory.
+Use the same command. New binaries, bundled standard MIBs and alert rules
+replace the old ones, unit files are rewritten only if they changed, and your
+configuration and data are left alone. The services restart.
+
+A deploy with Prometheus overwrites the shipped rule files in
+`/etc/go-netmon/rules`. Other files there stay, so put your own alert rules in a
+`.yml` file with another name. Do not edit a shipped one.
 
 ```sh
 make deploy HOST=monitor.example.com USER=ops
@@ -86,6 +90,15 @@ make deploy HOST=monitor.example.com USER=ops DEPLOY_ARGS=--force-config
 ```
 
 Each replaced file is kept beside the new one as `<file>.replaced-<timestamp>`.
+
+To install without starting or restarting anything:
+
+```sh
+make deploy HOST=monitor.example.com USER=ops DEPLOY_ARGS=--no-start
+```
+
+The units are installed and enabled. Services that already run keep the old
+binaries until you restart them.
 
 ## 4. Migrating an existing deployment
 
@@ -100,7 +113,10 @@ make backup BACKUP_ARGS='--name premigration'
 
 That stops the stack for the length of the copy, because Pebble and the
 Prometheus TSDB cannot be copied safely while they are written. It starts the
-stack again on every exit path.
+stack again, also after an error. If services do not start again,
+`netmon-backup` exits with status 1, so `make backup` fails. The error says that
+the backup is complete and names the services that are down. Start them by hand;
+you can use the backup.
 
 **Then, from anywhere that can reach both:**
 
@@ -110,8 +126,8 @@ make migrate HOST=monitor.example.com USER=ops FROM=backups/premigration \
     MIGRATE_ARGS=--replace
 ```
 
-`--replace` is needed because the deploy has already started the services,
-which create their own data. Without it `migrate.sh` refuses.
+`--replace` is needed because the deploy has already created data on the
+appliance, also with `--no-start`. Without it `migrate.sh` refuses.
 
 What moves, and what it means if you skip it:
 
@@ -120,11 +136,13 @@ What moves, and what it means if you skip it:
 | `metrics` | `/var/lib/prometheus` | **All monitoring history.** go-netmon stores no samples itself. |
 | `webui` | `/var/lib/go-netmon/webui` | **Every device added through the web UI.** They live here, not in `config.yaml`. |
 | `poller` | `/var/lib/go-netmon/poller` | Uploaded MIB modules. You can import them again. |
-| `grafana` | not restored | Nothing. Dashboards regenerate from MIBs. |
+| `grafana` | not restored | Dashboards generated from MIBs can be generated again. Changes made in Grafana stay behind. |
+| `config.yaml`, `prometheus.yml`, the MIB tree | not moved | Your settings and your own MIB files. Copy them by hand. |
 
 The migration verifies checksums before it stops anything, restores each
 component into `<dir>.incoming` and renames it into place, and keeps whatever
-was there before as `<dir>.replaced`. The source host is never contacted.
+was there before as `<dir>.replaced`. A `<dir>.replaced` from an earlier
+migration is deleted. The source host is never contacted.
 Decommission the old stack yourself, after section 5 passes.
 
 If the backup is already sitting on the appliance:
@@ -150,9 +168,16 @@ curl -s http://127.0.0.1:8080/api/devices | jq '.devices | length'
 
 # Same history? minTime is the oldest sample in the head block, in ms.
 curl -s http://127.0.0.1:9090/api/v1/status/tsdb | jq '.data.headStats'
+
+# Are samples delivered?
+curl -s http://127.0.0.1:9100/metrics | grep gonetmon_export
 ```
 
-Compare the device count with the old deployment, and open a chart that spans
+Read `gonetmon_export_dropped_samples_total` first. Above zero, samples were
+collected and not delivered, and the `reason` label says why; see
+[Is anything lost](../metrics/user.md#is-anything-lost).
+
+After a migration, compare the device count with the old deployment, and open a chart that spans
 the time before the migration. Then clean up. The uploaded backup holds SNMP
 credentials:
 
@@ -165,10 +190,13 @@ rm -rf /tmp/go-netmon-migrate.*
 
 ```sh
 systemctl status go-netmon
-journalctl -u go-netmon -f           # JSON lines
-journalctl -u go-netmon -p err       # errors only
+journalctl -u go-netmon -f
 systemctl restart go-netmon
 ```
+
+The journal gives every line of the services the same priority, so
+`journalctl -p err` does not find their errors. Search the text instead, for
+example `journalctl -u go-netmon -g 'error|failed|warning'`.
 
 To change the logging level, edit `logging.level` in
 `/etc/go-netmon/config.yaml` and restart.
@@ -196,6 +224,15 @@ To wait for it:
 until curl -fsS -o /dev/null http://127.0.0.1:8080/; do sleep 5; done
 ```
 
+The port answers before every dashboard is complete. A dashboard with
+`catalog_unavailable` set means that the web UI could not read the metric catalog
+from Prometheus. To wait for the dashboard of device 1:
+
+```sh
+until out=$(curl -fsS --max-time 20 http://127.0.0.1:8080/api/devices/1/dashboard) \
+  && ! grep -q catalog_unavailable <<<"$out"; do sleep 10; done
+```
+
 `systemctl reload go-netmon-webui` re-reads the configuration and applies the
 alarm rules without a restart. Every other setting needs a restart. A file that
 does not load leaves the running rules in place and logs the reason.
@@ -205,14 +242,18 @@ On boot, the poller waits for the web UI to serve before it starts.
 ## 7. When something is wrong
 
 **The poller exits immediately.** Look for
-`prometheus.remote_write_url cannot be empty`. The poller has no local sample
+`prometheus.remote_write_url: cannot be empty`. The poller has no local sample
 storage and refuses to run without somewhere to write. Either deploy the local
 Prometheus or point the URL at one that exists.
 
 **The poller runs but no device metrics appear.** The device list comes from
 the web UI. If `go-netmon-webui` is down, the poller starts with nothing to
-poll and logs `0 enabled devices`. Check `journalctl -u go-netmon-webui`, then
-restart the poller once the web UI is up.
+poll and logs `Continuing with local configuration...`. A good start logs
+`Successfully synchronized configuration` with the number of devices.
+`0 enabled devices` is normal: it counts the devices in `config.yaml` only.
+Check `journalctl -u go-netmon-webui`. When the web UI starts, it registers its
+devices with the running poller. If it logs `failed to register device`, restart
+the poller once the web UI is up.
 
 **Prometheus will not become ready after a migration.** WAL replay over a large
 restored TSDB takes minutes. `journalctl -u prometheus` reports replay

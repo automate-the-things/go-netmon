@@ -1,6 +1,6 @@
 # Testing
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 How to run the test suites, how the integration stack works, and what a test here
@@ -48,7 +48,7 @@ Code behind the `fips` tag is built and tested only by the FIPS jobs; see
 `CI Passed` is the gate over whichever tier ran. The security job runs
 `make security`. CI does not run the browser specs, only their target guard.
 `make ci` does not run `security`, `test-scripts` or `lint-scripts`, which CI
-does.
+does. CI does not run `check-tracked` or `validate-mibs`.
 
 ## Integration suite
 
@@ -102,8 +102,61 @@ Never remove a test stack with a bare `docker compose down -v`: without `-p` it
 acts on the deployed stack. Use `make integration-down`.
 
 `make integration-test-ordering` runs only the remote-write ordering tests.
-`make integration-test-mibs` runs the MIB parser tests against the MIB files in
-`mibs/`. It needs Go, not Docker. `RUN=<pattern>` is passed to `go test -run`.
+
+## MIB parser tests
+
+These tests parse the MIB files in `mibs/`. They carry the `integration` build
+tag, so `make test` does not run them. They need Go and a checkout, not Docker
+or a device.
+
+| Command | Runs |
+|---|---|
+| `make integration-test-mibs` | Every test in `internal/mib/parser`, with the `integration` tag |
+| `make integration-test-mibs RUN=<pattern>` | The tests that match. The pattern is passed to `go test -run` |
+| `make bench-parser-integration` | Every test, then the benchmarks |
+
+The tests search `standard`, `cisco`, `asr1001`, `vendor` and `r640` under
+`mibs/`. A module that a test names and cannot find fails the test.
+
+### What the parser tests check
+
+`parser_integration_test.go`:
+
+| Test (`TestIntegration_...`) | Fails when |
+|---|---|
+| `LoadAllASR1001MIBs` | A file in `mibs/asr1001` does not load, has no nodes, or loads under another module name |
+| `ParseEveryASR1001Module` | Parsing a module in `mibs/asr1001` returns an error or panics |
+| `CISCO_BGP4_MIB_NoEmptyOIDs`, `IF_MIB_NoEmptyOIDs`, `BGP4_MIB_NoEmptyOIDs` | An object has no numeric OID, or the module has fewer objects than its minimum |
+| `TableStructureParsing` | IF-MIB does not have exactly five fully described tables |
+| `OIDHierarchy` | An IF-MIB column is not linked to its row and table |
+| `ObjectClassification` | IF-MIB has no scalar, table, entry, index or metric object, or an index column does not name its row |
+| `PollableOIDValidation` | A pollable object has no valid numeric OID, or under 10 percent of a module's objects are pollable |
+| `ChartabilityClassification` | A chartable IF-MIB object has no chart type, or an index column is chartable |
+| `EnumValues` | The labels of `ifAdminStatus` or `ifOperStatus` are wrong |
+| `CriticalMIBs` | One of the five critical modules does not resolve completely, or has no pollable object |
+| `DetailedOIDDump` | One of the first 20 CISCO-BGP4-MIB objects, which it prints, has no numeric OID |
+
+`parser_oid_integration_test.go`:
+
+| Test (`TestIntegration_...`) | Fails when |
+|---|---|
+| `MIBParsing_NoEmptyOIDs` | IF-MIB, CISCO-BGP4-MIB or SNMPv2-MIB has an empty OID, a known OID is wrong, or an object does not survive storage |
+| `StandardModulesParseCompletely` | SNMPv2-MIB, IF-MIB or IP-MIB loses objects, or a readable object has no type |
+
+### Minimum object counts
+
+| Module | Objects |
+|---|---|
+| IP-MIB | 293 |
+| CISCO-PROCESS-MIB | 190 |
+| CISCO-BGP4-MIB | 169 |
+| IF-MIB | 91 |
+| SNMPv2-MIB | 70 |
+| BGP4-MIB | 57 |
+| CISCO-MEMORY-POOL-MIB | 33 |
+
+When a count drops below its minimum, find out which objects were lost before you
+change the number.
 
 ## Browser specs
 
@@ -164,3 +217,59 @@ disallowed address, then `npm ci`, then the specs. It does not start the stack.
   state persists while you look at it.
 - **A tolerance is a claim.** Say what the number means and keep it below the
   smallest defect it must catch.
+
+## Test plan
+
+What proves each feature in [SPEC.md](../SPEC.md), and which tests are missing.
+
+### Levels
+
+| Level | Runs | Use it for |
+|---|---|---|
+| Unit | Every pull request | Any behavior that a loopback agent or a fake server can show |
+| Shell | Every pull request | Scripts, make targets and workflow files |
+| FIPS | `main`, or a pull request labelled `ci:full` | Behavior that differs in the `fips` build |
+| Integration | `main`, or a pull request labelled `ci:full` | Behavior of a real Prometheus or a real Docker daemon |
+| Browser | By hand: `make e2e-up`, `make test-e2e` | What a user sees and does on a page |
+
+Use the lowest level that can fail for the right reason.
+
+### What needs more than a unit test
+
+| Behavior | Level | Test |
+|---|---|---|
+| Samples travel from a device to Prometheus | Integration | `integration_test.go` |
+| Prometheus refuses or drops out-of-order samples as expected | Integration | `ordering_test.go` |
+| A volume keeps its files and owners through backup and restore | Integration | `backup_test.go` |
+| MD5, SHA-1 and DES are refused | FIPS | `internal/snmp/v3_fips_test.go` |
+| A FIPS build has no live stream | FIPS | `internal/webui/api/websocket_fips_test.go` |
+| Each tab subscribes only to what it shows | Browser | `lazy-subscribe.spec.ts` |
+| Selecting a table row filters its charts | Browser | `row-table.spec.ts` |
+| Attestations and multi-architecture images | Release workflow | none outside a release |
+
+Run the browser specs before merging a change to the web pages.
+
+### Missing tests
+
+Highest risk first.
+
+| Feature | Level | The test must show |
+|---|---|---|
+| testing | Shell | CI fails when the backup tests cannot reach a Docker daemon |
+| testing | Shell | Tests and deployments use one Prometheus major version |
+| devices | Unit | A renamed device is polled under its new name only |
+| cli | Unit | Every client method reaches a real route |
+| web-ui | Browser | Profiles can be listed, created and deleted |
+| web-ui | Browser | The alarm bell shows that a rule could not be evaluated |
+| snmp-polling | Integration | SNMPv1 and SNMPv3 devices reach Prometheus |
+| docs, ci | Shell | Every page has a banner and is indexed; no job prunes Docker |
+
+### Work that brings its own tests
+
+| Work | Issue |
+|---|---|
+| One sender for all metrics | [#2](../../../../issues/2) |
+| Bounded, cached metric reads | [#3](../../../../issues/3) |
+| FIPS policy and authPriv polling | [#4](../../../../issues/4) |
+| SBOM contents and licence checks | [#15](../../../../issues/15) |
+| SNMP credential handling | [#1](../../../../issues/1) |

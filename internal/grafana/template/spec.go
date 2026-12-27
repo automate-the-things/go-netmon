@@ -1,6 +1,7 @@
 package template
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -20,7 +21,7 @@ type Spec struct {
 // ToGrafanaDashboard converts the spec to a Grafana dashboard
 func (ds *Spec) ToGrafanaDashboard() (*Dashboard, error) {
 	if ds.Module == nil {
-		return nil, fmt.Errorf("module is required")
+		return nil, errModuleRequired
 	}
 
 	// Generate UID from module name
@@ -144,11 +145,11 @@ func (ds *Spec) AddVariable(variable Variable) {
 // Validate validates the dashboard spec
 func (ds *Spec) Validate() error {
 	if ds.Module == nil {
-		return fmt.Errorf("module is required")
+		return errModuleRequired
 	}
 
 	if ds.Module.Name == "" {
-		return fmt.Errorf("module name is required")
+		return errors.New("module name is required")
 	}
 
 	// Validate panel IDs are unique
@@ -164,7 +165,7 @@ func (ds *Spec) Validate() error {
 	varNames := make(map[string]bool)
 	for _, variable := range ds.Variables {
 		if variable.Name == "" {
-			return fmt.Errorf("variable name is required")
+			return errVariableNameRequired
 		}
 		if varNames[variable.Name] {
 			return fmt.Errorf("duplicate variable name: %s", variable.Name)

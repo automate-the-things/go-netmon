@@ -146,7 +146,9 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 		spec.AddVariable(b.convertToTemplateVariable(b.varGen.GenerateInterfaceVariable()))
 	}
 
-	// Generate panels
+	// Generate panels. The IDs start at 1 in each dashboard, so they do not
+	// depend on what this builder generated before.
+	b.panelGen.nextPanelID = 1
 	currentY := 0
 
 	// Add scalar panels first
@@ -160,10 +162,10 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 		currentY += rows * 8
 	}
 
-	// Add table panels
-	for tableName, columns := range tableOIDMap {
-		table := b.findTable(tableName, tables)
-		if table == nil {
+	// Add table panels in the order of ListTables, which is by table name
+	for _, table := range tables {
+		columns := tableOIDMap[table.Name]
+		if len(columns) == 0 {
 			continue
 		}
 
@@ -206,7 +208,7 @@ func (b *Builder) GenerateAll() ([]*template.Spec, []*ModuleError, error) {
 	}
 
 	if len(modules) == 0 {
-		return nil, nil, fmt.Errorf("no modules found in storage")
+		return nil, nil, errors.New("no modules found in storage")
 	}
 
 	specs := make([]*template.Spec, 0, len(modules))
@@ -248,7 +250,7 @@ func (b *Builder) generateScalarPanels(oids []*mib.OIDMetadata, startY int) []te
 			gPanel, err = b.panelGen.GenerateScalarPanel(oid, gridPos)
 		}
 
-		if err == nil && gPanel != nil {
+		if err == nil {
 			panel := b.convertGrafanaPanelToTemplate(gPanel)
 			panels = append(panels, panel)
 		}
@@ -283,16 +285,6 @@ func (b *Builder) findTableForColumn(oid *mib.OIDMetadata, tables []*mib.TableIn
 		}
 	}
 	return ""
-}
-
-// findTable finds a table by name
-func (b *Builder) findTable(name string, tables []*mib.TableInfo) *mib.TableInfo {
-	for _, table := range tables {
-		if table.Name == name {
-			return table
-		}
-	}
-	return nil
 }
 
 // convertGrafanaPanelToTemplate converts grafana.Panel to template.Panel
@@ -394,7 +386,7 @@ func (b *Builder) convertToTemplateVariable(gVar grafana.Variable) template.Vari
 		if q != nil {
 			queryStr = q.Query
 		}
-	case map[string]interface{}:
+	case map[string]any:
 		if qs, ok := q["query"].(string); ok {
 			queryStr = qs
 		}

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -533,7 +534,7 @@ func newDeviceTestCommand(env *Env) *cobra.Command {
 		ValidArgsFunction: env.completeNames(deviceNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 && address == "" {
-				return fmt.Errorf("specify a configured device or --address")
+				return errors.New("specify a configured device or --address")
 			}
 			readV3Passwords(cmd, &authPassword, &privPassword)
 

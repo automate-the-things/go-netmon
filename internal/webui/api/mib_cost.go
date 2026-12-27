@@ -297,14 +297,9 @@ func (s *Server) mibStore() (*mibstorage.Storage, error) {
 		return nil, &MIBStorageError{Reason: "MIB loader not available"}
 	}
 
-	storageInterface := s.mibLoader.GetStorage()
-	if storageInterface == nil {
+	store := s.mibLoader.GetStorage()
+	if store == nil {
 		return nil, &MIBStorageError{Reason: "MIB storage not available"}
-	}
-
-	store, ok := storageInterface.(*mibstorage.Storage)
-	if !ok {
-		return nil, &MIBStorageError{Reason: "unexpected MIB storage type"}
 	}
 	return store, nil
 }

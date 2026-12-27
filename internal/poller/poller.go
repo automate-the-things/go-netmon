@@ -18,7 +18,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/metrics"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
 )
 
@@ -332,9 +331,8 @@ func (p *Poller) newWorker(device *config.Device) (*worker, error) {
 		// If device has explicit modules assigned, use those instead of profile
 		if len(device.Modules) > 0 {
 			// Select OIDs from specified modules
-			storageInterface := p.mibLoader.GetStorage()
-			mibStorage, ok := storageInterface.(*storage.Storage)
-			if !ok || mibStorage == nil {
+			mibStorage := p.mibLoader.GetStorage()
+			if mibStorage == nil {
 				return nil, fmt.Errorf("failed to get MIB storage")
 			}
 

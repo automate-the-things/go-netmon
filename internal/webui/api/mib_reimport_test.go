@@ -101,10 +101,7 @@ func newReimportFixture(t *testing.T) *reimportFixture {
 	// the next test starts from an empty one.
 	t.Cleanup(func() { _ = mibLoader.Close() })
 
-	objects, ok := mibLoader.GetStorage().(*mibstorage.Storage)
-	if !ok {
-		t.Fatal("loader did not expose its object store")
-	}
+	objects := mibLoader.GetStorage()
 
 	return &reimportFixture{
 		server: &Server{
@@ -320,11 +317,11 @@ func TestReimportKeepsDeviceAndProfileAssignments(t *testing.T) {
 		ExcludeOIDs:  []string{"\\.99$"},
 		MaxOIDs:      32,
 	}
-	if err := f.records.SetDeviceMIBAssignment(ctx, device.ID, seeded.ID, deviceAssignment); err != nil {
+	if err := f.records.SetDeviceMIBAssignment(device.ID, seeded.ID, deviceAssignment); err != nil {
 		t.Fatalf("set device assignment: %v", err)
 	}
 	profileAssignment := webuistorage.MIBAssignment{Enabled: false, MaxOIDs: 4}
-	if err := f.records.SetProfileMIBAssignment(ctx, profile.ID, seeded.ID, profileAssignment); err != nil {
+	if err := f.records.SetProfileMIBAssignment(profile.ID, seeded.ID, profileAssignment); err != nil {
 		t.Fatalf("set profile assignment: %v", err)
 	}
 
@@ -348,7 +345,7 @@ func TestReimportKeepsDeviceAndProfileAssignments(t *testing.T) {
 		t.Fatalf("profile MIBs = %+v, want the module still in the profile", profileMIBs)
 	}
 
-	gotDevice, err := f.records.DeviceMIBAssignment(ctx, device.ID, seeded.ID)
+	gotDevice, err := f.records.DeviceMIBAssignment(device.ID, seeded.ID)
 	if err != nil {
 		t.Fatalf("device assignment: %v", err)
 	}
@@ -357,7 +354,7 @@ func TestReimportKeepsDeviceAndProfileAssignments(t *testing.T) {
 		t.Errorf("device assignment = %+v, want the filters that were set", gotDevice)
 	}
 
-	gotProfile, err := f.records.ProfileMIBAssignment(ctx, profile.ID, seeded.ID)
+	gotProfile, err := f.records.ProfileMIBAssignment(profile.ID, seeded.ID)
 	if err != nil {
 		t.Fatalf("profile assignment: %v", err)
 	}

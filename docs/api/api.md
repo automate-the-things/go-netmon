@@ -1,6 +1,6 @@
 # HTTP API
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 go-netmon serves two HTTP APIs.
@@ -57,26 +57,37 @@ device route answers `405` with an empty body. The dashboard routes answer plain
 When any narrowing parameter is present, the response gains
 `page: {"total", "matched", "count", "offset", "limit"}`. A negative or
 non-numeric `limit` or `offset`, a non-boolean flag, or an `offset` past the end
-answers `400`.
+answers `400`. `GET /api/devices/status` differs: an `offset` past the end answers
+`200` with an empty list, and `offset` without `limit` is ignored.
+
+**Records that cannot be read.** `404` means that a record does not exist, and
+`500` that the storage read failed. These routes answer `404` for both:
+`GET /api/profiles/{id}`, `GET /api/mibs/{id}` with its `tables` and `dashboard`,
+the device and MIB dashboards, and the `estimate` and `objects` of a device's MIB.
+Updates and deletes answer `500` for both, and the text tells them apart.
 
 **Time limits.** The web UI server's read and write timeouts are 15 s
-(`internal/webui/api/server.go:492`). Configuration import extends its own
-deadline to 10 minutes. SNMP walk does not extend it: see [SNMP](#snmp-test-and-walk).
+(`ServerReadTimeout` and `ServerWriteTimeout` in `internal/webui/api/timeouts.go`).
+Configuration import extends its own deadline to 10 minutes (`ConfigImportBudget`).
+SNMP walk extends its own to 55 seconds (`WalkWriteTimeout`): see
+[SNMP](#snmp-test-and-walk). How the limits fit together is in
+[web-ui/engineering.md](../web-ui/engineering.md#timeout-budget).
 
 ## Management API
 
-Routes are registered in `internal/webui/api/server.go`. The Route column gives
-the line there. The Handler column is relative to `internal/webui/api/`.
+Routes are registered in `(*Server).routes` in `internal/webui/api/server.go`.
+The Handler column names the method of `Server` and its file in
+`internal/webui/api/`.
 
 ### Devices
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `GET /api/devices` | 200 `{"devices": [Device]}` | 500 | storage | 341 | `device.go:17` |
-| `POST /api/devices` | 201 Device | 400, 500 | storage, then poller | 342 | `device.go:30` |
-| `GET /api/devices/{id}` | 200 Device | 404 | storage | 343 | `device.go:66` |
-| `PUT /api/devices/{id}` | 200 Device | 400, 500 | storage, then poller | 344 | `device.go:84` |
-| `DELETE /api/devices/{id}` | 204 | 400, 500, 503 | poller, then storage | 345 | `device.go:152` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `GET /api/devices` | 200 `{"devices": [Device]}` | 500 | storage | `handleListDevices` in `device.go` |
+| `POST /api/devices` | 201 Device | 400, 500 | storage, then poller | `handleCreateDevice` in `device.go` |
+| `GET /api/devices/{id}` | 200 Device | 400, 404, 500 | storage | `handleGetDevice` in `device.go` |
+| `PUT /api/devices/{id}` | 200 Device | 400, 500 | storage, then poller | `handleUpdateDevice` in `device.go` |
+| `DELETE /api/devices/{id}` | 204 | 400, 500, 503 | poller, then storage | `handleDeleteDevice` in `device.go` |
 
 Device:
 
@@ -85,10 +96,10 @@ Device:
 | `id` | integer | Assigned by the server |
 | `name` | string | Required, unique |
 | `address` | string | Required. Host or IP |
-| `snmp_version` | string | Required. `v1`, `v2c` or `v3`. The value is not validated |
+| `snmp_version` | string | Required. `v1`, `v2c` or `v3`. Any other value is stored as sent. A FIPS build refuses `v1` and `v2c` |
 | `port` | integer | `161` when omitted |
 | `community` | string | Request only. SNMPv1 and v2c |
-| `username`, `auth_protocol`, `priv_protocol` | string | SNMPv3 |
+| `username`, `auth_protocol`, `priv_protocol` | string | SNMPv3. A FIPS build refuses `MD5`, `SHA` and `DES` |
 | `auth_password`, `priv_password` | string | Request only. SNMPv3 |
 | `community_set`, `auth_password_set`, `priv_password_set` | boolean | Response only. Whether the device has the credential |
 | `poll_interval` | integer | Seconds, at least 1. Omit to inherit the poller's default |
@@ -97,9 +108,11 @@ Device:
 | `effective_poll_interval` | integer | Response only. Seconds actually used |
 | `warnings` | string array | Response only. For example, an interval shorter than the SNMP timeout budget |
 
-- **Create** answers `400` for bad JSON, a missing required field or an invalid
-  interval, and `500` for a name already in use. The device is stored even when the
+- **Create** answers `400` for bad JSON, a missing required field, an invalid
+  interval, or a version or protocol the build refuses, and `500` for a name already in use. The device is stored even when the
   poller cannot be reached; that failure is logged and is not in the response.
+- **Get** answers `400` when the ID is too large, `404` for an unknown ID, and
+  `500` when the stored record cannot be read.
 - **Update** replaces the record. An omitted `enabled` keeps the stored value, and
   so does an omitted or empty credential. Every other omitted field is reset,
   including port and interval: send the whole device. A credential that the
@@ -107,6 +120,8 @@ Device:
   reasons as create, and when it changes the address or the port without every
   credential the device uses; the answer names the missing ones. An unknown ID or
   a name already in use answers `500`. A poller failure is only logged.
+- **Disabled devices** are not registered with the poller. Disabling a device
+  removes it from the poller.
 - **Delete** detaches the device from the poller first, within 5 s. If that fails
   the answer is `503` and the record is kept. A device the poller does not hold
   counts as detached. An unknown ID answers `500`.
@@ -115,16 +130,19 @@ See [devices/engineering.md](../devices/engineering.md) for the full rules.
 
 ### Device status
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `GET /api/devices/{id}/status` | 200 DeviceStatus | 400, 404, 500, 503 | poller state | 350 | `device_status.go:70` |
-| `GET /api/devices/status/{name}` | 200 DeviceStatus | 400, 404, 503 | poller state | 352 | `device_status.go:103` |
-| `GET /api/devices/status` | 200 fleet status | 400, 500 | storage and poller state | 351 | `fleet_status.go:185` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `GET /api/devices/{id}/status` | 200 DeviceStatus | 400, 404, 500, 503 | poller state | `handleGetDeviceStatus` in `device_status.go` |
+| `GET /api/devices/status/{name}` | 200 DeviceStatus | 404, 503 | poller state | `handleGetDeviceStatusByName` in `device_status.go` |
+| `GET /api/devices/status` | 200 fleet status | 400, 500 | storage and poller state | `handleFleetStatus` in `fleet_status.go` |
 
 DeviceStatus is defined under the [poller control API](#devicestatus).
 
 Fleet status is *paged* by `search`, `limit` and `offset`, and also accepts `state`. It
 makes one poller call for all devices, and answers `200` when the poller is down.
+`search` matches the name, the address and the state. A negative or non-numeric
+`limit` or `offset` answers `400`. `configured` and `summary` count every stored
+device, whatever the filters.
 
 ```json
 {
@@ -153,12 +171,12 @@ An entry may also carry `poll_interval` and `error`. This endpoint reports
 
 ### SNMP test and walk
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `POST /api/devices/{id}/test-snmp` | 200 test result | 400, 404, 500, 502, 504 | live SNMP | 355 | `snmp_tester.go:90` |
-| `POST /api/snmp/test` | 200 test result | 400, 502, 504 | live SNMP | 356 | `snmp_tester.go:119` |
-| `GET /api/devices/{id}/walk?oid=&limit=` | 200 walk result | 400, 404, 500, 502, 504 | live SNMP | 359 | `snmp_walk.go:84` |
-| `POST /api/snmp/walk` | 200 walk result | 400, 502, 504 | live SNMP | 360 | `snmp_walk.go:114` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `POST /api/devices/{id}/test-snmp` | 200 test result | 400, 404, 500, 502, 504 | live SNMP | `handleTestSNMPConnection` in `snmp_tester.go` |
+| `POST /api/snmp/test` | 200 test result | 400, 502, 504 | live SNMP | `handleTestSNMPDirect` in `snmp_tester.go` |
+| `GET /api/devices/{id}/walk?oid=&limit=` | 200 walk result | 400, 404, 500, 502, 504 | live SNMP | `handleWalkDevice` in `snmp_walk.go` |
+| `POST /api/snmp/walk` | 200 walk result | 400, 502, 504 | live SNMP | `handleWalkDirect` in `snmp_walk.go` |
 
 These endpoints contact the device by design. `400` means the request or
 credentials were rejected before a reply was possible, `504` that the device did
@@ -174,7 +192,7 @@ Request body of the two `POST /api/snmp/*` endpoints:
 | `community` | SNMPv1 and v2c |
 | `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password` | SNMPv3 |
 | `timeout` | Accepted and ignored |
-| `oid`, `limit` | Walk only |
+| `oid`, `limit` | Walk only. A `limit` of `0` uses the default |
 
 Test result: `{"success", "message", "device"?, "address"?, "duration",
 "results"?: [{"oid", "name", "type", "value"}], "error"?, "timed_out"?,
@@ -184,21 +202,23 @@ Test result: `{"success", "message", "device"?, "address"?, "duration",
 Walk result: `{"success", "message"?, "device"?, "address"?, "root", "count",
 "truncated"?, "duration", "varbinds": [{"oid", "name"?, "module"?, "type",
 "value"}], "error"?, "timed_out"?, "rejected"?}`. The default root is `1.3.6.1`.
-The default limit is 500 and larger values are clamped to 20000. The walk budget is
-60 s (`snmp_walk.go:43`), but the server's 15 s write timeout ends the connection
-first. Narrow the root or the limit for a slow device.
+The root must be numeric.
+The default limit is 500 and values above 20000 are clamped to 20000. A negative
+`limit` answers `400`, and so does `0` in the query of the `GET` route. A walk may
+take 50 s (`WalkBudget`). A longer one is stopped and answers
+`504` with `timed_out: true`. Narrow the root or the limit for a slow device.
 
 ### Device MIBs
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `GET /api/devices/{id}/mibs` | 200 `{"direct_mibs", "all_mibs"}` | 400, 500 | storage | 363 | `device.go:201` |
-| `POST /api/devices/{id}/mibs` | 200 assignment result | 400, 500 | storage, poller state, live Prometheus | 364 | `device.go:228` |
-| `DELETE /api/devices/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | 365 | `device.go:321` |
-| `GET /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | 366 | `assignment.go:233` |
-| `PUT /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | 367 | `assignment.go:250` |
-| `GET /api/devices/{id}/mibs/{mibId}/estimate` | 200 estimate | 400, 404, 500 | storage, poller state, live Prometheus | 368 | `mib_cost.go:359` |
-| `GET /api/devices/{id}/mibs/{mibId}/objects` | 200 object plan | 400, 404, 500 | storage, poller state, live Prometheus | 369 | `mib_objects.go:278` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `GET /api/devices/{id}/mibs` | 200 `{"direct_mibs", "all_mibs"}` | 400, 500 | storage | `handleGetDeviceMIBs` in `device.go` |
+| `POST /api/devices/{id}/mibs` | 200 assignment result | 400, 500 | storage, poller state, live Prometheus | `handleAssignMIBToDevice` in `device.go` |
+| `DELETE /api/devices/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | `handleRemoveMIBFromDevice` in `device.go` |
+| `GET /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | `handleGetDeviceMIBAssignment` in `assignment.go` |
+| `PUT /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | `handleSetDeviceMIBAssignment` in `assignment.go` |
+| `GET /api/devices/{id}/mibs/{mibId}/estimate` | 200 estimate | 400, 404, 500 | storage, poller state, live Prometheus | `handleEstimateMIBSeries` in `mib_cost.go` |
+| `GET /api/devices/{id}/mibs/{mibId}/objects` | 200 object plan | 400, 404, 500 | storage, poller state, live Prometheus | `handleGetDeviceMIBObjects` in `mib_objects.go` |
 
 - `direct_mibs` are assigned to the device. `all_mibs` adds those from its
   profiles. Each entry is a MIB with an `assignment`. An unknown device gives
@@ -213,80 +233,92 @@ first. Narrow the root or the limit for a slow device.
   `{"device_id", "device", "mib_id", "mib", "assignment", "source", "total",
   "polled", "estimate", "objects", "page"?}`. `source` is `device`, `profile` or
   `default`. Each object is a [MIBObject](#mibs) plus `kind`, `polled`, `reason` and `series`.
+  `kind` is `scalar`, `column`, `table` or `entry`. `reason` is `polled`,
+  `not-accessible`, `not-current`, `covered-by-table-walk`, `excluded-by-filter`,
+  `not-included-by-filter`, `capped-by-max-oids` or `module-disabled`.
+- The two assignment routes answer `404` for a MIB that is not assigned to the
+  device directly. The object plan answers `404` for one that is not assigned at all.
 - Writes push the new module list to the poller. A push failure is not reported.
 
 ### Device profiles
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `GET /api/devices/{id}/profiles` | 200 `{"profiles": [Profile]}` | 400, 500 | storage | 372 | `device.go:338` |
-| `POST /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | 373 | `device.go:326` |
-| `DELETE /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | 374 | `device.go:332` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `GET /api/devices/{id}/profiles` | 200 `{"profiles": [Profile]}` | 400, 500 | storage | `handleGetDeviceProfiles` in `device.go` |
+| `POST /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | `handleAssignProfileToDevice` in `device.go` |
+| `DELETE /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | `handleRemoveProfileFromDevice` in `device.go` |
 
 ### Profiles
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `GET /api/profiles` | 200 `{"profiles": [Profile]}` | 500 | storage | 377 | `profile.go:14` |
-| `POST /api/profiles` | 201 Profile | 400, 500 | storage | 378 | `profile.go:27` |
-| `GET /api/profiles/{id}` | 200 Profile | 400, 404 | storage | 379 | `profile.go:49` |
-| `PUT /api/profiles/{id}` | 200 Profile | 400, 500 | storage | 380 | `profile.go:67` |
-| `DELETE /api/profiles/{id}` | 204 | 400, 500 | storage | 381 | `profile.go:98` |
-| `GET /api/profiles/{id}/mibs` | 200 `{"mibs"}` | 400, 500 | storage | 384 | `profile.go:116` |
-| `POST /api/profiles/{id}/mibs` | 204 | 400, 500 | storage | 385 | `profile.go:147` |
-| `DELETE /api/profiles/{id}/mibs/{mibId}` | 204 | 400, 500 | storage | 386 | `profile.go:177` |
-| `GET /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | 387 | `assignment.go:272` |
-| `PUT /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | 388 | `assignment.go:289` |
-| `GET /api/profiles/{id}/devices` | 200 `{"devices"}` | 400, 500 | storage | 389 | `profile.go:200` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `GET /api/profiles` | 200 `{"profiles": [Profile]}` | 500 | storage | `handleListProfiles` in `profile.go` |
+| `POST /api/profiles` | 201 Profile | 400, 500 | storage | `handleCreateProfile` in `profile.go` |
+| `GET /api/profiles/{id}` | 200 Profile | 400, 404 | storage | `handleGetProfile` in `profile.go` |
+| `PUT /api/profiles/{id}` | 200 Profile | 400, 500 | storage | `handleUpdateProfile` in `profile.go` |
+| `DELETE /api/profiles/{id}` | 204 | 400, 500 | storage, then poller | `handleDeleteProfile` in `profile.go` |
+| `GET /api/profiles/{id}/mibs` | 200 `{"mibs"}` | 400, 500 | storage | `handleGetProfileMIBs` in `profile.go` |
+| `POST /api/profiles/{id}/mibs` | 204 | 400, 500 | storage, then poller | `handleAssignMIBToProfile` in `profile.go` |
+| `DELETE /api/profiles/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | `handleRemoveMIBFromProfile` in `profile.go` |
+| `GET /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | `handleGetProfileMIBAssignment` in `assignment.go` |
+| `PUT /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | `handleSetProfileMIBAssignment` in `assignment.go` |
+| `GET /api/profiles/{id}/devices` | 200 `{"devices"}` | 400, 500 | storage | `handleGetProfileDevices` in `profile.go` |
 
 - Profile: `{"id", "name", "description", "created_at"}`. Names are unique. A
   duplicate name, and an unknown ID on update or delete, answer `500`.
 - `POST .../mibs` takes `{"mib_id"}`.
-- Only the assignment `PUT` pushes to the poller. Adding or removing a profile's
-  MIB, and deleting a profile, reach the poller at the next change to the device
-  or the next poller or web UI start.
+- Adding or removing a profile's MIB, changing its assignment and deleting a
+  profile push the new module list to the poller for every device with the
+  profile. A push failure is only logged. Updating the profile itself pushes
+  nothing.
 - The devices listing returns stored records, without `effective_poll_interval` or `warnings`.
 
 ### MIBs
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `POST /api/mibs/import` | 201, or 200 when replaced | 400, 409, 500 | storage; live Prometheus in the background, to refresh the metric catalog | 395 | `mib_import.go:146` |
-| `GET /api/mibs` | 200 `{"mibs", "page"?}` | 400, 500 | storage; live Prometheus and poller state with `filter=available` | 396 | `mib_handler.go:21` |
-| `GET /api/mibs/{id}` | 200 MIB with objects | 400, 404 | storage | 399 | `mib_handler.go:68` |
-| `DELETE /api/mibs/{id}` | 204 | 400, 500 | storage | 400 | `mib_handler.go:125` |
-| `PUT /api/mibs/{id}/tags` | 200 `{"mib", "message"}` | 400, 500 | storage | 401 | `mib_import.go:516` |
-| `GET /api/mibs/{id}/tables` | 200 `{"tables"}` | 400, 404, 500 | storage | 402 | `mib_handler.go:152` |
-| `GET /api/mibs/{id}/dashboard?device=` | 200 Dashboard | 400, 404 | storage, live Prometheus | 403 | `mib_handler.go:302` |
-| `GET /api/mibs/{name}` | 200 module detail | 404 | storage | 406 | `server.go:596` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `POST /api/mibs/import` | 201, or 200 when replaced | 400, 409, 500 | storage; live Prometheus in the background, to refresh the metric catalog | `handleImportMIB` in `mib_import.go` |
+| `GET /api/mibs` | 200 `{"mibs", "page"?}` | 400, 500 | storage; live Prometheus and poller state with `filter=available` | `handleListStoredMIBs` in `mib_handler.go` |
+| `GET /api/mibs/{id}` | 200 MIB with objects | 400, 404 | storage | `handleGetStoredMIB` in `mib_handler.go` |
+| `DELETE /api/mibs/{id}` | 204 | 400, 500 | storage | `handleDeleteStoredMIB` in `mib_handler.go` |
+| `PUT /api/mibs/{id}/tags` | 200 `{"mib", "message"}` | 400, 500 | storage | `handleUpdateMIBTags` in `mib_import.go` |
+| `GET /api/mibs/{id}/tables` | 200 `{"tables"}` | 400, 404, 500 | storage | `handleGetMIBTables` in `mib_handler.go` |
+| `GET /api/mibs/{id}/dashboard?device=` | 200 Dashboard | 400, 404 | storage, live Prometheus | `handleGetMIBDashboard` in `mib_handler.go` |
+| `GET /api/mibs/{name}` | 200 module detail | 404 | storage | `handleGetMIB` in `server.go` |
 
 - MIB: `{"id", "name", "file_path", "description", "object_count", "tags"?,
   "imported_at", "refreshed_at"?}`.
 - **List** is *paged* and accepts `tag` and `filter=available`, optionally with
   `device=<name>`.
 - **Detail** adds `objects` and is *paged* over them. It accepts
-  `pollable=true|false`. It omits `tags` and `refreshed_at`.
+  `pollable=true|false`. It omits `tags` and `refreshed_at`. If the
+  objects cannot be read, the stored record is returned without `objects`.
 - MIBObject: `oid`, `name`, `type`, `description`, `unit`, `pollable`, `access`,
   `status`, `display_hint`, `enum_values`, `is_scalar`, `is_column`, `is_table`,
   `is_index`, `table_oid`, `index`.
 - **Import** is multipart with the MIB in `file` (10 MB maximum) and optional
-  `tags`. `replace=true` replaces an imported module; without it a module already
-  present answers `409`. The response is `{"mib", "replaced", "unresolved",
+  `tags`, a comma-separated list that applies only to a new module. `replace=true`,
+  as a query parameter or a form field, replaces an imported module; without it a
+  module already present answers `409`. A file that cannot be parsed answers `400`. The response is `{"mib", "replaced", "unresolved",
   "unresolved_imports", "untyped", "message"}`.
 - **Delete** also removes the module's assignments. It is not pushed to the poller.
-- **Tags** takes `{"tags": []}` and replaces the list.
+  An unknown ID answers `500`.
+- **Tags** takes `{"tags": []}` and replaces the list. An unknown ID answers `500`.
 - **Tables**: `{"table_oid", "table_name", "entry_oid", "entry_name",
-  "index_column"?, "columns": [MIBObject]}`. The order of tables is not defined.
+  "index_column"?, "columns": [MIBObject]}`. Tables and
+  their columns are in OID order.
 
 ### Dashboards
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `POST /api/dashboards/generate` | 200 Dashboard | 400, 404 | storage, live Prometheus | 409 | `dashboard_gen.go:125` |
-| `GET /api/devices/{id}/dashboard` | 200 Dashboard | 400, 404, 500 | storage, live Prometheus | 410 | `dashboard_gen.go:168` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `POST /api/dashboards/generate` | 200 Dashboard | 400, 404 | storage, live Prometheus | `handleGenerateDashboard` in `dashboard_gen.go` |
+| `GET /api/devices/{id}/dashboard` | 200 Dashboard | 400, 404, 500 | storage, live Prometheus | `handleGenerateDeviceDashboard` in `dashboard_gen.go` |
 
 `generate` takes `{"device_id", "mib_ids": [], "title"?}`. The device route covers
 every assigned MIB and answers `400` when there is none.
+`GET /api/mibs/{id}/dashboard` requires `device`, a device name, and answers
+`400` without it.
 
 Dashboard: `{"device", "mib"?, "title", "panels", "tables"?, "mibs", "warnings",
 "catalog_unavailable"?}`.
@@ -294,15 +326,19 @@ Dashboard: `{"device", "mib"?, "title", "panels", "tables"?, "mibs", "warnings",
 - Panel: `id`, `title`, `type` (`line`, `rate`, `state` or `text`), `metric`,
   `query`, and optionally `module`, `object`, `oid`, `kind`, `unit`,
   `description`, `series_labels`, `index_labels`, `enum`, `value_label`.
+- Table: `id`, `module`?, `index_labels`, `columns`. Column: `panel_id`, `metric`,
+  `kind`?, `value_label`?, `varies`, `value`?, `default`. `tables` groups
+  the panels that share a module and index labels, and is omitted when no panel
+  has an index.
 - MIB entry: `mib`, `reporting`, `charts`, `undescribed`?, `note`?.
 
 ### Metrics
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `POST /api/metrics/query` | 200 series array | 400, 500 | live Prometheus | 413 | `metrics.go:121` |
-| `POST /api/metrics/instant` | 200 `{"metrics"}` | 400, 500 | live Prometheus | 414 | `server.go:682` |
-| `POST /api/metrics/system-info` | 200 `{"device", "timestamp", "values"}` | 400, 500 | live Prometheus | 415 | `metrics.go:46` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `POST /api/metrics/query` | 200 series array | 400, 500 | live Prometheus | `handleMetricsQuery` in `metrics.go` |
+| `POST /api/metrics/instant` | 200 `{"metrics"}` | 400, 500 | live Prometheus | `handleQueryMetrics` in `server.go` |
+| `POST /api/metrics/system-info` | 200 `{"device", "timestamp", "values"}` | 400, 500 | live Prometheus | `handleGetSystemInfo` in `metrics.go` |
 
 - **query** takes `{"metric", "time_range"}`, or `start` and `end` in RFC 3339,
   both required together. It returns a bare array of
@@ -316,27 +352,34 @@ Dashboard: `{"device", "mib"?, "title", "panels", "tables"?, "mibs", "warnings",
   | `30d`, `1M` | 15 min |
   | `365d`, `1y` | 1 h |
 
-- **instant** takes `{"query"}`, any PromQL expression.
-- **system-info** takes `{"device", "fields"?}`. A device with no data answers
-  `200` with empty `values`.
+- **instant** takes `{"query"}`, a PromQL expression that returns an instant
+  vector. A scalar or string result answers `500`. NaN and infinite values are
+  left out. `label_values({label="value"}, name)`, with at most one matcher,
+  returns one entry per instance with `metric` only.
+- **system-info** takes `{"device", "fields"?}`. `fields` defaults to `sys_name`,
+  `sys_descr`, `sys_contact`, `sys_location` and `sys_object_id`. A device with no
+  data answers `200` with empty `values`.
 
 ### Alarms and learned tables
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `GET /api/alarms` | 200 | none | memory | 392 | `alarms.go:52` |
-| `GET /api/learned-tables` | 200 `{"tables", "stats"}` | 500, 502 | poller state | 418 | `server.go:802` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `GET /api/alarms` | 200 | none | memory | `handleGetAlarms` in `alarms.go` |
+| `GET /api/learned-tables` | 200 `{"tables", "stats"}` | 500, 502 | poller state | `handleGetLearnedTables` in `server.go` |
 
 Alarms: `{"alarms": [{"id", "rule", "severity", "summary"?, "description"?,
 "device"?, "labels"?, "value", "since"}], "count", "configured", "unevaluated"?}`.
 
+Learned tables: when the web UI has no poller address, the answer is `200` with
+empty `tables` and the reason in `stats.message`.
+
 ### Configuration
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| `GET /api/config/export` | 200 attachment | 400, 500 | storage | 337 | `config.go:63` |
-| `POST /api/config/import` | 200 import report | 400, 409, 500 | storage, then poller when applied; live Prometheus in the background, to refresh the metric catalog | 338 | `config.go:145` |
-| `GET /api/poller/config` | 200 poller configuration | 500 | storage | 333 | `poller_config.go:96` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| `GET /api/config/export` | 200 attachment | 400, 500 | storage | `handleExportConfig` in `config.go` |
+| `POST /api/config/import` | 200 import report | 400, 409, 500 | storage, then poller when applied; live Prometheus in the background, to refresh the metric catalog | `handleImportConfig` in `config.go` |
+| `GET /api/poller/config` | 200 poller configuration | 500 | storage | `handleGetPollerConfig` in `poller_config.go` |
 
 - **Export** accepts `format=bundle` (default, gzip tar) or `json`, and
   `mibs=all` (default) or `referenced`. The header
@@ -355,11 +398,11 @@ The procedure is in [config-export-import/user.md](../config-export-import/user.
 
 ### WebSocket
 
-`GET /ws` (`internal/webui/api/websocket.go:25`) streams instant query results.
+`GET /ws` (`registerWebSocketRoute` in `internal/webui/api/websocket.go`) streams instant query results.
 Source: live Prometheus, once per round. A round runs every
 `webui.stream_interval` seconds, default 5. Any origin is accepted. A FIPS build
 answers `501` with `{"error", "reason", "alternative"}`
-(`internal/webui/api/websocket_fips.go:14`).
+(`internal/webui/api/websocket_fips.go`).
 
 | Direction | `type` | Fields |
 |---|---|---|
@@ -380,21 +423,22 @@ delta and send `resync`. A client may hold 2048 subscriptions.
 
 ## Poller control API
 
-Routes are registered in `cmd/go-netmon/main.go`. The Route column gives the line
-there. Device handlers are in `internal/api/poller_control.go`.
+Routes are registered in `run` in `cmd/go-netmon/main.go`. Device handlers are
+methods of `PollerControlHandler` in `internal/api/poller_control.go`, and
+`DashboardHandler` is in `cmd/go-netmon/dashboard_handler.go`.
 
-| Method and path | Success | Errors | Source | Route | Handler |
-|---|---|---|---|---|---|
-| any `/health` | 200 `{"status", "version"}` | none | constant | 306 | inline |
-| `GET /api/poller/devices` | 200 `{"devices", "count"}` | none | memory | 318 | line 238 |
-| `POST /api/poller/devices` | 201 | 400, 409, 500 | memory | 318 | line 86 |
-| `PUT /api/poller/devices/{name}` | 200 | 400, 500 | memory | 330 | line 140 |
-| `DELETE /api/poller/devices/{name}` | 200 `{"message", "device"}` | 404 | memory | 330 | line 205 |
-| `GET /api/poller/devices/{name}/status` | 200 DeviceStatus | 404 | memory | 330 | line 283 |
-| any `/api/devices` | 200 `{"devices": <count>}` | none | configuration file | 353 | inline |
-| any `/api/oid-learner/tables` | 200 `{"tables", "stats"}` | none | memory | 360 | inline |
-| `POST /api/dashboards/generate` | 200 `{"success", "dashboards", "output_dir", "duration"}` | 405, 500 | MIB storage; writes files | 314 | `cmd/go-netmon/dashboard_handler.go:31` |
-| any `/api/dashboards/list` | 200 `{"modules", "count"}` | 500 | MIB storage | 315 | `cmd/go-netmon/dashboard_handler.go:98` |
+| Method and path | Success | Errors | Source | Handler |
+|---|---|---|---|---|
+| any `/health` | 200 `{"status", "version"}` | none | constant | inline in `main.go` |
+| `GET /api/poller/devices` | 200 `{"devices", "count"}` | none | memory | `HandleListDevices` |
+| `POST /api/poller/devices` | 201 | 400, 409, 500 | memory | `HandleRegisterDevice` |
+| `PUT /api/poller/devices/{name}` | 200 | 400, 500 | memory | `HandleUpdateDevice` |
+| `DELETE /api/poller/devices/{name}` | 200 `{"message", "device"}` | 400, 404 | memory | `HandleRemoveDevice` |
+| `GET /api/poller/devices/{name}/status` | 200 DeviceStatus | 404 | memory | `HandleGetDeviceStatus` |
+| any `/api/devices` | 200 `{"devices": <count>}` | none | configuration file | inline in `main.go` |
+| any `/api/oid-learner/tables` | 200 `{"tables", "stats"}` | none | memory | inline in `main.go` |
+| `POST /api/dashboards/generate` | 200 `{"success", "dashboards", "output_dir", "duration"}` | 405, 500 | MIB storage; writes files | `DashboardHandler.HandleGenerate` |
+| any `/api/dashboards/list` | 200 `{"modules", "count"}` | 500 | MIB storage | `DashboardHandler.HandleList` |
 
 No poller endpoint contacts a device during the request. `/api/devices` returns
 only the number of enabled devices in the configuration file.
@@ -413,12 +457,19 @@ Registration body:
 | `modules`, `module_filters` | MIB modules to poll, and filters keyed by module |
 | `enabled`, `tags` | `enabled` does not stop registration: the device is polled either way |
 
+- **POST** and **PUT** answer `400` for a version or protocol the build refuses.
 - **POST** answers `409` for a name already being polled. The web UI treats that
   as success.
-- **PUT** removes the device, then adds the new definition. It adds a device that
-  was not held. The name in the body must match the path. If the add fails, the
-  device is left unpolled.
+- **PUT** replaces the device. It adds a device that was not held. The name in the
+  body may be omitted; if present it must match the path. If the new definition
+  cannot be used, the running device stays as it was.
+- **DELETE** answers `400` for an empty name. The web UI treats `404` as success.
 - Registrations are held in memory only.
+
+A device in the list, `POST` and `PUT` answers has `name`, `address`,
+`snmp_version`, `poll_interval`, `enabled`, `profile`, `modules`?, `tags`? and
+`status`?. Only the list fills `status`, and there `enabled` says whether the
+device is being polled.
 
 ### DeviceStatus
 
@@ -439,4 +490,4 @@ Registration body:
 ### Metrics listener
 
 A separate listener, `0.0.0.0:9100` by default, serves Prometheus metrics on
-every path (`cmd/go-netmon/main.go:278`).
+every path (`metricsServer` in `cmd/go-netmon/main.go`).
