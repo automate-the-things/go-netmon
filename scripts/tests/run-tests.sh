@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: run-tests.sh [test-name-substring] -- tests backup.sh and restore.sh against a stub Docker CLI in $TMPDIR.
+# Usage: run-tests.sh [test-name-substring] -- tests backup.sh, restore.sh and verify-stack.sh against stub Docker and curl commands in $TMPDIR.
 
 set -euo pipefail
 
@@ -8,6 +8,7 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 BACKUP="$SCRIPTS_DIR/backup.sh"
 RESTORE="$SCRIPTS_DIR/restore.sh"
+VERIFY_STACK="$SCRIPTS_DIR/verify-stack.sh"
 LINT_PIPES="$SCRIPTS_DIR/lint-early-exit-pipes.sh"
 FAKE_DOCKER="$SCRIPT_DIR/fake-docker"
 
@@ -234,7 +235,231 @@ make_backup() {
     "$BACKUP" --name "$1" "${@:2}" >/dev/null 2>&1
 }
 
+# use_fake_curl puts a curl stub first on PATH, for one test. It answers a URL
+# from the file "$FAKE_CURL_ROOT/<url path>.json" with status 200, or the one
+# "answer" was given. A path with no file answers 500. Like curl, it fails on an
+# HTTP error only with -f, and prints the status for -w '\n%{http_code}'.
+use_fake_curl() {
+    export FAKE_CURL_ROOT="$TEST_TMP/curl"
+    mkdir -p "$TEST_TMP/bin" "$FAKE_CURL_ROOT"
+    cat >"$TEST_TMP/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+path="" fail_on_error=0 write_out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+    http://*) path="${1#http://*/}" ;;
+    -w)
+        [ "$2" = '\n%{http_code}' ] || {
+            printf 'fake curl: unknown -w format: %s\n' "$2" >&2
+            exit 2
+        }
+        write_out=1
+        shift
+        ;;
+    --*) ;;
+    -*f*) fail_on_error=1 ;;
+    esac
+    shift
+done
+[ -n "$path" ] || {
+    printf 'fake curl: no URL given\n' >&2
+    exit 2
+}
+printf '%s\n' "$path" >>"$FAKE_CURL_ROOT/log"
+file="$FAKE_CURL_ROOT/$path.json" status=500
+[ -f "$file" ] && status="$(cat "$file.status")"
+rc=0
+if [ "$status" -ge 400 ] && [ "$fail_on_error" -eq 1 ]; then
+    printf 'curl: (22) The requested URL returned error: %s\n' "$status" >&2
+    rc=22
+elif [ -f "$file" ]; then
+    cat "$file"
+fi
+[ -z "$write_out" ] || printf '\n%s' "$status"
+exit "$rc"
+EOF
+    chmod +x "$TEST_TMP/bin/curl"
+    export PATH="$TEST_TMP/bin:$PATH"
+}
+
+# answer URL_PATH BODY [STATUS] sets what the curl stub returns for one path.
+answer() {
+    local file="${FAKE_CURL_ROOT:?}/$1.json"
+    mkdir -p "$(dirname "$file")"
+    printf '%s' "$2" >"$file"
+    printf '%s' "${3:-200}" >"$file.status"
+}
+
+# serve_stack makes the curl stub answer as a stack with one device, one
+# profile and one directly assigned MIB.
+serve_stack() {
+    use_fake_curl
+    export NETMON_PROM_URL="http://127.0.0.1:2"
+    answer api/devices '{"devices":[{"id":1,"name":"r1","address":"192.0.2.1","snmp_version":"2c","port":161,"effective_poll_interval":30}]}'
+    answer api/profiles '{"profiles":[{"id":5,"name":"core"}]}'
+    answer api/mibs '{"mibs":[{"id":7,"name":"IF-MIB"}]}'
+    answer api/poller/config '{}'
+    answer api/devices/1/mibs '{"all_mibs":[{"id":7}],"direct_mibs":[{"id":7}]}'
+    answer api/devices/1/profiles '{"profiles":[{"name":"core"}]}'
+    answer api/devices/1/mibs/7/assignment '{"enabled":true}'
+    answer api/profiles/5/mibs '{"mibs":[{"id":7}]}'
+    answer api/profiles/5/mibs/7/assignment '{"enabled":true}'
+    answer api/v1/label/__name__/values '{"data":["up"]}'
+    answer api/v1/status/tsdb '{"data":{"headStats":{"numSeries":1}}}'
+    answer api/v1/query_range '{"data":{"result":[{"values":[[1700000000,"1"]]}]}}'
+    answer api/v1/query '{"data":{"result":[{"value":[1700000000,"10"]}]}}'
+}
+
+# write_capture FILE CAPTURED_AT_UNIX OLDEST_UNIX writes a stack capture.
+write_capture() {
+    jq -n --argjson at "$2" --argjson oldest "$3" \
+        '{captured_at: ($at | todate),
+          config: {devices: [], profiles: [], mib_count: 0, mib_names: [], device_state: []},
+          metrics: {distinct_metric_names: 1, head_series: 1,
+                    oldest_up_sample_unix: $oldest, up_samples_in_window: 1}}' >"$1"
+}
+
+# --- tests: verify-stack --------------------------------------------------
+
+test_verify_stack_capture_matches_itself() {
+    serve_stack
+    local out
+    out="$("$VERIFY_STACK" capture "$TEST_TMP/a.json" 2>&1)" || fail "capture failed: $out" || return 1
+    assert_eq "assignment captured" \
+        "$(jq -c '.config.device_state[0]' "$TEST_TMP/a.json")" \
+        '{"name":"r1","address":"192.0.2.1","poll_interval":30,"all_mib_ids":[7],"direct_mib_ids":[7],"profiles":["core"],"direct_assignments":[{"mib_id":7,"assignment":{"enabled":true}}]}' || return 1
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/a.json" "$TEST_TMP/a.json" 2>&1)" ||
+        fail "a capture did not match itself: $out"
+}
+
+test_verify_stack_failed_capture_keeps_the_existing_file() {
+    serve_stack
+    rm -- "${FAKE_CURL_ROOT:?}/api/v1/label/__name__/values.json"
+    printf 'earlier capture\n' >"$TEST_TMP/before.json"
+    expect_failure "capture without Prometheus" "$VERIFY_STACK" capture "$TEST_TMP/before.json" || return 1
+    assert_contains "reason" "$OUT" "cannot reach Prometheus" || return 1
+    assert_eq "earlier capture kept" "$(cat "$TEST_TMP/before.json")" "earlier capture" || return 1
+
+    expect_failure "capture to a new file" "$VERIFY_STACK" capture "$TEST_TMP/new/after.json" || return 1
+    assert_eq "no partial file left" "$(find "$TEST_TMP/new" -type f; find "$TEST_TMP" -maxdepth 1 -name 'before.json?*')" ""
+}
+
+test_verify_stack_compare_rejects_an_incomplete_capture() {
+    local bad="$TEST_TMP/bad.json" good="$TEST_TMP/good.json" body
+    write_capture "$good" 1700000000 1699990000
+    assert_ok "control: a complete capture" "$VERIFY_STACK" compare "$good" "$good" || return 1
+    for body in '' '{}' '{"config":{}}' '{"metrics":{}}' 'not json'; do
+        printf '%s' "$body" >"$bad"
+        expect_failure "both captures hold '$body'" "$VERIFY_STACK" compare "$bad" "$bad" || return 1
+        assert_contains "reason" "$OUT" "not a complete capture" || return 1
+        expect_failure "the later capture holds '$body'" "$VERIFY_STACK" compare "$good" "$bad" || return 1
+        assert_contains "reason" "$OUT" "not a complete capture" || return 1
+    done
+}
+
+test_verify_stack_capture_fails_when_a_device_request_fails() {
+    local path
+    for path in api/devices/1/mibs api/devices/1/profiles api/devices/1/mibs/7/assignment; do
+        serve_stack
+        rm -- "${FAKE_CURL_ROOT:?}/${path:?}.json"
+        expect_failure "capture without $path" "$VERIFY_STACK" capture "$TEST_TMP/a.json" || return 1
+        assert_contains "reason" "$OUT" "of device 1" || return 1
+        assert_no_file "no capture written" "$TEST_TMP/a.json" || return 1
+    done
+}
+
+test_verify_stack_compare_allows_for_the_moving_window() {
+    local window=$((30 * 86400)) at=1700000000 out
+    local later=$((at + 7200))
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - window))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((later - window))"
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after.json" 2>&1)" ||
+        fail "history that fills the window was reported lost: $out" || return 1
+    assert_contains "verdict" "$out" "PRESERVED" || return 1
+
+    # History that starts inside both windows gets no allowance for the elapsed time.
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - 86400))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((at - 86400 + 7200))"
+    expect_failure "lost history" "$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after.json" || return 1
+    assert_contains "verdict" "$OUT" "LOST" || return 1
+
+    # The window recorded in the capture decides, not the one set at compare time.
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - 86400))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((later - 86400))"
+    jq --argjson w "$((later - 86400))" '.metrics.window_start_unix = $w' "$TEST_TMP/after.json" >"$TEST_TMP/after1d.json"
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after1d.json" 2>&1)" ||
+        fail "the recorded window was not used: $out"
+}
+
+test_verify_stack_capture_records_its_window_start() {
+    serve_stack
+    local out
+    out="$(NETMON_HISTORY_LOOKBACK_DAYS=2 "$VERIFY_STACK" capture "$TEST_TMP/a.json" 2>&1)" || fail "capture failed: $out" || return 1
+    assert_eq "window start is 2 days before the capture" \
+        "$(jq '(.captured_at | fromdate) - .metrics.window_start_unix | . >= 172800 and . < 172860' "$TEST_TMP/a.json")" "true"
+}
+
 # --- tests: backup --------------------------------------------------------
+
+test_backup_exports_logical_records() {
+    serve_stack
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1"
+    assert_eq "logical" "$(jq -c .logical "$dir/manifest.json")" \
+        '{"status":"ok","counts":{"devices":1,"profiles":1,"mibs":1}}' || return 1
+    assert_eq "device assignments" "$(jq -c '.[0].direct_assignments' "$dir/logical/device-mibs.json")" \
+        '[{"mib_id":7,"assignment":{"enabled":true}}]' || return 1
+    assert_eq "profile assignments" "$(jq -c '.[0].assignments' "$dir/logical/profile-mibs.json")" \
+        '[{"mib_id":7,"assignment":{"enabled":true}}]'
+}
+
+test_backup_completes_when_the_web_ui_answer_is_unusable() {
+    serve_stack
+    local n=0 path body dir
+    for path in api/devices api/profiles api/mibs api/poller/config; do
+        for body in '' '[]' 'not json'; do
+            [ "$path$body" = 'api/poller/config[]' ] && continue
+            n=$((n + 1))
+            serve_stack
+            answer "$path" "$body"
+            make_backup "b$n" || fail "backup stopped when $path answered '$body'" || return 1
+            dir="$NETMON_REPO_ROOT/backups/b$n"
+            assert_eq "logical when $path answered '$body'" "$(jq -c .logical "$dir/manifest.json")" \
+                '{"status":"unavailable","counts":{}}' || return 1
+            assert_file "checksums" "$dir/checksums.sha256" || return 1
+        done
+    done
+}
+
+test_backup_logical_export_fails_when_a_record_cannot_be_read() {
+    local n=0 path status dir
+    for path in api/devices/1/mibs/7/assignment api/profiles/5/mibs/7/assignment api/devices/1/profiles; do
+        for status in 500 200; do
+            n=$((n + 1))
+            serve_stack
+            answer "$path" '' "$status"
+            make_backup "b$n" || fail "backup stopped when $path answered $status without a body" || return 1
+            dir="$NETMON_REPO_ROOT/backups/b$n"
+            assert_eq "logical when $path answered $status without a body" \
+                "$(jq -c .logical "$dir/manifest.json")" '{"status":"unavailable","counts":{}}' || return 1
+            assert_file "checksums" "$dir/checksums.sha256" || return 1
+        done
+    done
+}
+
+test_backup_records_a_missing_assignment_as_null() {
+    serve_stack
+    answer api/devices/1/mibs/7/assignment 'storage: MIB 7 is not assigned to device 1' 404
+    answer api/profiles/5/mibs/7/assignment 'storage: MIB 7 is not assigned to profile 5' 404
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1"
+    assert_eq "logical status" "$(jq -r .logical.status "$dir/manifest.json")" "ok" || return 1
+    assert_eq "device assignments" "$(jq -c '.[0].direct_assignments' "$dir/logical/device-mibs.json")" \
+        '[{"mib_id":7,"assignment":null}]' || return 1
+    assert_eq "profile assignments" "$(jq -c '.[0].assignments' "$dir/logical/profile-mibs.json")" \
+        '[{"mib_id":7,"assignment":null}]'
+}
 
 test_backup_creates_verifiable_archive() {
     make_backup b1 || fail "backup failed" || return 1
@@ -458,6 +683,32 @@ test_verify_accepts_a_good_backup() {
         fail "verification of a good backup failed" || return 1
     assert_contains "reports success" "$out" "backup verified" || return 1
     assert_contains "says nothing changed" "$out" "nothing was changed"
+}
+
+# fixture_state prints the mode, type and path of every file the fixture holds,
+# with its checksum, except the stub's own log.
+fixture_state() {
+    (cd "$TEST_TMP" && find . -path ./docker/log -prune -o -printf '%m %y %l %p\n' | sort &&
+        find . -path ./docker/log -prune -o -type f -print0 | sort -z | xargs -0 sha256sum)
+}
+
+test_verify_only_changes_nothing() {
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1" before after
+    chmod 640 "$dir/manifest.json"
+    chmod 700 "$MIB_TREE/cisco"
+
+    before="$(fixture_state)"
+    assert_contains "control: the state names the manifest" "$before" "640 f  ./repo/backups/b1/manifest.json" || return 1
+    assert_ok "good archive" "$RESTORE" --from "$dir" --verify-only || return 1
+    after="$(fixture_state)"
+    assert_eq "state after a good archive" "$after" "$before" || return 1
+
+    printf 'x' >>"$dir/volumes/webui.tar.gz"
+    before="$(fixture_state)"
+    expect_failure "corrupted archive" "$RESTORE" --from "$dir" --verify-only || return 1
+    after="$(fixture_state)"
+    assert_eq "state after a corrupted archive" "$after" "$before"
 }
 
 test_verify_rejects_truncated_member() {
@@ -1064,6 +1315,47 @@ test_restore_safety_backup_captures_the_mib_tree() {
     assert_archive_member_holds "safety backup holds the pre-restore MIB tree" \
         "$safety/trees/mibs.tar.gz" ./standard/UNSAVED-MIB.txt 'MIB TO PRESERVE' || return 1
     assert_no_file "and was genuinely replaced" "$MIB_TREE/standard/UNSAVED-MIB.txt"
+}
+
+# check_restore_guards_entry checks that the only entry of the MIB tree,
+# "$MIB_TREE/only", is refused without the gate and saved with it. The backup b1
+# holds the original tree.
+check_restore_guards_entry() {
+    local actions_before volume_before safety
+    actions_before="$(stack_actions)" || return 1
+    volume_before="$(volume_fingerprint go-netmon_webui-data)"
+
+    expect_failure "no --allow-tree-overwrite" "$RESTORE" \
+        --from "$NETMON_REPO_ROOT/backups/b1" --yes || return 1
+    assert_contains "refuses explicitly" "$OUT" "refusing to overwrite a non-empty MIB source tree" || return 1
+    assert_eq "tree untouched" "$(ls -A "$MIB_TREE")" "only" || return 1
+    assert_eq "volumes untouched" "$(volume_fingerprint go-netmon_webui-data)" "$volume_before" || return 1
+    assert_stack_untouched_since "stack was never stopped" "$actions_before" || return 1
+    assert_eq "no safety backup was taken" \
+        "$(find "$NETMON_REPO_ROOT/backups" -maxdepth 1 -name 'pre-restore-*' | wc -l)" "0" || return 1
+
+    assert_ok "restore with the gate" "$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" \
+        --yes --allow-tree-overwrite || return 1
+    safety="$(find "$NETMON_REPO_ROOT/backups" -maxdepth 1 -name 'pre-restore-*' -print -quit)"
+    [ -n "$safety" ] || fail "no safety backup was created" || return 1
+    assert_archive_has_member "safety backup holds the entry" "$safety/trees/mibs.tar.gz" './only' || return 1
+    assert_eq "tree replaced" "$(find "$MIB_TREE" -name only)" "" || return 1
+    assert_file "tree restored" "$MIB_TREE/standard/IF-MIB.txt"
+}
+
+test_restore_guards_a_tree_with_only_a_symbolic_link() {
+    make_backup b1 || fail "backup failed" || return 1
+    rm -rf -- "${MIB_TREE:?}"
+    mkdir -p "$MIB_TREE"
+    ln -s /nonexistent/mibs "$MIB_TREE/only"
+    check_restore_guards_entry
+}
+
+test_restore_guards_a_tree_with_only_an_empty_directory() {
+    make_backup b1 || fail "backup failed" || return 1
+    rm -rf -- "${MIB_TREE:?}"
+    mkdir -p "$MIB_TREE/only"
+    check_restore_guards_entry
 }
 
 test_restore_refuses_an_unsafe_tree_destination() {

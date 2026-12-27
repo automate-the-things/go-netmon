@@ -67,7 +67,7 @@ func newHealthCommand(env *Env) *cobra.Command {
 			"  netmon health || page-someone",
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()

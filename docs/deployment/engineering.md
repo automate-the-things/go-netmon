@@ -31,8 +31,9 @@ The scripts hold these properties. A change that breaks one is a defect.
    operator data: every deploy replaces it whole.
 3. **The migration source is read-only.** `migrate.sh` never contacts the
    source host. It consumes a backup directory and nothing else.
-4. **Checksums are verified before anything is stopped**, and again after
-   upload.
+4. **The backup is checked before anything is stopped.** Every part must be
+   present, unless `--keep-going` is given, and match its checksum. Checksums
+   are verified again after upload.
 5. **Restores are atomic per component.** Extraction goes to `<dest>.incoming`
    and is renamed into place; the previous directory is kept as
    `<dest>.replaced`. A failed extraction leaves the old data in place.
@@ -139,18 +140,21 @@ deleted for good, so raise the value before the data is needed.
 
 ## 10. Tests
 
-No automated test covers the deploy path; it needs a target host. The scripts
-check themselves:
+`make test-scripts` runs `scripts/tests/deploy-tests.sh`, which drives
+`deploy.sh`, `install.sh` and `migrate.sh` against a stub `ssh`. No test deploys
+to a real host, so the scripts also check themselves:
 
 - **Lint**: `make lint-scripts` runs shellcheck.
-- **Build**: `deploy.sh` stops on a build error before it contacts the target.
+- **Build**: `deploy.sh` stops on a build error before it copies anything to
+  the target.
 - **Preflight**: SSH, passwordless sudo, target architecture and systemd are
   checked before anything is copied.
 - **After a deploy**: `deploy.sh` waits for every unit to be active and for
   `http://127.0.0.1:8080/` to answer 200, for up to `WEBUI_READY_TIMEOUT`
   seconds. On failure it prints the last 30 journal lines of each failed unit.
 - **After a migration**: `migrate.sh` polls Prometheus on `/-/ready`, then
-  reports the unit states.
+  reports the unit states. It exits 1 if Prometheus is not ready or a unit is not
+  active.
 
 To confirm a deployment, compare the device count and the metric history with
 the source; see [user.md](user.md#5-confirming-a-deployment).

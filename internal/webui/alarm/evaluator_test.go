@@ -365,6 +365,76 @@ func TestAFailedRuleDoesNotClearWhatItHadAlreadyRaised(t *testing.T) {
 	}
 }
 
+// TestAFailedQueryDoesNotRestartTheHoldTime checks an alarm still waiting out its "for" keeps its first sighting through a failed query.
+func TestAFailedQueryDoesNotRestartTheHoldTime(t *testing.T) {
+	q := &stubQuery{answers: map[string][]Sample{
+		"down": {{Labels: map[string]string{"device": "core-02"}, Value: 1}},
+	}}
+	e, c := testEvaluator(t, q, []Rule{
+		{Name: "Down", Expr: "down", Severity: SeverityCritical, For: 2 * time.Minute},
+	})
+	firstSeen := c.now()
+
+	e.evaluate(context.Background())
+
+	// The query fails at 90 s, while the alarm is pending.
+	q.mu.Lock()
+	q.fail = map[string]error{"down": errors.New("prometheus is unwell")}
+	q.mu.Unlock()
+	c.advance(90 * time.Second)
+	e.evaluate(context.Background())
+
+	if got := e.Snapshot(); len(got.Alarms) != 0 || got.Unevaluated != 1 {
+		t.Fatalf("snapshot = %+v, want the pending alarm not shown and one rule unevaluated", got)
+	}
+
+	// It answers again at 150 s, and the condition has held since 0 s.
+	q.mu.Lock()
+	q.fail = nil
+	q.mu.Unlock()
+	c.advance(time.Minute)
+	e.evaluate(context.Background())
+
+	firing := e.Firing()
+	if len(firing) != 1 {
+		t.Fatalf("firing = %+v, want the alarm: one failed query restarted its hold time", firing)
+	}
+	if !firing[0].Since.Equal(firstSeen) {
+		t.Errorf("since = %v, want the first sighting %v", firing[0].Since, firstSeen)
+	}
+}
+
+// TestAFailedRuleKeepsOnlyItsOwnPendingAlarms checks a failed rule does not keep alive what another rule has seen clear.
+func TestAFailedRuleKeepsOnlyItsOwnPendingAlarms(t *testing.T) {
+	sample := []Sample{{Labels: map[string]string{"device": "core-02"}, Value: 1}}
+	q := &stubQuery{answers: map[string][]Sample{"down": sample, "slow": sample}}
+	e, c := testEvaluator(t, q, []Rule{
+		{Name: "Down", Expr: "down", Severity: SeverityCritical, For: 2 * time.Minute},
+		{Name: "DownSlow", Expr: "slow", Severity: SeverityWarning, For: 2 * time.Minute},
+	})
+	e.evaluate(context.Background())
+
+	// One rule fails while the other answers that its condition has cleared.
+	q.mu.Lock()
+	q.fail = map[string]error{"down": errors.New("prometheus is unwell")}
+	q.answers["slow"] = nil
+	q.mu.Unlock()
+	c.advance(90 * time.Second)
+	e.evaluate(context.Background())
+
+	q.mu.Lock()
+	q.fail = nil
+	q.answers["slow"] = sample
+	q.mu.Unlock()
+	c.advance(time.Minute)
+	e.evaluate(context.Background())
+
+	firing := e.Firing()
+	if len(firing) != 1 || firing[0].Rule != "Down" {
+		t.Errorf("firing = %+v, want only Down: DownSlow cleared and starts its hold time again", firing)
+	}
+}
+
 // TestAnEvaluationTheRulesChangedUnderIsDiscarded checks a reload during an evaluation discards its result.
 func TestAnEvaluationTheRulesChangedUnderIsDiscarded(t *testing.T) {
 	reloaded := make(chan struct{})

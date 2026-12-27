@@ -40,8 +40,8 @@ Components: config, mibs, webui, poller, metrics, grafana
   grafana  Grafana database and dashboards
 
 Restoring 'mibs' writes into the host directory the stack bind-mounts, i.e.
-your working copy - not a Docker volume. The directory's contents are replaced
-outright. See the header of this script.
+your working copy - not a Docker volume. The directory is emptied first and the
+backup's files are extracted into it: existing files are deleted, not merged.
 
 Environment:
   NETMON_PROJECT       Compose project name (default: go-netmon)
@@ -182,12 +182,12 @@ fi
 
 mapfile -t available < <(jq -r '.components[]' "$manifest")
 
-validate_component_list "${only_list:-}"
-validate_component_list "${skip_list:-}"
+# shellcheck disable=SC2034  # skipped is filled only to check its names
+requested=() skipped=() selected=()
+read_component_list requested "$only_list"
+read_component_list skipped "$skip_list"
 
-selected=()
 if [ -n "$only_list" ]; then
-    mapfile -t requested < <(parse_component_list "$only_list")
     for r in "${requested[@]}"; do
         found=0
         for a in "${available[@]}"; do [ "$a" = "$r" ] && found=1; done
@@ -195,12 +195,7 @@ if [ -n "$only_list" ]; then
         selected+=("$r")
     done
 else
-    mapfile -t skipped < <(parse_component_list "${skip_list:-}")
-    for a in "${available[@]}"; do
-        keep=1
-        for s in "${skipped[@]:-}"; do [ "$a" = "$s" ] && keep=0; done
-        [ "$keep" -eq 1 ] && selected+=("$a")
-    done
+    mapfile -t selected < <(filter_skipped "$skip_list" "${available[@]}")
 fi
 [ "${#selected[@]}" -eq 0 ] && die "no components selected"
 
@@ -252,7 +247,7 @@ done
 
 # Resolve the MIB tree destination from the target compose file (or --mib-tree) and report a difference from the recorded origin.
 mib_tree_dest=""
-mib_tree_files_now=0
+mib_tree_holds=""
 mib_tree_bytes_now=0
 mib_tree_existing=0
 if selection_has mibs "${selected[@]}"; then
@@ -267,7 +262,12 @@ if selection_has mibs "${selected[@]}"; then
 
     mib_tree_files_now="$(tree_file_count "$mib_tree_dest")"
     mib_tree_bytes_now="$(tree_bytes "$mib_tree_dest")"
-    [ "$mib_tree_files_now" -gt 0 ] && mib_tree_existing=1
+    mib_tree_entries_now="$(tree_entry_count "$mib_tree_dest")"
+    # Any entry counts as existing data: links and empty directories are deleted too.
+    [ "$mib_tree_entries_now" -gt 0 ] && mib_tree_existing=1
+    mib_tree_holds="$mib_tree_files_now files"
+    [ "$mib_tree_files_now" -eq 0 ] &&
+        mib_tree_holds="$mib_tree_entries_now links or directories"
 
     mib_tree_origin="$(jq -r '.trees[] | select(.component == "mibs") | .source_path' "$manifest")"
     if [ "$mib_tree_origin" != "$mib_tree_dest" ]; then
@@ -311,14 +311,14 @@ for c in "${selected[@]}"; do
         log "              NOTE:    this is a HOST DIRECTORY in your working tree,"
         log "                       not a Docker volume"
         if [ "$mib_tree_existing" -eq 1 ]; then
-            log "              current: $mib_tree_files_now files, $(human_bytes "$mib_tree_bytes_now")"
+            log "              current: $mib_tree_holds, $(human_bytes "$mib_tree_bytes_now")"
             log "              restore: $incoming entries from the backup"
             log "                       (the directory is EMPTIED first, then extracted"
             log "                       into - existing files are deleted, not merged)"
             if [ "$allow_tree_overwrite" -eq 1 ]; then
                 log "              gate:    --allow-tree-overwrite given"
             else
-                log "              gate:    REFUSED - replacing $mib_tree_files_now existing files"
+                log "              gate:    REFUSED - replacing the existing $mib_tree_holds"
                 log "                       requires --allow-tree-overwrite"
             fi
         else
@@ -367,7 +367,7 @@ if [ "$assume_yes" -ne 1 ]; then
     log ""
     if [ "$mib_tree_existing" -eq 1 ] && [ "$allow_tree_overwrite" -ne 1 ]; then
         log "Nothing has been changed. Re-run with --yes --allow-tree-overwrite to"
-        log "perform this restore: it would replace the $mib_tree_files_now files in"
+        log "perform this restore: it would replace the $mib_tree_holds in"
         log "  $mib_tree_dest"
         log "Add --skip mibs instead to leave that directory alone."
     else
@@ -380,12 +380,12 @@ fi
 # is taken, so refusing here costs nothing but a re-run.
 if [ "$mib_tree_existing" -eq 1 ] && [ "$allow_tree_overwrite" -ne 1 ]; then
     log ""
-    log "Restoring 'mibs' would delete the $mib_tree_files_now files currently in"
+    log "Restoring 'mibs' would delete the $mib_tree_holds currently in"
     log "  $mib_tree_dest"
     log "and replace them with the $(jq -r '.trees[] | select(.component == "mibs") | .files' "$manifest") files from the backup."
     log ""
-    log "That directory is part of your working tree, not a Docker volume, and this"
-    log "repository has no version control to recover it from. Choose explicitly:"
+    log "That directory is part of your working tree, not a Docker volume, and local"
+    log "changes in it may not be recoverable. Choose explicitly:"
     log ""
     log "  --allow-tree-overwrite   replace it with the backup's copy"
     log "  --skip mibs              restore everything else, leave it untouched"
@@ -415,7 +415,7 @@ if [ "$safety_backup" -eq 1 ]; then
         # NETMON_MIB_TREE is passed through explicitly so the safety copy is of
         # the directory this restore is about to empty, even when --mib-tree
         # points somewhere other than the compose file's bind mount.
-        if ! NETMON_MIB_TREE="$mib_tree_dest" \
+        if ! NETMON_MIB_TREE="$mib_tree_dest" NETMON_TREE_ALLOW_NO_FILES=1 \
             "$(dirname "${BASH_SOURCE[0]}")/backup.sh" \
             --name "$safety_name" \
             --only "$(
@@ -458,7 +458,7 @@ for c in "${selected[@]}"; do
         member="$backup_dir/$(jq -r '.trees[] | select(.component == "mibs") | .member' "$manifest")"
         info "restoring MIB source tree -> $mib_tree_dest"
         [ "$mib_tree_existing" -eq 1 ] &&
-            info "  removing $mib_tree_files_now existing file(s) first (replacement, not merge)"
+            info "  removing the existing $mib_tree_holds first (replacement, not merge)"
         gzip -dc "$member" | tree_import "$mib_tree_dest"
         info "  $(tree_file_count "$mib_tree_dest") file(s) now present"
         continue

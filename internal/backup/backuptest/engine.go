@@ -21,6 +21,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -89,8 +91,9 @@ type Engine struct {
 
 // NewEngine returns an engine whose volumes live under dir.
 //
-// dir must exist; in a test it is t.TempDir(), which is what confines everything
-// the engine does to that test's own scratch space.
+// The parent of dir must exist; dir itself is created if it is absent. A test
+// passes t.TempDir() or a directory in it, which confines everything the engine
+// does to that test's own scratch space.
 func NewEngine(dir string) (*Engine, error) {
 	root, err := backup.Ensure("test docker engine", dir)
 	if err != nil {
@@ -110,10 +113,6 @@ func NewEngine(dir string) (*Engine, error) {
 
 // Close releases the engine's root.
 func (e *Engine) Close() error { return e.root.Close() }
-
-// Root reports the engine's root, so a test can inspect volume contents through
-// the same containment the engine writes them with.
-func (e *Engine) Root() *backup.Root { return e.root }
 
 // VolumeDir reports the path, relative to the engine's root, holding a volume's
 // contents.
@@ -195,7 +194,7 @@ func Seed(root *backup.Root, dir string, files map[string]string) error {
 	if err := root.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range sortedKeys(files) {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		full := dir + "/" + name
 		if i := strings.LastIndex(full, "/"); i > 0 {
 			if err := root.MkdirAll(full[:i], 0o755); err != nil {
@@ -270,8 +269,10 @@ func (e *Engine) runningLocked() []string {
 	return names
 }
 
-// Calls reports every operation the engine has performed, in order. Tests assert
-// on it to prove that a refused operation really did not reach the runtime.
+// Calls reports the recorded operations, in order: the foreign container query,
+// service stops and starts, volume creation, volume exports and imports, and
+// bringing the stack up. The other queries are not recorded. Tests assert on it
+// to prove that a refused operation really did not reach the runtime.
 func (e *Engine) Calls() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -489,15 +490,6 @@ func (e *Engine) Versions(context.Context) (backup.Versions, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.versions, nil
-}
-
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 var _ backup.Docker = (*Engine)(nil)

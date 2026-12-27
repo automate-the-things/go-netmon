@@ -82,8 +82,9 @@ renamed rule starts its `for` period again.
 | `No alarm rules are configured` | nothing is watched |
 | `2 of 6 rules could not be evaluated` | Prometheus did not answer, or the expression is wrong. **This is not an all-clear** |
 
-A rule that cannot be evaluated keeps the alarms it already raised. The bell has
-a dashed border while a rule is in that state.
+A rule that cannot be evaluated keeps the alarms it already raised, and a series
+still in its `for` period keeps the time it has waited. The bell has a dashed
+border while a rule is in that state.
 
 ## Prometheus alerting rules
 

@@ -133,11 +133,11 @@ func newDeviceShowCommand(env *Env) *cobra.Command {
 				profiles, profErr := api.DeviceProfiles(ctx, id)
 
 				if env.Opts.JSON {
-					return writeJSON(out, map[string]any{
+					return writeJSON(out, lookupErrors(map[string]any{
 						"device":   device,
 						"mibs":     mibs,
 						"profiles": profiles,
-					})
+					}, map[string]error{"mibs": mibErr, "profiles": profErr}))
 				}
 				return renderDeviceDetail(out, device, mibs, mibErr, profiles, profErr)
 			})
@@ -245,10 +245,10 @@ func newDeviceAddCommand(env *Env) *cobra.Command {
 			"      --version 2c --community public --poll-interval 60",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
-			readV3Passwords(cmd, &device)
+			readV3Passwords(cmd, &device.AuthPassword, &device.PrivPassword)
 			applyPollInterval(cmd, &device, pollInterval)
 
 			api, err := env.Client()
@@ -293,7 +293,7 @@ func newDeviceUpdateCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(deviceNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -311,7 +311,7 @@ func newDeviceUpdateCommand(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			readV3Passwords(cmd, &device)
+			readV3Passwords(cmd, &device.AuthPassword, &device.PrivPassword)
 			applyDeviceFlagOverrides(cmd, current, device)
 			applyPollInterval(cmd, current, pollInterval)
 
@@ -360,15 +360,15 @@ func bindDeviceFlags(cmd *cobra.Command, device *client.Device, pollInterval *in
 }
 
 // readV3Passwords fills unset v3 passphrases from the environment, keeping them out of history and ps.
-func readV3Passwords(cmd *cobra.Command, device *client.Device) {
+func readV3Passwords(cmd *cobra.Command, authPassword, privPassword *string) {
 	if !cmd.Flags().Changed("auth-password") {
 		if value := os.Getenv("NETMON_AUTH_PASSWORD"); value != "" {
-			device.AuthPassword = value
+			*authPassword = value
 		}
 	}
 	if !cmd.Flags().Changed("priv-password") {
 		if value := os.Getenv("NETMON_PRIV_PASSWORD"); value != "" {
-			device.PrivPassword = value
+			*privPassword = value
 		}
 	}
 }
@@ -452,7 +452,7 @@ func newDeviceDeleteCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(deviceNames),
 		RunE: func(_ *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -516,22 +516,16 @@ func newDeviceTestCommand(env *Env) *cobra.Command {
 			"or use --address to probe an address that is not yet configured.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: env.completeNames(deviceNames),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 && address == "" {
 				return fmt.Errorf("specify a configured device or --address")
 			}
+			readV3Passwords(cmd, &authPassword, &privPassword)
 
 			return env.runWithRefresh(func(ctx context.Context, out io.Writer) error {
 				api, err := env.Client()
 				if err != nil {
 					return err
-				}
-
-				if authPassword == "" {
-					authPassword = os.Getenv("NETMON_AUTH_PASSWORD")
-				}
-				if privPassword == "" {
-					privPassword = os.Getenv("NETMON_PRIV_PASSWORD")
 				}
 
 				var result *client.SNMPTestResponse

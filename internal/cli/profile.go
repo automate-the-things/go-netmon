@@ -102,21 +102,17 @@ func renderProfileRows(out io.Writer, page listPage[client.Profile], counts map[
 		return nil
 	}
 
-	if counts == nil {
-		t := newTable(out, "ID", "NAME", "DESCRIPTION", "CREATED")
-		for _, p := range page.Items {
-			t.Row(p.ID, p.Name, dash(truncate(p.Description, 48)), relativeTime(p.CreatedAt))
-		}
-		if err := t.Flush(); err != nil {
-			return err
-		}
-		page.note(out, "")
-		return nil
+	headers := []string{"ID", "NAME", "DESCRIPTION"}
+	if counts != nil {
+		headers = append(headers, "MIBS")
 	}
-
-	t := newTable(out, "ID", "NAME", "DESCRIPTION", "MIBS", "CREATED")
+	t := newTable(out, append(headers, "CREATED")...)
 	for _, p := range page.Items {
-		t.Row(p.ID, p.Name, dash(truncate(p.Description, 48)), counts[p.ID], relativeTime(p.CreatedAt))
+		row := []any{p.ID, p.Name, dash(truncate(p.Description, 48))}
+		if counts != nil {
+			row = append(row, counts[p.ID])
+		}
+		t.Row(append(row, relativeTime(p.CreatedAt))...)
 	}
 	if err := t.Flush(); err != nil {
 		return err
@@ -168,11 +164,11 @@ func newProfileShowCommand(env *Env) *cobra.Command {
 				devices, devErr := api.ProfileDevices(ctx, id)
 
 				if env.Opts.JSON {
-					return writeJSON(out, map[string]any{
+					return writeJSON(out, lookupErrors(map[string]any{
 						"profile": profile,
 						"mibs":    mibs,
 						"devices": devices,
-					})
+					}, map[string]error{"mibs": mibErr, "devices": devErr}))
 				}
 				return renderProfileDetail(out, profile, mibs, mibErr, devices, devErr)
 			})
@@ -235,7 +231,7 @@ func newProfileCreateCommand(env *Env) *cobra.Command {
 			"  netmon profile mib add switch IF-MIB BRIDGE-MIB",
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -273,7 +269,7 @@ func newProfileUpdateCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(profileNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -339,7 +335,7 @@ func newProfileDeleteCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(profileNames),
 		RunE: func(_ *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()

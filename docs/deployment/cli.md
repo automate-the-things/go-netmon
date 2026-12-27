@@ -94,15 +94,17 @@ to touch a destination that is not empty unless `--replace` is given. A
 deployed appliance needs `--replace`. The old directories are kept as
 `<dir>.replaced`.
 
-Exit status 0 means the restore finished. It does not mean every unit is
-active; check the unit states it prints.
+Exit status 0 means the restore finished, Prometheus is ready and all three
+units are active. If the data was restored but one of these checks fails, the
+script names what is not running and exits 1.
 
 The uploaded backup stays in `/tmp` on the target. It holds SNMP credentials;
 delete it when the migration is confirmed.
 
 The backup directory is the format `netmon-backup` writes: a `manifest.json`,
 a `checksums.sha256`, and `volumes/*.tar.gz`. Checksums are verified before
-anything is stopped, and again after upload.
+anything is stopped, and again after upload. A missing `volumes/*.tar.gz` part
+also ends the run before anything is stopped, unless `--keep-going` is given.
 
 ```sh
 # Migrate from a backup on this machine

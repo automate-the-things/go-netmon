@@ -55,13 +55,17 @@ func newMIBValidateCommand(_ *Env) *cobra.Command {
 Parse every MIB in the given directories, using only those directories as the
 search path, and report what a deployment would get from them.
 
-Three outcomes are distinguished:
+Five outcomes are distinguished:
 
-  ok        the module parsed and contributed objects
+  ok        the module parsed and contributed objects, or defines none
+  WARN      the module parsed and contributed objects, but some of its IMPORTS
+            did not resolve
   EMPTY     the module parsed and contributed nothing, which means an IMPORTS
             clause did not resolve. gosmi reports this as success, so it is
             otherwise invisible until metrics fail to appear.
-  FAILED    the module could not be read at all
+  FAILED    the parser rejected the module, usually for a syntax error, or
+            crashed on it
+  skip      the file declares no MIB module
 
 Exits non-zero if anything is EMPTY or FAILED, so it can gate a deployment.`),
 		Args: cobra.MinimumNArgs(1),
@@ -69,7 +73,7 @@ Exits non-zero if anything is EMPTY or FAILED, so it can gate a deployment.`),
 			return runMIBValidate(cmd.OutOrStdout(), args, quiet)
 		},
 	}
-	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Only report modules that are EMPTY or FAILED")
+	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Only report modules that are WARN, EMPTY or FAILED")
 	return cmd
 }
 

@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/promname"
@@ -236,13 +237,18 @@ func formatSeriesValue(meta *mib.OIDMetadata, value float64) string {
 // mibFetchConcurrency bounds concurrent MIB module fetches.
 const mibFetchConcurrency = 6
 
-// deviceOIDIndex returns a device's OID index, cached for the process; single goroutine only.
+// deviceOIDIndex returns a device's OID index; single goroutine only. A complete
+// index is cached for the process, a partial one is fetched again next time.
 func (e *Env) deviceOIDIndex(ctx context.Context, api *client.Client, deviceID int64) *oidIndex {
 	if ix, ok := e.oidIndexes[deviceID]; ok {
 		return ix
 	}
 
-	ix := newOIDIndex(fetchDeviceMIBObjects(ctx, api, deviceID))
+	objects, complete := fetchDeviceMIBObjects(ctx, api, deviceID)
+	ix := newOIDIndex(objects)
+	if !complete {
+		return ix
+	}
 	if e.oidIndexes == nil {
 		e.oidIndexes = make(map[int64]*oidIndex)
 	}
@@ -250,15 +256,16 @@ func (e *Env) deviceOIDIndex(ctx context.Context, api *client.Client, deviceID i
 	return ix
 }
 
-// fetchDeviceMIBObjects collects the objects of every MIB a device polls, skipping modules that fail to load.
+// fetchDeviceMIBObjects collects the objects of every MIB a device polls, skipping
+// modules that fail to load. It reports whether every fetch succeeded.
 func fetchDeviceMIBObjects(
 	ctx context.Context,
 	api *client.Client,
 	deviceID int64,
-) []client.MIBObject {
+) ([]client.MIBObject, bool) {
 	mibs, err := api.DeviceMIBs(ctx, deviceID)
 	if err != nil || mibs == nil {
-		return nil
+		return nil, false
 	}
 
 	// Each fetch owns one slot, so the results need no locking and stay in
@@ -266,6 +273,7 @@ func fetchDeviceMIBObjects(
 	perModule := make([][]client.MIBObject, len(mibs.AllMIBs))
 	slots := make(chan struct{}, mibFetchConcurrency)
 	var wg sync.WaitGroup
+	var failed atomic.Bool
 
 	for i, m := range mibs.AllMIBs {
 		wg.Add(1)
@@ -277,6 +285,7 @@ func fetchDeviceMIBObjects(
 
 			detail, detailErr := api.GetMIB(ctx, m.ID)
 			if detailErr != nil {
+				failed.Store(true)
 				return
 			}
 			perModule[i] = detail.Objects
@@ -292,5 +301,5 @@ func fetchDeviceMIBObjects(
 	for _, module := range perModule {
 		objects = append(objects, module...)
 	}
-	return objects
+	return objects, !failed.Load()
 }
