@@ -66,7 +66,7 @@ func Example() {
 		},
 	})
 
-	// Create engine and render
+	// Convert the specification to a dashboard
 	engine := template.New()
 	dashboard, err := spec.ToGrafanaDashboard()
 	if err != nil {
@@ -101,8 +101,8 @@ func ExampleNewDashboardSpec() {
 	}
 
 	spec := template.NewDashboardSpec(module)
-	spec.SetTitle("Custom IP Dashboard")
-	spec.AddTag("networking")
+	spec.Title = "Custom IP Dashboard"
+	spec.Tags = append(spec.Tags, "networking")
 
 	dashboard, _ := spec.ToGrafanaDashboard()
 	fmt.Printf("Title: %s\n", dashboard.Title)
@@ -110,40 +110,6 @@ func ExampleNewDashboardSpec() {
 	// Output:
 	// Title: Custom IP Dashboard
 	// Tags: true
-}
-
-// ExampleEngine_Render demonstrates rendering a dashboard
-func ExampleEngine_Render() {
-	module := &mib.ModuleInfo{
-		Name:     "TEST-MIB",
-		LoadedAt: time.Now(),
-	}
-
-	spec := template.NewDashboardSpec(module)
-	spec.AddPanel(template.Panel{
-		ID:    1,
-		Type:  "graph",
-		Title: "Test Panel",
-		GridPos: &template.GridPos{
-			H: 8,
-			W: 12,
-			X: 0,
-			Y: 0,
-		},
-	})
-
-	engine := template.New()
-	data, err := engine.Render(spec)
-	if err != nil {
-		fmt.Printf("Error: %v\n", err)
-		return
-	}
-
-	fmt.Printf("Valid JSON: %v\n", len(data) > 0)
-	fmt.Printf("Has content: %v\n", len(data) > 100)
-	// Output:
-	// Valid JSON: true
-	// Has content: true
 }
 
 // ExampleWriter demonstrates file management

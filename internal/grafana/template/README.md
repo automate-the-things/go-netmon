@@ -8,7 +8,7 @@ This package consists of three main components:
 
 1. **Types** (`types.go`) - Complete Grafana dashboard JSON structure
 2. **Specification** (`spec.go`) - High-level dashboard builder
-3. **Template Engine** (`template.go`) - Rendering and validation
+3. **Template Engine** (`template.go`) - Validation
 4. **Writer** (`writer.go`) - File I/O and management
 
 ## Usage
@@ -56,13 +56,6 @@ func main() {
         },
     })
 
-    // Create engine and render
-    engine := template.New()
-    data, err := engine.Render(spec)
-    if err != nil {
-        panic(err)
-    }
-
     // Write to file
     writer := template.NewWriter("./grafana/provisioning/dashboards/_generated")
     if err := writer.WriteSpec(spec, "if-mib.json"); err != nil {
@@ -79,9 +72,9 @@ The `DashboardSpec` provides a high-level interface for building dashboards:
 spec := template.NewDashboardSpec(module)
 
 // Customize dashboard
-spec.SetTitle("Custom Title")
-spec.SetDescription("Custom description")
-spec.AddTag("monitoring")
+spec.Title = "Custom Title"
+spec.Description = "Custom description"
+spec.Tags = append(spec.Tags, "monitoring")
 
 // Add variables
 spec.AddVariable(template.Variable{
@@ -99,7 +92,7 @@ spec.AddPanel(panel)
 
 ### Validation
 
-The engine validates dashboards before rendering:
+The engine validates dashboards; the `Writer` does so before it writes a file:
 
 ```go
 engine := template.New()
@@ -109,8 +102,12 @@ if err := spec.Validate(); err != nil {
     // Handle validation error
 }
 
-// Render (includes validation)
-data, err := engine.Render(spec)
+// Convert the spec and validate the dashboard
+dashboard, err := spec.ToGrafanaDashboard()
+if err != nil {
+    // Handle conversion error
+}
+err = engine.Validate(dashboard)
 ```
 
 ### File Management
@@ -123,17 +120,11 @@ writer := template.NewWriter("./output")
 // Write single dashboard
 writer.Write(dashboard, "dashboard.json")
 
-// Write multiple dashboards
-writer.WriteAll(dashboards, "")
-
 // Generate index
 writer.GenerateIndex(dashboards)
 
 // List dashboards
 dashboards, _ := writer.ListDashboards()
-
-// Load dashboard
-dashboard, _ := writer.LoadDashboard("if-mib.json")
 
 // Clean generated files (except index.json)
 writer.Clean("")

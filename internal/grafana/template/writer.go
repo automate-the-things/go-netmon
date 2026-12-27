@@ -75,32 +75,6 @@ func (w *Writer) WriteSpec(spec *Spec, filename string) error {
 	return w.Write(dashboard, filename)
 }
 
-// WriteAll saves multiple dashboards
-func (w *Writer) WriteAll(dashboards []*Dashboard, dir string) error {
-	if dir != "" {
-		w.outputDir = dir
-	}
-
-	// Ensure output directory exists
-	if err := os.MkdirAll(w.outputDir, 0o755); err != nil {
-		return fmt.Errorf("failed to create output directory: %w", err)
-	}
-
-	for _, dashboard := range dashboards {
-		if dashboard == nil {
-			continue
-		}
-
-		// Generate filename from UID
-		filename := fmt.Sprintf("%s.json", dashboard.UID)
-		if err := w.Write(dashboard, filename); err != nil {
-			return fmt.Errorf("failed to write %s: %w", filename, err)
-		}
-	}
-
-	return nil
-}
-
 // WriteAllSpecs saves multiple dashboard specs
 func (w *Writer) WriteAllSpecs(specs []*Spec) error {
 	// Ensure output directory exists
@@ -123,6 +97,13 @@ func (w *Writer) WriteAllSpecs(specs []*Spec) error {
 	return nil
 }
 
+// isDashboardFile reports whether a directory entry is a dashboard: any JSON file
+// except the index.
+func isDashboardFile(entry os.DirEntry) bool {
+	name := entry.Name()
+	return !entry.IsDir() && strings.HasSuffix(name, ".json") && name != "index.json"
+}
+
 // Clean removes all generated dashboards
 func (w *Writer) Clean(dir string) error {
 	if dir != "" {
@@ -142,16 +123,13 @@ func (w *Writer) Clean(dir string) error {
 
 	// Remove all JSON files except index.json
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if !isDashboardFile(entry) {
 			continue
 		}
 
 		name := entry.Name()
-		if strings.HasSuffix(name, ".json") && name != "index.json" {
-			path := filepath.Join(w.outputDir, name)
-			if err := os.Remove(path); err != nil {
-				return fmt.Errorf("failed to remove %s: %w", name, err)
-			}
+		if err := os.Remove(filepath.Join(w.outputDir, name)); err != nil {
+			return fmt.Errorf("failed to remove %s: %w", name, err)
 		}
 	}
 
@@ -251,41 +229,12 @@ func (w *Writer) ListDashboards() ([]string, error) {
 	// Collect JSON files
 	var dashboards []string
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-
-		name := entry.Name()
-		if strings.HasSuffix(name, ".json") && name != "index.json" {
-			dashboards = append(dashboards, name)
+		if isDashboardFile(entry) {
+			dashboards = append(dashboards, entry.Name())
 		}
 	}
 
 	return dashboards, nil
-}
-
-// LoadDashboard loads a dashboard from file
-func (w *Writer) LoadDashboard(filename string) (*Dashboard, error) {
-	if filename == "" {
-		return nil, fmt.Errorf("filename is required")
-	}
-
-	// Build full path
-	fullPath := filepath.Join(w.outputDir, filename)
-
-	// Read file
-	data, err := os.ReadFile(fullPath) // #nosec G304 -- confined to the writer's own output directory
-	if err != nil {
-		return nil, fmt.Errorf("failed to read file: %w", err)
-	}
-
-	// Unmarshal dashboard
-	var dashboard Dashboard
-	if err := json.Unmarshal(data, &dashboard); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal dashboard: %w", err)
-	}
-
-	return &dashboard, nil
 }
 
 // LoadIndex loads the dashboard index
