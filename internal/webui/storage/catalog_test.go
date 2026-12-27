@@ -47,7 +47,7 @@ func mustCreateProfile(t *testing.T, s *Storage, name string) *DeviceProfile {
 func mustCreateDevice(t *testing.T, s *Storage, name string) *Device {
 	t.Helper()
 
-	d := &Device{Name: name, Address: "192.0.2.1", SNMPVersion: "v2c", Community: "public"}
+	d := &Device{Name: name, Address: "192.0.2.1", SNMPVersion: pollableVersionV, Community: "public"}
 	if err := s.CreateDevice(context.Background(), d); err != nil {
 		t.Fatalf("CreateDevice(%s): %v", name, err)
 	}
@@ -622,7 +622,7 @@ func TestUniqueNamesAreEnforcedOnCreate(t *testing.T) {
 		{"MIB", func() error { return s.CreateMIB(ctx, &MIB{Name: "IF-MIB"}) }},
 		{"profile", func() error { return s.CreateDeviceProfile(ctx, &DeviceProfile{Name: "switches"}) }},
 		{"device", func() error {
-			return s.CreateDevice(ctx, &Device{Name: "bastion", Address: "192.0.2.2", SNMPVersion: "v2c"})
+			return s.CreateDevice(ctx, &Device{Name: "bastion", Address: "192.0.2.2", SNMPVersion: pollableVersionV})
 		}},
 	}
 

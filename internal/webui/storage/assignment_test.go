@@ -16,7 +16,7 @@ func assignmentFixture(t *testing.T) (*Storage, func(), int64, int64, []int64) {
 	store, cleanup := setupTestDB(t)
 	ctx := context.Background()
 
-	device := &Device{Name: "core-01", Address: "198.51.100.252", SNMPVersion: "2c", Port: 161}
+	device := &Device{Name: "core-01", Address: "198.51.100.252", SNMPVersion: pollableVersion, Port: 161}
 	if err := store.CreateDevice(ctx, device); err != nil {
 		cleanup()
 		t.Fatalf("create device: %v", err)
@@ -251,7 +251,7 @@ func TestListAssignmentsIsScopedToOneOwner(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	second := &Device{Name: "core-02", Address: "198.51.100.253", SNMPVersion: "2c", Port: 161}
+	second := &Device{Name: "core-02", Address: "198.51.100.253", SNMPVersion: pollableVersion, Port: 161}
 	if err := store.CreateDevice(ctx, second); err != nil {
 		t.Fatalf("create device: %v", err)
 	}
