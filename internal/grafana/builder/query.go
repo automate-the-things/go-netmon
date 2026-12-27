@@ -42,14 +42,14 @@ func (qb *QueryBuilder) BuildScalarQuery(oid *mib.OIDMetadata, useDeviceVariable
 	return grafana.Target{
 		Expr:         qb.selector(oid, qb.deviceFilters(useDeviceVariable)),
 		RefID:        "A",
-		LegendFormat: qb.buildLegendFormat(oid, false),
+		LegendFormat: qb.buildLegendFormat(oid),
 		Instant:      true,
 	}
 }
 
 // BuildCounterQuery builds a rate() query target for counter types
 func (qb *QueryBuilder) BuildCounterQuery(oid *mib.OIDMetadata, useDeviceVariable bool, rateInterval string) grafana.Target {
-	return qb.rateTarget(oid, qb.deviceFilters(useDeviceVariable), rateInterval, qb.buildLegendFormat(oid, false))
+	return qb.rateTarget(oid, qb.deviceFilters(useDeviceVariable), rateInterval, qb.buildLegendFormat(oid))
 }
 
 // BuildGaugeQuery builds a query target for gauge types
@@ -118,22 +118,13 @@ func (qb *QueryBuilder) rateTarget(oid *mib.OIDMetadata, filters []string, inter
 	}
 }
 
-// buildLegendFormat creates a legend format string (internal version)
-func (qb *QueryBuilder) buildLegendFormat(oid *mib.OIDMetadata, includeIndex bool) string {
-	parts := []string{}
-
-	parts = append(parts, fmt.Sprintf("{{%s}}", qb.deviceLabel))
-
-	if includeIndex {
-		parts = append(parts, "{{index}}")
+// buildLegendFormat names a series by its device and object.
+func (qb *QueryBuilder) buildLegendFormat(oid *mib.OIDMetadata) string {
+	device := fmt.Sprintf("{{%s}}", qb.deviceLabel)
+	if oid.Name == "" {
+		return device
 	}
-
-	// Add OID name for clarity
-	if oid.Name != "" {
-		parts = append(parts, oid.Name)
-	}
-
-	return strings.Join(parts, " - ")
+	return device + " - " + oid.Name
 }
 
 // buildLegendFormatWithOID creates a legend format using the OID label from metrics
