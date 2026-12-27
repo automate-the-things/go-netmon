@@ -1,6 +1,6 @@
 # MIBs — Architecture
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 go-netmon turns MIB files into stored object metadata. The poller uses that
@@ -64,18 +64,20 @@ process, so one store cannot serve both.
 - The MIB files are shared. In the Compose deployment the web UI writes uploads
   to `/app/data/mibs/uploaded`, which the poller sees as `/app/data/uploaded`.
 - A lost web UI catalog is rebuilt at startup from the MIB records in `-db`.
+  A module whose file name differs from its module name is not rebuilt.
 
 ## On-demand loading
 
 The web UI sends the poller only the **names** of a device's modules. A name the
 poller's catalog does not hold selects nothing. `mib.auto_load` is therefore a
-bootstrap list, not a limit: those modules load at startup, and the rest load
-when a device needs them.
+bootstrap list, not a limit. Those modules load at startup. Each imported module
+loads when the poller first applies the web UI's configuration, and a device's
+modules load when the device is added.
 
 `Poller.hydrateModules` runs for each enabled device at `Start`, and for each
-device passed to `AddDevice`, which a device added or updated by the web UI
-reaches. For each assigned module it calls `Loader.EnsureModule`, which parses
-only a module the catalog does not hold.
+device passed to `AddDevice` or `UpdateDevice`, which a device added or updated
+by the web UI reaches. For each assigned module it calls `Loader.EnsureModule`,
+which parses only a module the catalog does not hold.
 
 - It runs outside the poller lock, so a parse does not delay other devices.
 - A module that does not load is logged, counted and skipped. The device polls
@@ -137,8 +139,9 @@ labels in [../metrics/engineering.md](../metrics/engineering.md).
   cannot escape through a path or a symbolic link.
 - The web UI API that accepts uploads has no authentication. See
   [security posture](../deployment/architecture.md#6-security-posture).
-- `mib-importer` downloads over HTTPS from the configured base URL. It does not
-  verify a checksum or a signature.
+- `mib-importer` downloads from the URL in `--base-url`. The default is HTTPS,
+  but the tool does not require it. It does not verify a checksum or a
+  signature.
 
 ## Rejected alternatives
 
@@ -155,5 +158,8 @@ labels in [../metrics/engineering.md](../metrics/engineering.md).
 - It does not keep `DEFVAL` values, BITS positions and names, or textual
   convention definitions. The convention's name and display hint are kept.
 - It does not store an import graph, only the names of the imported modules.
-- It does not watch MIB files. An edited file is picked up at the next restart
-  or by a re-import.
+- It does not watch MIB files. After an edit:
+  - a restart of the web UI parses the file again;
+  - a restart of the poller does so only for modules in `mib.auto_load`;
+  - a re-import updates the web UI only, and only if it has not parsed the module
+    since it started.

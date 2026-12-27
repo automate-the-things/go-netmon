@@ -1,6 +1,6 @@
 # MIBs — CLI
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 | Tool | Purpose | Documented |
@@ -11,6 +11,9 @@
 
 `mib-importer` downloads files. It does not import them into a catalog; see
 [user.md](user.md).
+
+A support list is the device's MIB support list page on Cisco's site, saved as
+HTML. In the examples, replace `<model>` with your device's model name.
 
 ## mib-importer
 
@@ -34,14 +37,14 @@ Build it with `make build-mib-importer`, which writes `bin/mib-importer`.
 ### parse
 
 Takes one argument, the support list HTML file. Prints the number of MIBs and
-their names, in no particular order.
+their names, in alphabetical order.
 
 ```bash
-mib-importer parse ./support-lists/asr1001-supportlist.html
+mib-importer parse './<model>-supportlist.html'
 ```
 
 ```
-Parsing support list: ./support-lists/asr1001-supportlist.html
+Parsing support list: ./<model>-supportlist.html
 Found 170 MIBs:
 
   CISCO-MEMORY-POOL-MIB
@@ -65,8 +68,8 @@ A file with no recognizable MIB name is an error.
 
 ```bash
 mib-importer download \
-  --device nexus9000 \
-  --support-list ./support-lists/nexus9000-supportlist.html \
+  --device '<model>' \
+  --support-list './<model>-supportlist.html' \
   --concurrency 20
 ```
 
@@ -80,7 +83,7 @@ Failed:           0
 Success Rate:     91.1%
 Duration:         12.3s
 
-Missing MIBs saved to: mibs/nexus9000/missing-mibs.txt
+Missing MIBs saved to: mibs/<model>/missing-mibs.txt
 ```
 
 The success rate is `(Downloaded + Already Exists) / Total`. Failures other than
@@ -120,9 +123,10 @@ Names are read from `<td>` and `<li>` elements. The text must be 3 to 100
 characters long and contain, ignoring case, one of `CISCO-`, `-MIB`,
 `-CAPABILITY`, `IF-`, `IP-`, `TCP-`, `UDP-` or `RFC`.
 
-The name is converted to upper case. An extension (`.my`, `.mib`, `.txt`) and
-anything from the first space or parenthesis are removed. Duplicates are
-dropped and the names are sorted.
+A lower-case extension (`.my`, `.mib`, `.txt`) at the end of the text is removed,
+then anything from the first space or parenthesis. The name is converted to upper
+case, so a module with a mixed-case name must be downloaded by hand. Duplicates
+are dropped and the names are sorted.
 
 Names such as `SNMPv2-SMI`, `SNMPv2-TC` and `SNMPv2-CONF` contain none of these
 patterns and are skipped. The repository ships them in `mibs/standard`.
@@ -130,13 +134,20 @@ patterns and are skipped. The repository ships them in `mibs/standard`.
 ## make import
 
 ```bash
-make import DEVICE=asr1001
+make import DEVICE='<model>'
 ```
 
-Downloads the MIBs in `mibs/cisco/support-list/<DEVICE>-supportlist.html` with
-`bin/mib-importer`, copies `mibs/<DEVICE>` into the `go-netmon` container as
-`/app/mibs/<DEVICE>`, and restarts it. It does not change the configuration, so
-add that directory to `mib.paths`.
+Before you run it:
+
+- Save the support list as `mibs/cisco/support-list/<model>-supportlist.html`.
+  The repository does not contain it.
+- Build `bin/mib-importer` with `make build-mib-importer`.
+- Start the Docker stack, so that the `go-netmon` container exists.
+
+The command downloads the MIBs in that file to `mibs/<model>`, copies that
+directory into the container as `/app/mibs/<model>`, and restarts the container.
+It does not change the configuration, so add `/app/mibs/<model>` to `mib.paths`.
+The copy is not on a volume: it is lost when the container is recreated.
 
 ## check-oid
 
