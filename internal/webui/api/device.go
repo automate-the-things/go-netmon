@@ -6,7 +6,10 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -14,6 +17,128 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
+
+// nameLocks lets one request at a time change a device name in storage and in the poller. The zero value is ready to use.
+type nameLocks struct {
+	mu   sync.Mutex
+	held map[string]chan struct{} // closed when the name is released
+
+	// undetached holds the names a rename gave up while the poller may still poll the renamed device under them.
+	undetached map[string]struct{}
+}
+
+// lock waits for name until ctx is done.
+func (l *nameLocks) lock(ctx context.Context, name string) error {
+	for {
+		l.mu.Lock()
+		released, taken := l.held[name]
+		if !taken {
+			if l.held == nil {
+				l.held = make(map[string]chan struct{})
+			}
+			l.held[name] = make(chan struct{})
+			l.mu.Unlock()
+			return nil
+		}
+		l.mu.Unlock()
+
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return &DeviceBusyError{Device: name, Err: ctx.Err()}
+		}
+	}
+}
+
+// unlock releases names the caller has locked.
+func (l *nameLocks) unlock(names ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, name := range names {
+		close(l.held[name])
+		delete(l.held, name)
+	}
+}
+
+// markUndetached records that the poller may still poll another device under name.
+func (l *nameLocks) markUndetached(name string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.undetached == nil {
+		l.undetached = make(map[string]struct{})
+	}
+	l.undetached[name] = struct{}{}
+}
+
+// takeUndetached reports whether name was marked and clears the mark.
+func (l *nameLocks) takeUndetached(name string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, marked := l.undetached[name]
+	delete(l.undetached, name)
+	return marked
+}
+
+// DeviceBusyError reports a device write given up, with nothing changed, because another one held the name.
+type DeviceBusyError struct {
+	Device string
+	Err    error
+}
+
+func (e *DeviceBusyError) Error() string {
+	return "device " + strconv.Quote(e.Device) + " is being changed by another request: " + e.Err.Error()
+}
+
+func (e *DeviceBusyError) Unwrap() error { return e.Err }
+
+// lockNewDevice locks the name of a device about to be created, waiting as long as lockDevice does.
+func (s *Server) lockNewDevice(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, PollerSyncBudget)
+	defer cancel()
+	return s.deviceNames.lock(ctx, name)
+}
+
+// pollerContext is for telling the poller about a saved change: a client that goes away does not stop it, deadline does.
+func pollerContext(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+}
+
+// lockDevice locks the name of a stored device, and newName unless it is empty, and returns the device and the locked names.
+// It waits no longer than PollerSyncBudget, which leaves the rest of HandlerBudget to the poller.
+func (s *Server) lockDevice(ctx context.Context, id int64, newName string) (*storage.Device, []string, error) {
+	ctx, cancel := context.WithTimeout(ctx, PollerSyncBudget)
+	defer cancel()
+
+	for {
+		seen, err := s.storage.GetDevice(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		// Sorted, so that two renames that want each other's name cannot block each other.
+		names := []string{seen.Name}
+		if newName != "" && newName != seen.Name {
+			names = append(names, newName)
+			slices.Sort(names)
+		}
+		for i, name := range names {
+			if err = s.deviceNames.lock(ctx, name); err != nil {
+				s.deviceNames.unlock(names[:i]...)
+				return nil, nil, err
+			}
+		}
+
+		// The device may have been renamed or deleted before its name was locked.
+		device, err := s.storage.GetDevice(ctx, id)
+		if err == nil && device.Name == seen.Name {
+			return device, names, nil
+		}
+		s.deviceNames.unlock(names...)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+}
 
 // handleListDevices returns all devices
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
@@ -41,13 +166,27 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	deadline := time.Now().Add(HandlerBudget)
+	if err := s.lockNewDevice(r.Context(), device.Name); err != nil {
+		writeDeviceWriteError(w, err)
+		return
+	}
+	defer s.deviceNames.unlock(device.Name)
+
 	// Save device to storage
 	if err := s.storage.CreateDevice(r.Context(), &device); err != nil {
 		writeDeviceWriteError(w, err)
 		return
 	}
 
-	s.pushDevice(r.Context(), &device, "register device with poller", PollerClient.RegisterDevice)
+	ctx, cancel := pollerContext(r.Context(), deadline)
+	defer cancel()
+	push := PollerClient.RegisterDevice
+	if s.deviceNames.takeUndetached(device.Name) {
+		// The poller would refuse a registration and go on polling the renamed device; an update replaces it.
+		push = PollerClient.UpdateDevice
+	}
+	s.pushDevice(ctx, &device, "register device with poller", push)
 
 	respondJSON(w, http.StatusCreated, newDeviceView(device, s.polling()))
 }
@@ -95,11 +234,13 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stored, err := s.storage.GetDevice(r.Context(), id)
+	deadline := time.Now().Add(HandlerBudget)
+	stored, locked, err := s.lockDevice(r.Context(), id, req.Name)
 	if err != nil {
 		writeDeviceWriteError(w, err)
 		return
 	}
+	defer func() { s.deviceNames.unlock(locked...) }()
 	device, err := mergeDeviceWrite(stored, req)
 	if err != nil {
 		writeDeviceWriteError(w, err)
@@ -112,22 +253,25 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
+	// The wait for the names and both poller calls share one budget, so a silent poller cannot outlast the response.
+	ctx, cancel := pollerContext(r.Context(), deadline)
+	defer cancel()
 	if stored.Name != device.Name {
-		// The poller knows a device by its name. Both calls share one budget, so a silent poller cannot outlast the response.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, HandlerBudget)
-		defer cancel()
+		// The poller knows a device by its name.
 		if err := s.detachFromPoller(ctx, stored.Name, true); err != nil {
+			s.deviceNames.markUndetached(stored.Name)
 			log.Printf("Warning: %v", err)
 		}
+		// The old name is done with, so a device waiting for it need not wait for the push too.
+		s.deviceNames.unlock(stored.Name)
+		locked = []string{device.Name}
 	}
 	s.pushDevice(ctx, &device, "update device in poller", PollerClient.UpdateDevice)
 
 	respondJSON(w, http.StatusOK, newDeviceView(device, s.polling()))
 }
 
-// pushDevice sends a saved device and its modules to the poller with push. A failure is only logged: the device is saved.
+// pushDevice sends a saved device and its modules to the poller with push, within PollerSyncBudget. A failure is only logged: the device is saved.
 func (s *Server) pushDevice(
 	ctx context.Context, device *storage.Device, action string,
 	push func(PollerClient, context.Context, *storage.Device, []string, map[string]config.ModuleFilter) error,
@@ -135,6 +279,9 @@ func (s *Server) pushDevice(
 	if s.pollerClient == nil {
 		return
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, PollerSyncBudget)
+	defer cancel()
 
 	modules, err := s.getDeviceModules(ctx, device.ID)
 	if err != nil {
@@ -148,8 +295,14 @@ func (s *Server) pushDevice(
 }
 
 // writeDeviceWriteError answers 400 for a rejected poll interval, a device this
-// build does not permit or a move without credentials, 500 otherwise.
+// build does not permit or a move without credentials, 503 for a name another
+// request held for too long, 500 otherwise.
 func writeDeviceWriteError(w http.ResponseWriter, err error) {
+	var busy *DeviceBusyError
+	if errors.As(err, &busy) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	var invalidInterval *storage.InvalidPollIntervalError
 	var refused *snmppolicy.RefusedError
 	var credentialRequired *CredentialRequiredError
@@ -171,11 +324,12 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 
 	// The name is read first because the poller is addressed by name, and
 	// storage is the only thing that knows it.
-	device, err := s.storage.GetDevice(r.Context(), id)
+	device, locked, err := s.lockDevice(r.Context(), id, "")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDeviceWriteError(w, err)
 		return
 	}
+	defer s.deviceNames.unlock(locked...)
 
 	// Stop the polling before touching the record. A failure here deletes
 	// nothing, which is the point: the device stays whole rather than half.
@@ -412,11 +566,12 @@ func (s *Server) syncDeviceWithPoller(ctx context.Context, deviceID int64, reaso
 	ctx, cancel := context.WithTimeout(ctx, PollerSyncBudget)
 	defer cancel()
 
-	device, err := s.storage.GetDevice(ctx, deviceID)
+	device, locked, err := s.lockDevice(ctx, deviceID, "")
 	if err != nil {
 		log.Printf("Warning: failed to load device %d after %s: %v", deviceID, reason, err)
 		return
 	}
+	defer s.deviceNames.unlock(locked...)
 
 	modules, err := s.getDeviceModules(ctx, deviceID)
 	if err != nil {
