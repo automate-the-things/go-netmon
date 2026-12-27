@@ -119,6 +119,36 @@ func TestAnUnreadableCatalogOnAColdCacheIsReportedAsSuch(t *testing.T) {
 	}
 }
 
+// TestAFailedFirstReadIsNotHeld checks that the next load after a failed first
+// read asks again, and that the good answer is then kept.
+func TestAFailedFirstReadIsNotHeld(t *testing.T) {
+	answers := []metricCatalogResult{
+		{entries: map[string]CatalogEntry{}, readable: false},
+		describing("snmp_ifInOctets"),
+	}
+	calls := 0
+	cache := newCatalogCache(func(context.Context) metricCatalogResult {
+		answer := answers[min(calls, len(answers)-1)]
+		calls++
+		return answer
+	})
+
+	if first := cache.Catalog(context.Background()); first.readable {
+		t.Fatal("the failed first read was reported readable")
+	}
+
+	for i := 0; i < 2; i++ {
+		held := cache.Catalog(context.Background())
+		if !held.readable || len(held.entries) != 1 {
+			t.Fatalf("load %d after the failed read: readable = %v, entries = %d, want true and 1",
+				i, held.readable, len(held.entries))
+		}
+	}
+	if calls != 2 {
+		t.Errorf("Prometheus was asked %d times, want 2", calls)
+	}
+}
+
 // TestTheCacheReportsWhetherItHasBeenRead keeps a diagnostic from guessing.
 func TestTheCacheReportsWhetherItHasBeenRead(t *testing.T) {
 	source := &countingRead{result: describing("snmp_ifInOctets")}

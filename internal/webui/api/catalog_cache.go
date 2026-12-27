@@ -32,7 +32,7 @@ import (
 // pending.
 const CatalogRefreshInterval = 5 * time.Minute
 
-// catalogCache holds the metric catalog; readers wait on Prometheus only for the first fill.
+// catalogCache holds the metric catalog; readers wait on Prometheus only until a first read succeeds.
 type catalogCache struct {
 	// read is what fills the cache. Injected so the cache can be tested
 	// without a Prometheus.
@@ -54,7 +54,7 @@ func newCatalogCache(read func(context.Context) metricCatalogResult) *catalogCac
 
 // Catalog returns the held catalog, filling it first if it has never been read.
 //
-// The synchronous fill is deliberate and happens at most once per process: a
+// The synchronous fill is deliberate and stops at the first read that succeeds: a
 // dashboard opened in the seconds after a restart should wait and get labeled
 // panels, not render unlabeled ones and leave the operator wondering why the
 // units are missing.
@@ -96,7 +96,7 @@ func (c *catalogCache) Refresh(ctx context.Context) {
 	c.fill(ctx)
 }
 
-// fill reads the catalog and stores it. The caller holds c.filling.
+// fill reads the catalog and stores it when it is readable. The caller holds c.filling.
 func (c *catalogCache) fill(ctx context.Context) metricCatalogResult {
 	fresh := c.read(ctx)
 
@@ -109,6 +109,11 @@ func (c *catalogCache) fill(ctx context.Context) metricCatalogResult {
 		log.Printf("WARNING: the metric catalog could not be re-read; keeping %d entries",
 			len(held.entries))
 		return held
+	}
+
+	// Nor is it a first fill: the next load must ask again.
+	if !fresh.readable {
+		return fresh
 	}
 
 	c.mu.Lock()
