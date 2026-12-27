@@ -248,7 +248,7 @@ reasons are a closed set:
 |---|---|
 | `missing_metadata` | the reading's own module described nothing at this index |
 | `missing_type`, `missing_scale`, `missing_precision`, `missing_status` | that column is absent |
-| `missing_reading` | the value is not an integer |
+| `missing_reading` | no integer in the value column; such a value is skipped first, so this reason is not expected |
 | `invalid_scale`, `invalid_precision` | the value is out of range |
 | `overflow`, `underflow` | the device reported the sentinel |
 | `malformed_value` | the value is not a valid integer reading |
@@ -256,7 +256,7 @@ reasons are a closed set:
 | `status_nonoperational` | the agent considers the sensor broken |
 | `status_unknown` | any status the MIBs do not declare |
 
-A value column that holds no number, such as `NoSuchInstance`, is skipped and not
+A value column that holds no integer, such as `NoSuchInstance`, is skipped and not
 counted. `unknown` is the fallback for an error with no reason. `sensor_type` is also a
 closed set. A device therefore cannot create series by answering new values.
 
