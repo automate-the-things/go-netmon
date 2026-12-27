@@ -297,90 +297,11 @@ func (s *Storage) GetDeviceMIBs(ctx context.Context, deviceID int64) ([]MIB, err
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	mibIDs := make(map[int64]bool)
-
-	// Get direct MIB assignments
-	devMIBPrefix := []byte(PrefixDevMIB + formatID(deviceID) + ":")
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devMIBPrefix,
-		UpperBound: []byte(PrefixDevMIB + formatID(deviceID) + ":~"),
-	})
+	_, all, err := s.deviceMIBIDs(deviceID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
+		return nil, err
 	}
-
-	for iter.First(); iter.Valid(); iter.Next() {
-		// Key format: dev-mib:DEVICEID:MIBID
-		parts := strings.Split(string(iter.Key()), ":")
-		if len(parts) == 3 {
-			mibID, parseErr := parseID(parts[2])
-			if parseErr == nil {
-				mibIDs[mibID] = true
-			}
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Get MIBs from assigned profiles
-	devProfPrefix := []byte(PrefixDevProf + formatID(deviceID) + ":")
-	iter, err = s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devProfPrefix,
-		UpperBound: []byte(PrefixDevProf + formatID(deviceID) + ":~"),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
-	}
-
-	var profileIDs []int64
-	for iter.First(); iter.Valid(); iter.Next() {
-		// Key format: dev-prof:DEVICEID:PROFILEID
-		parts := strings.Split(string(iter.Key()), ":")
-		if len(parts) == 3 {
-			profileID, err := parseID(parts[2])
-			if err == nil {
-				profileIDs = append(profileIDs, profileID)
-			}
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// For each profile, get its MIBs
-	for _, profileID := range profileIDs {
-		profMIBPrefix := []byte(PrefixProfMIB + formatID(profileID) + ":")
-		iter, err := s.db.NewIter(&pebble.IterOptions{
-			LowerBound: profMIBPrefix,
-			UpperBound: []byte(PrefixProfMIB + formatID(profileID) + ":~"),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to create iterator: %w", err)
-		}
-
-		for iter.First(); iter.Valid(); iter.Next() {
-			// Key format: prof-mib:PROFILEID:MIBID
-			parts := strings.Split(string(iter.Key()), ":")
-			if len(parts) == 3 {
-				mibID, err := parseID(parts[2])
-				if err == nil {
-					mibIDs[mibID] = true
-				}
-			}
-		}
-		_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-	}
-
-	// Retrieve all unique MIBs. The IDs come out of a map, so the result is
-	// ordered by name rather than by however the runtime walked it.
-	var mibs []MIB
-	for mibID := range mibIDs {
-		var m MIB
-		key := []byte(PrefixMIB + formatID(mibID))
-		if err := s.getJSON(key, &m); err == nil {
-			mibs = append(mibs, m)
-		}
-	}
-
-	sortByName(mibs, mibName)
-	return mibs, nil
+	return s.mibsByID(all), nil
 }
 
 // GetDeviceMIBsSeparated returns direct MIBs and all MIBs (including from profiles) separately
@@ -388,101 +309,59 @@ func (s *Storage) GetDeviceMIBsSeparated(ctx context.Context, deviceID int64) (d
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	directMIBIDs := make(map[int64]bool)
-	allMIBIDs := make(map[int64]bool)
+	direct, all, err := s.deviceMIBIDs(deviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.mibsByID(direct), s.mibsByID(all), nil
+}
 
-	// Get direct MIB assignments
-	devMIBPrefix := []byte(PrefixDevMIB + formatID(deviceID) + ":")
-	iter, iterErr := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devMIBPrefix,
-		UpperBound: []byte(PrefixDevMIB + formatID(deviceID) + ":~"),
-	})
-	if iterErr != nil {
-		return nil, nil, fmt.Errorf("failed to create iterator: %w", iterErr)
+// deviceMIBIDs returns the IDs of the MIBs assigned to a device itself, and of
+// those together with the ones its profiles carry. The caller holds s.mu.
+func (s *Storage) deviceMIBIDs(deviceID int64) (direct, all map[int64]bool, err error) {
+	direct = make(map[int64]bool)
+	all = make(map[int64]bool)
+
+	directIDs, err := s.joinedIDs(PrefixDevMIB, deviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, mibID := range directIDs {
+		direct[mibID] = true
+		all[mibID] = true
 	}
 
-	for iter.First(); iter.Valid(); iter.Next() {
-		// Key format: dev-mib:DEVICEID:MIBID
-		parts := strings.Split(string(iter.Key()), ":")
-		if len(parts) == 3 {
-			mibID, parseErr := parseID(parts[2])
-			if parseErr == nil {
-				directMIBIDs[mibID] = true
-				allMIBIDs[mibID] = true
-			}
-		}
+	profileIDs, err := s.joinedIDs(PrefixDevProf, deviceID)
+	if err != nil {
+		return nil, nil, err
 	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Get MIBs from assigned profiles
-	devProfPrefix := []byte(PrefixDevProf + formatID(deviceID) + ":")
-	iter, iterErr = s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devProfPrefix,
-		UpperBound: []byte(PrefixDevProf + formatID(deviceID) + ":~"),
-	})
-	if iterErr != nil {
-		return nil, nil, fmt.Errorf("failed to create iterator: %w", iterErr)
-	}
-
-	var profileIDs []int64
-	for iter.First(); iter.Valid(); iter.Next() {
-		// Key format: dev-prof:DEVICEID:PROFILEID
-		parts := strings.Split(string(iter.Key()), ":")
-		if len(parts) == 3 {
-			profileID, parseErr := parseID(parts[2])
-			if parseErr == nil {
-				profileIDs = append(profileIDs, profileID)
-			}
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// For each profile, get its MIBs
 	for _, profileID := range profileIDs {
-		profMIBPrefix := []byte(PrefixProfMIB + formatID(profileID) + ":")
-		iter, iterErr := s.db.NewIter(&pebble.IterOptions{
-			LowerBound: profMIBPrefix,
-			UpperBound: []byte(PrefixProfMIB + formatID(profileID) + ":~"),
-		})
-		if iterErr != nil {
-			return nil, nil, fmt.Errorf("failed to create iterator: %w", iterErr)
+		inherited, err := s.joinedIDs(PrefixProfMIB, profileID)
+		if err != nil {
+			return nil, nil, err
 		}
-
-		for iter.First(); iter.Valid(); iter.Next() {
-			// Key format: prof-mib:PROFILEID:MIBID
-			parts := strings.Split(string(iter.Key()), ":")
-			if len(parts) == 3 {
-				mibID, parseErr := parseID(parts[2])
-				if parseErr == nil {
-					allMIBIDs[mibID] = true
-				}
-			}
+		for _, mibID := range inherited {
+			all[mibID] = true
 		}
-		_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
 	}
 
-	// Retrieve direct MIBs
-	for mibID := range directMIBIDs {
+	return direct, all, nil
+}
+
+// mibsByID loads the MIBs with the given IDs. The IDs come out of a map, so the
+// result is ordered by name rather than by however the runtime walked it. The
+// caller holds s.mu.
+func (s *Storage) mibsByID(ids map[int64]bool) []MIB {
+	var mibs []MIB
+	for mibID := range ids {
 		var m MIB
-		key := []byte(PrefixMIB + formatID(mibID))
-		if getErr := s.getJSON(key, &m); getErr == nil {
-			directMIBs = append(directMIBs, m)
+		if err := s.getJSON([]byte(PrefixMIB+formatID(mibID)), &m); err == nil {
+			mibs = append(mibs, m)
 		}
 	}
 
-	// Retrieve all unique MIBs
-	for mibID := range allMIBIDs {
-		var m MIB
-		key := []byte(PrefixMIB + formatID(mibID))
-		if getErr := s.getJSON(key, &m); getErr == nil {
-			allMIBs = append(allMIBs, m)
-		}
-	}
-
-	// Both lists are assembled through a map, so both are ordered here.
-	sortByName(directMIBs, mibName)
-	sortByName(allMIBs, mibName)
-	return directMIBs, allMIBs, nil
+	sortByName(mibs, mibName)
+	return mibs
 }
 
 // AssignMIBToDevice assigns a MIB directly to a device

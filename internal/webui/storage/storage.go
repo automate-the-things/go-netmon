@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/cockroachdb/pebble"
@@ -187,6 +188,60 @@ func (s *Storage) deletePrefix(prefix string) error {
 	}
 
 	return nil
+}
+
+// scanKeys visits every key under prefix in order. A read failure that ends the
+// scan early is returned, so a nil error means every key was visited. The
+// caller holds s.mu.
+func (s *Storage) scanKeys(prefix string, visit func(key string)) error {
+	iter, err := s.db.NewIter(&pebble.IterOptions{
+		LowerBound: []byte(prefix),
+		UpperBound: []byte(prefix + "~"),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create iterator: %w", err)
+	}
+	// Iteration has finished; a close error cannot change the rows already read.
+	defer func() { _ = iter.Close() }()
+
+	for iter.First(); iter.Valid(); iter.Next() {
+		visit(string(iter.Key()))
+	}
+	if err := iter.Error(); err != nil {
+		return fmt.Errorf("iterator error: %w", err)
+	}
+	return nil
+}
+
+// joinedIDs returns the IDs that the join rows under prefix attach to one
+// owner. The caller holds s.mu.
+func (s *Storage) joinedIDs(prefix string, ownerID int64) ([]int64, error) {
+	var ids []int64
+	err := s.scanKeys(prefix+formatID(ownerID)+":", func(key string) {
+		if _, id, ok := parseJoinKey(key, prefix); ok {
+			ids = append(ids, id)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// joinKeysTo returns the join rows under prefix that attach the record id to
+// any owner. The caller holds s.mu.
+func (s *Storage) joinKeysTo(prefix string, id int64) ([]string, error) {
+	var keys []string
+	suffix := ":" + formatID(id)
+	err := s.scanKeys(prefix, func(key string) {
+		if strings.HasSuffix(key, suffix) {
+			keys = append(keys, key)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 // keyExists checks if a key exists
