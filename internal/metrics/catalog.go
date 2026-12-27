@@ -64,7 +64,8 @@ const (
 	// module parsed but gosmi resolved no type node -- which happens when a
 	// module the MIB IMPORTS from is absent, and which silently costs the
 	// object its units, display hint and enumeration in the same stroke
-	// (internal/mib/parser/parser.go:314). Measured at 730 of 9,638 pollable
+	// (parseNode in internal/mib/parser/parser.go reads all of them from the
+	// resolved type). Measured at 730 of 9,638 pollable
 	// objects across 198 modules, entirely from modules with unresolved
 	// imports. Publishing it as a countable value is how that becomes
 	// visible rather than being papered over with a guess.
@@ -235,7 +236,7 @@ type publishedName struct {
 
 // publishedNamesFor returns every name an object is published under: snmp_<Name> for numbers, snmp_<name>_info for text, both for numeric status columns.
 func publishedNamesFor(object *mib.OIDMetadata) []publishedName {
-	numeric := publishedName{metric: metricNamePrefix + SanitizeMetricName(object.Name)}
+	numeric := publishedName{metric: numericMetricName(object.Name)}
 	info := publishedName{metric: infoMetricName(object.Name), info: true}
 
 	// A text value cannot be a sample, so the numeric name is never written.
@@ -335,7 +336,7 @@ func identityInfoMetric(columns []statusColumnInfo) string {
 
 // derivedCatalogEntries describes the metrics this collector produces rather than reads, such as unit-named entity sensor readings.
 func derivedCatalogEntries() []*CatalogEntry {
-	entries := make([]*CatalogEntry, 0, len(sensorUnitSuffixes)+2)
+	entries := make([]*CatalogEntry, 0, len(sensorUnits)+2)
 
 	// The device identity family snmp_system_info is derived, so it is described here.
 	entries = append(entries, &CatalogEntry{
@@ -346,7 +347,7 @@ func derivedCatalogEntries() []*CatalogEntry {
 			"carrying each as a label. There is no number to plot: every value is text.",
 	})
 
-	seen := make(map[string]bool, len(sensorUnitSuffixes)+1)
+	seen := make(map[string]bool, len(sensorUnits)+1)
 	for _, sensorType := range sortedSensorTypes() {
 		metric := sensorType.MetricName()
 		if seen[metric] {
@@ -356,7 +357,7 @@ func derivedCatalogEntries() []*CatalogEntry {
 
 		entries = append(entries, &CatalogEntry{
 			Metric:        metric,
-			Unit:          sensorCatalogUnit(sensorType),
+			Unit:          sensorUnits[sensorType].catalog,
 			Kind:          MetricKindGauge,
 			Description:   sensorCatalogDescription(sensorType),
 			IdentityLabel: labelEntityName,
@@ -378,30 +379,9 @@ func sortedSensorTypes() []SensorType {
 	return types
 }
 
-// sensorCatalogUnit is the unit a sensor type's readings are published in.
-// It is the collector's own answer rather than the MIB's, because the
-// collector is what scaled the reading into that unit.
-var sensorCatalogUnits = map[SensorType]string{
-	SensorTypeVoltsAC:   "volts",
-	SensorTypeVoltsDC:   "volts",
-	SensorTypeAmperes:   "amperes",
-	SensorTypeWatts:     "watts",
-	SensorTypeHertz:     "hertz",
-	SensorTypeCelsius:   "celsius",
-	SensorTypePercentRH: "percent",
-	SensorTypeRPM:       "rpm",
-	SensorTypeCMM:       "cubic meters per minute",
-	SensorTypeDBm:       "dBm",
-	SensorTypeDB:        "dB",
-}
-
-func sensorCatalogUnit(sensorType SensorType) string {
-	return sensorCatalogUnits[sensorType]
-}
-
 // sensorCatalogDescription says what an entity sensor metric holds.
 func sensorCatalogDescription(sensorType SensorType) string {
-	if unit := sensorCatalogUnits[sensorType]; unit != "" {
+	if unit := sensorUnits[sensorType].catalog; unit != "" {
 		return "Physical sensor readings in " + unit +
 			", scaled from ENTITY-SENSOR-MIB or CISCO-ENTITY-SENSOR-MIB by the sensor's" +
 			" own scale and precision. Identified by entphysicalname."
