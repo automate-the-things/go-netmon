@@ -182,11 +182,11 @@ func (e *exitingStart) StartServices(ctx context.Context, services []string) err
 		return err
 	}
 	if e.after == 0 {
-		return e.Docker.StopServices(ctx, []string{e.service})
+		return e.StopServices(ctx, []string{e.service})
 	}
 	time.AfterFunc(e.after, func() {
 		// The engine refuses only an unknown service, which the test would see.
-		_ = e.Docker.StopServices(context.WithoutCancel(ctx), []string{e.service})
+		_ = e.StopServices(context.WithoutCancel(ctx), []string{e.service})
 	})
 	return nil
 }
