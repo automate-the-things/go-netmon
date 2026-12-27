@@ -206,7 +206,7 @@ func (s *Storage) UpdateDevice(ctx context.Context, d *Device) error {
 	key := []byte(PrefixDevice + formatID(d.ID))
 	var existing Device
 	if err := s.getJSON(key, &existing); err != nil {
-		return ErrDeviceNotFound
+		return recordError(err, ErrDeviceNotFound, "failed to get device")
 	}
 
 	// If name changed, update name index
@@ -253,32 +253,23 @@ func (s *Storage) DeleteDevice(ctx context.Context, id int64) error {
 	key := []byte(PrefixDevice + formatID(id))
 	var d Device
 	if err := s.getJSON(key, &d); err != nil {
-		return ErrDeviceNotFound
+		return recordError(err, ErrDeviceNotFound, "failed to get device")
 	}
 
-	// Delete device
-	if err := s.deleteKey(key); err != nil {
+	// Find every assignment before deleting anything, so that a failed read
+	// leaves the device in place and the delete can be repeated.
+	keys := []string{string(key), PrefixNameIndex + "device:" + d.Name}
+	collect := func(key string) { keys = append(keys, key) }
+	if err := s.scanKeys(PrefixDevMIB+formatID(id)+":", collect); err != nil {
+		return fmt.Errorf("failed to find device-MIB associations: %w", err)
+	}
+	if err := s.scanKeys(PrefixDevProf+formatID(id)+":", collect); err != nil {
+		return fmt.Errorf("failed to find device-profile associations: %w", err)
+	}
+
+	if err := s.deleteKeys(keys); err != nil {
 		return fmt.Errorf("failed to delete device: %w", err)
 	}
-
-	// Delete name index
-	nameKey := []byte(PrefixNameIndex + "device:" + d.Name)
-	if err := s.deleteKey(nameKey); err != nil {
-		return fmt.Errorf("failed to delete name index: %w", err)
-	}
-
-	// Delete all device-MIB associations
-	devMIBPrefix := PrefixDevMIB + formatID(id) + ":"
-	if err := s.deletePrefix(devMIBPrefix); err != nil {
-		return fmt.Errorf("failed to delete device-MIB associations: %w", err)
-	}
-
-	// Delete all device-profile associations
-	devProfPrefix := PrefixDevProf + formatID(id) + ":"
-	if err := s.deletePrefix(devProfPrefix); err != nil {
-		return fmt.Errorf("failed to delete device-profile associations: %w", err)
-	}
-
 	return nil
 }
 

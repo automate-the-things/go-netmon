@@ -227,9 +227,12 @@ func (s *Storage) ReplaceMIBContent(ctx context.Context, name string, content MI
 	key := []byte(PrefixMIB + formatID(id))
 	var m MIB
 	if err := s.getJSON(key, &m); err != nil {
-		// The name index pointed at a record that is not there. Report it as the
-		// missing module it is rather than as a read failure.
-		return nil, &MIBNotFoundError{Name: name}
+		// The name index can point at a record that is not there. Report it as
+		// the missing module it is rather than as a read failure.
+		if errors.Is(err, errKeyNotFound) {
+			return nil, &MIBNotFoundError{Name: name}
+		}
+		return nil, &MIBStoreError{Op: "read", Name: name, Err: err}
 	}
 
 	refreshed := time.Now()
@@ -254,7 +257,7 @@ func (s *Storage) DeleteMIB(ctx context.Context, id int64) error {
 	key := []byte(PrefixMIB + formatID(id))
 	var m MIB
 	if err := s.getJSON(key, &m); err != nil {
-		return ErrMIBNotFound
+		return recordError(err, ErrMIBNotFound, "failed to get MIB")
 	}
 
 	// Find every assignment before deleting anything, so that a failed read
@@ -305,7 +308,7 @@ func (s *Storage) UpdateMIBTags(ctx context.Context, id int64, tags []string) er
 	key := []byte(PrefixMIB + formatID(id))
 	var m MIB
 	if err := s.getJSON(key, &m); err != nil {
-		return ErrMIBNotFound
+		return recordError(err, ErrMIBNotFound, "failed to get MIB")
 	}
 
 	// Update tags
