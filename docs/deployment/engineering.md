@@ -1,6 +1,6 @@
 # Deployment — engineering contract
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## 1. Artifacts
@@ -17,18 +17,35 @@
 | `deploy/prometheus.yml` | Seed scrape configuration. |
 | `deploy/rules/` | Prometheus alert rules, installed to `/etc/go-netmon/rules`. |
 
+`deploy.sh` copies a payload to the target, and `install.sh` installs from it:
+
+| Payload | Installed |
+|---|---|
+| `bin/`: `go-netmon`, `go-netmon-webui`, `netmon`, `netmon-backup`, `mib-importer`; static, linux/amd64 | Always. |
+| `bin/prometheus` | With `--with-prometheus`. |
+| `mibs/standard`, the bundled standard MIBs | Always; replaced whole. |
+| `config.yaml` | When the target has none, or with `--force-config`. |
+| `go-netmon.service`, `go-netmon-webui.service` | When they differ from the installed ones. |
+| `prometheus.service` | With `--with-prometheus`, when it differs. |
+| `prometheus.yml` | With `--with-prometheus`, when the target has none, or with `--force-config`. |
+| `rules/*.yml` | With `--with-prometheus`; each file is replaced. |
+
+The web pages are built into `go-netmon-webui`, so the payload has no files for
+them.
+
 ## 2. Invariants
 
 The scripts hold these properties. A change that breaks one is a defect.
 
-1. **Idempotent.** A second run changes nothing beyond replacing the binaries
-   and the alert rules and restarting the services. Units are compared before
-   they are written.
+1. **Idempotent.** A second run changes nothing beyond replacing the binaries,
+   the bundled standard MIBs and the alert rules, and restarting the services.
+   Units are compared before they are written.
 2. **Operator data is never overwritten.** `/etc/go-netmon/config.yaml`,
    `/etc/go-netmon/prometheus.yml` and everything under `/var/lib` survive a
    redeploy. `FORCE_CONFIG=1` replaces the two configuration files and keeps
-   each old one as `<file>.replaced-<timestamp>`. `/etc/go-netmon/rules` is not
-   operator data: every deploy replaces it whole.
+   each old one as `<file>.replaced-<timestamp>`. The shipped files in
+   `/etc/go-netmon/rules` are not operator data: a deploy with Prometheus
+   overwrites them. Other files in that directory stay.
 3. **The migration source is read-only.** `migrate.sh` never contacts the
    source host. It consumes a backup directory and nothing else.
 4. **The backup is checked before anything is stopped.** Every part must be
@@ -95,8 +112,12 @@ The web UI must be serving before the poller starts.
   times over about 30 seconds, then logs
   `Continuing with local configuration...` and carries on.
 - The seeded local configuration lists no devices, so a poller that starts too
-  early runs and monitors nothing. The journal then shows
-  `Poller started successfully with 0 enabled devices`.
+  early runs and monitors nothing until the web UI registers its devices, which
+  the web UI does each time it starts. The journal shows
+  `Continuing with local configuration...` and no
+  `Successfully synchronized configuration` line.
+- `Poller started successfully with 0 enabled devices` is normal. It counts the
+  devices in `config.yaml` only.
 - The web UI loads its MIB catalog before it listens, which can take minutes.
 
 The units enforce the order. `go-netmon-webui.service` is `Type=notify` with
@@ -119,7 +140,8 @@ The units are sized for a host with 4 GB of memory and 4 cores.
 | `go-netmon` | 768M | 640M | MIB parsing and polling. |
 | `go-netmon-webui` | 512M | 448M | The MIB catalog, loaded at startup. |
 
-The two go-netmon units set `LimitMEMLOCK=16M` for SNMP credentials; see
+The two go-netmon units set `LimitMEMLOCK=16M`. The poller needs it for SNMP
+credentials; see
 [user.md](user.md#locked-memory). They also set `MemoryDenyWriteExecute`, which
 `prometheus.service` does not.
 
@@ -132,8 +154,8 @@ deleted for good, so raise the value before the data is needed.
 
 | Symptom | Cause | Where to look |
 |---|---|---|
-| Poller exits immediately, `prometheus.remote_write_url cannot be empty` | No metrics backend configured | `/etc/go-netmon/config.yaml` |
-| Poller runs, no device metrics appear | Web UI down, so the device list is empty | `journalctl -u go-netmon-webui` |
+| Poller exits immediately, `prometheus.remote_write_url: cannot be empty` | No metrics backend configured | `/etc/go-netmon/config.yaml` |
+| Poller runs, no device metrics appear, `Continuing with local configuration...` | Web UI down, so the device list is empty | `journalctl -u go-netmon-webui` |
 | Prometheus takes minutes to become ready after a migration | WAL replay over a restored TSDB | `curl 127.0.0.1:9090/-/ready` |
 | `ProtectSystem=strict` denials on a new path | Path not in `ReadWritePaths` | `journalctl -u <unit>` |
 | Unit killed with `MemoryMax` in the log | Ceiling hit | Raise the ceiling, or find the leak |
