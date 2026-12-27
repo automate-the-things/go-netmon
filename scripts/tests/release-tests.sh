@@ -437,6 +437,55 @@ test_failed_push_says_how_to_undo() {
     expect_equal "no tag anywhere" "v0.1.3 v0.1.3" "$(git -C "$BARE" tag -l) $(git -C "$REPO" tag -l)"
 }
 
+# undo_restores_main VERSION BEFORE: the output of the failed release names the
+# undo command, and running that command as printed gives back state BEFORE.
+undo_restores_main() {
+    local version="$1" before="$2" undo
+    undo="git add -A && git checkout -f main && git branch -D release/$version"
+    expect_output "$version: undo steps" "$undo" || return 1
+    expect_success "$version: the printed undo" bash -c "cd '$REPO' && $undo" || return 1
+    expect_equal "$version: the undo restored everything" "$before" "$(state)" || return 1
+}
+
+# The commit fails with every release file already changed, both with a
+# CHANGELOG.md in main and with none, where the fold leaves a new file.
+test_failed_commit_says_how_to_undo() {
+    local changelog before
+    for changelog in absent present; do
+        new_repo
+        if [ "$changelog" = present ]; then
+            printf '# Changelog\n\n## [Unreleased]\n' >"$REPO/CHANGELOG.md"
+            commit_and_push changelog
+        fi
+        before="$(state)"
+        printf '#!/bin/sh\necho "hook says no"\nexit 1\n' >"$REPO/.git/hooks/pre-commit"
+        chmod +x "$REPO/.git/hooks/pre-commit"
+        expect_failure "failing commit hook" release candidate v0.1.4-rc.1 || return 1
+        expect_output "the hook's own output" "hook says no" || return 1
+        undo_restores_main v0.1.4-rc.1 "$before" || return 1
+        # Undone, the release is not refused a second time.
+        rm -f -- "${REPO:?}/.git/hooks/pre-commit"
+        expect_success "second run" release candidate v0.1.4-rc.1 || return 1
+    done
+}
+
+# The fold and the tag check run on the release branch too: a copy of the
+# scripts whose tag check, or whose fold after --check, fails.
+test_failed_fold_or_tag_check_says_how_to_undo() {
+    local real="$SCRIPTS" script before SCRIPTS="$TMPDIR_TEST/scripts"
+    for script in release-check-tag.sh changelog-assemble.sh; do
+        new_repo
+        rm -rf -- "${TMPDIR_TEST:?}/scripts"
+        cp -R "$real" "$SCRIPTS"
+        # shellcheck disable=SC2016  # the stub's own text
+        printf '#!/bin/sh\n[ "$1" = --check ] && exit 0\necho "%s says no"\nexit 1\n' "$script" >"${SCRIPTS:?}/${script:?}"
+        before="$(state)"
+        expect_failure "failing $script" release candidate v0.1.4-rc.1 || return 1
+        expect_output "failing $script" "$script says no" || return 1
+        undo_restores_main v0.1.4-rc.1 "$before" || return 1
+    done
+}
+
 # --- changelog-assemble.sh --------------------------------------------------
 
 test_assemble_groups_headings_and_keeps_history() {
@@ -794,6 +843,149 @@ v2.3.4 true
 EOF
 }
 
+# job_step FILE JOB PATTERN prints the steps of JOB, comments left out, that
+# hold a line matching the awk regex PATTERN.
+job_step() {
+    workflow_job "$1" "$2" | awk -v pattern="$3" '
+        function flush() { if (hit) printf "%s", step; step = ""; hit = 0 }
+        /^ *#/ { next }
+        /^      - / { flush(); in_step = 1 }
+        in_step { step = step $0 "\n"; if ($0 ~ pattern) hit = 1 }
+        END { flush() }
+    '
+}
+
+# attests_everything RELEASE_YML: manifest attests the provenance of the image
+# it pushed and publish that of the archives, plus their SBOM, all before the
+# release exists. An attestation step is unconditional and may not be ignored.
+attests_everything() {
+    local rel="$1" version="\${{ needs.verify.outputs.version }}" job perm draft last
+    expect_equal "manifest attests the image" "        with:
+          subject-name: \${{ steps.manifest.outputs.name }}
+          subject-digest: \${{ steps.manifest.outputs.digest }}
+          push-to-registry: true" "$(job_step "$rel" manifest 'uses: actions/attest-build-provenance@' | tail -n +2)" || return 1
+    expect_equal "publish attests the archives" "        with:
+          subject-path: dist/go-netmon_*.tar.gz" "$(job_step "$rel" publish 'uses: actions/attest-build-provenance@' | tail -n +2)" || return 1
+    expect_equal "publish attests the SBOM" "        with:
+          subject-path: dist/go-netmon_*.tar.gz
+          sbom-path: dist/go-netmon_${version}_sbom.cdx.json" "$(job_step "$rel" publish 'uses: actions/attest-sbom@' | tail -n +2)" || return 1
+    for job in manifest publish; do
+        for perm in "attestations: write" "id-token: write"; do
+            case $'\n'"$(write_permissions "$rel" "$job")"$'\n' in
+                *$'\n'"$perm"$'\n'*) ;;
+                *) printf '    release.yml: %s lacks %s\n' "$job" "$perm" >&2; return 1 ;;
+            esac
+        done
+    done
+    last="$(workflow_job "$rel" publish | awk '/uses: actions\/attest-/ { n = NR } END { print n + 0 }')"
+    draft="$(workflow_job "$rel" publish | awk '/uses: softprops\/action-gh-release@/ { print NR }')"
+    [ "$last" -lt "${draft:-0}" ] || { printf '    release.yml: publish attests after it creates the release\n' >&2; return 1; }
+}
+
+test_release_workflow_attests_everything_it_publishes() {
+    local rel="$REPO_DIR/.github/workflows/release.yml" job action
+    expect_success "release.yml attestations" attests_everything "$rel" || return 1
+    # The check itself catches each step deleted, and one made optional.
+    while read -r job action; do
+        awk -v job="  $job:" -v action="uses: actions/$action@" '
+            /^  [^ ]/ { in_job = ($0 == job) }
+            /^      - / { drop = in_job && index($0, action) }
+            /^ *$/ { drop = 0 }
+            !drop { print }
+        ' "$rel" >"$TMPDIR_TEST/dropped.yml"
+        expect_failure "$job without $action" attests_everything "$TMPDIR_TEST/dropped.yml" || return 1
+        expect_output "$job without $action" "$job attests" || return 1
+    done <<'EOF'
+manifest attest-build-provenance
+publish attest-build-provenance
+publish attest-sbom
+EOF
+    awk '{ print } /uses: actions\/attest-/ { print "        continue-on-error: true" }' "$rel" >"$TMPDIR_TEST/optional.yml"
+    expect_failure "attestations that may fail" attests_everything "$TMPDIR_TEST/optional.yml" || return 1
+    awk '!/^      attestations: write$/' "$rel" >"$TMPDIR_TEST/no-perm.yml"
+    expect_failure "no attestations permission" attests_everything "$TMPDIR_TEST/no-perm.yml" || return 1
+    expect_output "no attestations permission" "lacks attestations: write"
+}
+
+# matrix_entry FILE JOB KEY VALUE prints the matrix include entry of JOB that
+# starts "- KEY: VALUE", one "key: value" per line, comments left out.
+matrix_entry() {
+    workflow_job "$1" "$2" | awk -v first="          - $3: $4" '
+        /^ *#/ { next }
+        $0 == first { in_e = 1; next }
+        in_e && !/^            [^ ]/ { exit }
+        in_e { sub(/^ +/, ""); print }
+    '
+}
+
+# builds_every_image RELEASE_YML: both images, standard and FIPS, are built
+# for amd64 and arm64, each leg for its own architecture, and manifest joins
+# the digests of exactly those legs under the plain and -fips tags.
+builds_every_image() {
+    local rel="$1" job axis want key value entry n
+    for job in image manifest; do
+        want='        repository: [go-netmon, go-netmon-webui]
+        variant: [std, fips]'
+        [ "$job" = manifest ] || want+='
+        arch: [amd64, arm64]'
+        axis="$(workflow_job "$rel" "$job" | awk '/^        [a-z]+: \[/ { print }')"
+        expect_equal "$job matrix" "$want" "$axis" || return 1
+        expect_equal "$job matrix excludes nothing" "" "$(workflow_job "$rel" "$job" | grep -E '^        exclude:' || true)" || return 1
+    done
+    while IFS='|' read -r job key value entry; do
+        case $'\n'"$(matrix_entry "$rel" "$job" "$key" "$value")"$'\n' in
+            *$'\n'"$entry"$'\n'*) ;;
+            *) printf '    release.yml: %s %s=%s lacks %s\n' "$job" "$key" "$value" "$entry" >&2; return 1 ;;
+        esac
+    done <<'EOF'
+image|repository|go-netmon|dockerfile: Dockerfile
+image|repository|go-netmon-webui|dockerfile: Dockerfile.webui
+image|variant|std|fips: '0'
+image|variant|fips|fips: '1'
+image|arch|amd64|runner: ubuntu-latest
+image|arch|arm64|runner: ubuntu-24.04-arm
+manifest|variant|std|suffix: ''
+manifest|variant|fips|suffix: '-fips'
+EOF
+    # The scanned build and the pushed one both follow the matrix.
+    for want in "platforms: linux/\${{ matrix.arch }}" "file: \${{ matrix.dockerfile }}" "FIPS=\${{ matrix.fips }}"; do
+        n="$(job_step "$rel" image 'uses: docker/build-push-action@' | grep -cF -- "$want" || true)"
+        expect_equal "image builds with $want" 2 "$n" || return 1
+    done
+    run job_step "$rel" image 'uses: actions/upload-artifact@' || return 1
+    expect_output "a digest per leg" "name: digest-\${{ matrix.repository }}-\${{ matrix.variant }}-\${{ matrix.arch }}" || return 1
+    expect_output "a leg without a digest fails" "if-no-files-found: error" || return 1
+    run job_step "$rel" manifest 'uses: actions/download-artifact@' || return 1
+    expect_output "manifest joins its own digests" "pattern: digest-\${{ matrix.repository }}-\${{ matrix.variant }}-*" || return 1
+    run job_step "$rel" manifest 'id: manifest' || return 1
+    # shellcheck disable=SC2016  # the workflow's own text
+    expect_output "manifest needs both digests" '[ "${#refs[@]}" -eq 2 ] ||'
+}
+
+test_release_workflow_builds_every_image_for_both_architectures() {
+    local rel="$REPO_DIR/.github/workflows/release.yml" from to needle
+    expect_success "release.yml images" builds_every_image "$rel" || return 1
+    # The check itself catches a lost architecture, variant or image, and a leg that builds the wrong one.
+    while IFS='|' read -r from to needle; do
+        FROM="$from" TO="$to" awk '
+            { i = index($0, ENVIRON["FROM"]) }
+            i { $0 = substr($0, 1, i - 1) ENVIRON["TO"] substr($0, i + length(ENVIRON["FROM"])) }
+            { print }
+        ' "$rel" >"$TMPDIR_TEST/images.yml"
+        expect_failure "$from -> $to" builds_every_image "$TMPDIR_TEST/images.yml" || return 1
+        expect_output "$from -> $to" "$needle" || return 1
+    done <<'EOF'
+arch: [amd64, arm64]|arch: [amd64, amd64]|image matrix
+variant: [std, fips]|variant: [std]|image matrix
+repository: [go-netmon, go-netmon-webui]|repository: [go-netmon]|image matrix
+platforms: linux/${{ matrix.arch }}|platforms: linux/amd64|image builds with platforms
+dockerfile: Dockerfile.webui|dockerfile: Dockerfile|lacks dockerfile: Dockerfile.webui
+fips: '1'|fips: '0'|lacks fips: '1'
+runner: ubuntu-24.04-arm|runner: ubuntu-latest|lacks runner: ubuntu-24.04-arm
+suffix: '-fips'|suffix: ''|lacks suffix: '-fips'
+EOF
+}
+
 # --- release artifacts --------------------------------------------------------
 
 # make -n prints a recipe without running it; a recursive $(MAKE) still
@@ -830,6 +1022,31 @@ test_release_checksums_refuses_missing_assets() {
     echo b >"$dist/go-netmon_9.9.9_sbom.cdx.json"
     expect_success "assets present" make -C "$REPO_DIR" --no-print-directory release-checksums VERSION=9.9.9 DIST_DIR="$dist" || return 1
     expect_success "checksums verify" bash -c "cd '$dist' && sha256sum -c SHA256SUMS"
+}
+
+# The recipe itself, with a stub for the generator: the SBOM lands under the
+# name release-checksums and release.yml look for, and a generator that fails
+# fails the target. The generator is a pinned cyclonedx-gomod.
+test_release_sbom_writes_the_asset_the_release_expects() {
+    local dist="$TMPDIR_TEST/sbom-dist" stub="$TMPDIR_TEST/gomod" rel="$REPO_DIR/.github/workflows/release.yml" runs
+    # shellcheck disable=SC2016  # the stub's own text
+    printf '#!/bin/sh\necho "$*" >"%s/gomod.args"\nwhile [ $# -gt 1 ]; do [ "$1" = -output ] && echo "{}" >"$2"; shift; done\n' "$TMPDIR_TEST" >"$stub"
+    chmod +x "$stub"
+    expect_success "release-sbom" make -C "$REPO_DIR" --no-print-directory release-sbom VERSION=v9.9.9 DIST_DIR="$dist" CYCLONEDX_GOMOD="$stub" || return 1
+    expect_equal "the generator's arguments" "mod -licenses -json -output $dist/go-netmon_9.9.9_sbom.cdx.json" "$(cat "$TMPDIR_TEST/gomod.args")" || return 1
+    expect_equal "the SBOM asset" "go-netmon_9.9.9_sbom.cdx.json" "$(ls "$dist")" || return 1
+    echo a >"$dist/go-netmon_9.9.9_linux_amd64.tar.gz"
+    expect_success "release-checksums takes it" make -C "$REPO_DIR" --no-print-directory release-checksums VERSION=v9.9.9 DIST_DIR="$dist" || return 1
+    expect_output "SHA256SUMS lists the SBOM" "  go-netmon_9.9.9_sbom.cdx.json" || return 1
+    expect_failure "a failing generator" make -C "$REPO_DIR" --no-print-directory release-sbom VERSION=v9.9.9 DIST_DIR="$dist" CYCLONEDX_GOMOD=false || return 1
+
+    expect_success "make -n release-sbom" env -u CYCLONEDX_GOMOD make -n -C "$REPO_DIR" --no-print-directory release-sbom VERSION=9.9.9 || return 1
+    [[ "$OUT" =~ cyclonedx-gomod/cmd/cyclonedx-gomod@v[0-9]+\.[0-9]+\.[0-9]+\ mod\  ]] ||
+        { printf '    the SBOM generator is not pinned to a version:\n%s\n' "$OUT" >&2; return 1; }
+
+    # release.yml writes it before the checksums that must cover it.
+    runs="$(workflow_job "$rel" binaries | awk '$1 == "make" { print $2 }')"
+    expect_equal "release.yml builds, in order" "$(printf '%s\n' release-build release-build-fips release-sbom release-checksums)" "$runs"
 }
 
 # --- Makefile entry points --------------------------------------------------
