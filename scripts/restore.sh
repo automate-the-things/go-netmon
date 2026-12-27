@@ -392,8 +392,22 @@ fi
 
 # Read before the safety backup, and again after it: a service that backup could
 # not start again may still come up, and one may have started in the meantime.
-# Both must be stopped before their data is replaced.
-mapfile -t running_services < <(compose_running_services)
+# Both must be stopped before their data is replaced, so a listing that fails
+# stops the restore: an unlisted service could be writing to that data.
+running_services=()
+add_running_services() {
+    local listed svc
+    listed="$(compose ps --services --filter status=running)" ||
+        die "could not list the running services; refusing to overwrite data that one of them may be using (check 'docker compose -p $NETMON_PROJECT ps')"
+    while read -r svc; do
+        [ -n "$svc" ] || continue
+        case " ${running_services[*]} " in
+        *" $svc "*) ;;
+        *) running_services+=("$svc") ;;
+        esac
+    done <<<"$listed"
+}
+add_running_services
 
 safety_dir=""
 if [ "$safety_backup" -eq 1 ]; then
@@ -439,13 +453,7 @@ fi
 
 # --- stage 6: apply -------------------------------------------------------
 
-while read -r svc; do
-    [ -n "$svc" ] || continue
-    case " ${running_services[*]} " in
-    *" $svc "*) ;;
-    *) running_services+=("$svc") ;;
-    esac
-done < <(compose_running_services)
+add_running_services
 if [ "${#running_services[@]}" -gt 0 ]; then
     info "stopping services: ${running_services[*]}"
     compose stop "${running_services[@]}" >/dev/null
