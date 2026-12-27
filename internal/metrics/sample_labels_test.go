@@ -305,42 +305,6 @@ func TestConvertSNMPResultsToSamplesLabelPrecedence(t *testing.T) {
 	})
 }
 
-// TestConvertSNMPResultsWithInterfaceNamesLabelPrecedence covers the
-// interface-name converter, including its ifname and ifindex labels, which are
-// structural for the same reason a table index label is.
-func TestConvertSNMPResultsWithInterfaceNamesLabelPrecedence(t *testing.T) {
-	timestamp := time.Unix(1700000000, 0)
-	results := ifTableResults(timestamp)
-
-	ifNames := NewInterfaceNameCache()
-	ifNames.UpdateFromSNMPResults("router1", results)
-
-	t.Run("extras applied", func(t *testing.T) {
-		samples := ConvertSNMPResultsWithInterfaceNames("router1", results, map[string]string{"environment": "prod"}, ifNames)
-
-		for _, sample := range samples {
-			assertLabel(t, sample, "environment", "prod")
-			assertLabel(t, sample, "device", "router1")
-		}
-		assertLabel(t, sampleNamed(t, samples, "snmp_system_info"), "sys_name", "router1")
-	})
-
-	t.Run("collisions rejected", func(t *testing.T) {
-		samples := ConvertSNMPResultsWithInterfaceNames("router1", results, map[string]string{
-			"device":  "impostor",
-			"oid":     ".9.9.9",
-			"ifname":  "hijacked",
-			"ifindex": "999",
-		}, ifNames)
-
-		counter := sampleNamed(t, samples, "snmp__1_3_6_1_2_1_2_2_1_10_3")
-		assertLabel(t, counter, "device", "router1")
-		assertLabel(t, counter, "oid", ifInOctetsOID)
-		assertLabel(t, counter, "ifname", "GigabitEthernet0/0/0")
-		assertLabel(t, counter, "ifindex", "3")
-	})
-}
-
 // TestMergeExtraLabels exercises the merge directly, including the inputs the
 // converters can hand it when a device has no tags at all.
 func TestMergeExtraLabels(t *testing.T) {

@@ -40,7 +40,7 @@ type LearnedTableInfo struct {
 
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
-	Source    string    `json:"source"` // "mib" or "learned"
+	Source    string    `json:"source"` // "learned", or "hybrid" when the MIB names the index
 }
 
 // OIDPattern tracks OID patterns for table discovery
@@ -98,9 +98,9 @@ func (l *OIDLearner) analyzeOID(oid string) {
 		return
 	}
 
-	// Try different prefix lengths to find table boundaries
-	// Typical table structure: ...table.1.column.index
-	// So we look for patterns where the 2nd-to-last level is "1"
+	// Tables are laid out as ...table.1.column.index, and nothing in an OID says
+	// how long its index is. So every position is tried, from the one that leaves
+	// a single index part down to position 8, and each "1" is a possible entry.
 	for i := len(parts) - 3; i >= 8; i-- {
 		// Check if this could be an entry OID (typically ends with .1)
 		if i+1 >= len(parts) || parts[i] != "1" {
@@ -186,16 +186,7 @@ func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
 	// Try to get OID metadata
 	oidMeta, err := l.storage.GetOID(entryOID)
 	if err == nil && len(oidMeta.Index) > 0 {
-		// Found it! Extract index types
-		indexTypes := make([]string, len(oidMeta.Index))
-		for i, indexName := range oidMeta.Index {
-			// Try to look up index column type
-			indexOID, lookupErr := l.storage.GetOIDByName(oidMeta.Module, indexName)
-			if lookupErr == nil {
-				indexTypes[i] = indexOID.Type
-			}
-		}
-		return oidMeta.Index, indexTypes
+		return oidMeta.Index, l.indexTypes(oidMeta.Module, oidMeta.Index)
 	}
 
 	// Also try module:name format for entries with empty OIDs
@@ -211,15 +202,7 @@ func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
 			normalizedEntry := strings.TrimPrefix(entryOID, ".")
 
 			if normalizedStored == normalizedEntry {
-				// Extract types
-				indexTypes := make([]string, len(oid.Index))
-				for i, indexName := range oid.Index {
-					indexOID, err := l.storage.GetOIDByName(oid.Module, indexName)
-					if err == nil {
-						indexTypes[i] = indexOID.Type
-					}
-				}
-				return oid.Index, indexTypes
+				return oid.Index, l.indexTypes(oid.Module, oid.Index)
 			}
 		}
 	}
@@ -227,7 +210,19 @@ func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
 	return nil, nil
 }
 
-// GetLearnedTable retrieves learned information for a table entry OID
+// indexTypes returns the MIB type of each index column of a module, empty for one storage does not know.
+func (l *OIDLearner) indexTypes(module string, indexNames []string) []string {
+	types := make([]string, len(indexNames))
+	for i, indexName := range indexNames {
+		if column, err := l.storage.GetOIDByName(module, indexName); err == nil {
+			types[i] = column.Type
+		}
+	}
+	return types
+}
+
+// GetLearnedTable retrieves learned information for a table entry OID.
+// Only tests call it, some of them from other packages.
 func (l *OIDLearner) GetLearnedTable(entryOID string) *LearnedTableInfo {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

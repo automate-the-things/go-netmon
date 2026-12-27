@@ -115,6 +115,10 @@ func runDownload() error {
 		return fmt.Errorf("--support-list flag is required")
 	}
 
+	if *concurrency < 1 {
+		return fmt.Errorf("--concurrency must be at least 1, got %d", *concurrency)
+	}
+
 	// Determine output directory
 	outDir := *outputDir
 	if outDir == "" {
@@ -130,17 +134,20 @@ func runDownload() error {
 	fmt.Printf("Found %d MIBs\n\n", len(mibs))
 	fmt.Printf("Downloading MIBs to: %s\n", outDir)
 
-	opts := &importer.DownloadOptions{
+	return downloadAndReport(context.Background(), mibs, &importer.DownloadOptions{
 		OutputDir:       outDir,
 		BaseURL:         *baseURL,
 		Overwrite:       *overwrite,
 		MaxConcurrency:  *concurrency,
 		Timeout:         defaultTimeout,
 		ProgressUpdates: !*noProgress,
-	}
+	})
+}
 
-	downloader := importer.NewDownloader(*baseURL, defaultTimeout)
-	ctx := context.Background()
+// downloadAndReport downloads the MIBs, prints the statistics and the failed
+// downloads, and saves the names of the missing MIBs in the output directory.
+func downloadAndReport(ctx context.Context, mibs []string, opts *importer.DownloadOptions) error {
+	downloader := importer.NewDownloader(opts.BaseURL, opts.Timeout)
 
 	stats, err := downloader.DownloadAll(ctx, mibs, opts)
 	if err != nil {
@@ -160,7 +167,7 @@ func runDownload() error {
 
 	// Save not found MIBs to file
 	if len(stats.NotFoundMIBs) > 0 {
-		notFoundFile := filepath.Join(outDir, "missing-mibs.txt")
+		notFoundFile := filepath.Join(opts.OutputDir, "missing-mibs.txt")
 		if err := saveMissingMIBs(notFoundFile, stats.NotFoundMIBs); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to save missing MIBs list: %v\n", err)
 		} else {
@@ -221,45 +228,14 @@ func runImport() error {
 	fmt.Printf("Found %d MIBs\n\n", len(mibs))
 	fmt.Printf("Downloading MIBs to: %s\n", outputDir)
 
-	opts := &importer.DownloadOptions{
+	return downloadAndReport(context.Background(), mibs, &importer.DownloadOptions{
 		OutputDir:       outputDir,
 		BaseURL:         defaultBaseURL,
 		Overwrite:       false,
 		MaxConcurrency:  10,
 		Timeout:         defaultTimeout,
 		ProgressUpdates: true,
-	}
-
-	downloader := importer.NewDownloader(defaultBaseURL, defaultTimeout)
-	ctx := context.Background()
-
-	stats, err := downloader.DownloadAll(ctx, mibs, opts)
-	if err != nil {
-		return fmt.Errorf("download failed: %w", err)
-	}
-
-	// Print final statistics
-	fmt.Println()
-	fmt.Println("=== Download Complete ===")
-	fmt.Printf("Total MIBs:       %d\n", stats.TotalMIBs)
-	fmt.Printf("Downloaded:       %d\n", stats.Downloaded)
-	fmt.Printf("Already Exists:   %d\n", stats.AlreadyExists)
-	fmt.Printf("Not Found:        %d\n", stats.NotFound)
-	fmt.Printf("Failed:           %d\n", stats.Failed)
-	fmt.Printf("Success Rate:     %.1f%%\n", stats.SuccessRate())
-	fmt.Printf("Duration:         %s\n", stats.Duration)
-
-	// Save not found MIBs to file
-	if len(stats.NotFoundMIBs) > 0 {
-		notFoundFile := filepath.Join(outputDir, "missing-mibs.txt")
-		if err := saveMissingMIBs(notFoundFile, stats.NotFoundMIBs); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save missing MIBs list: %v\n", err)
-		} else {
-			fmt.Printf("\nMissing MIBs saved to: %s\n", notFoundFile)
-		}
-	}
-
-	return nil
+	})
 }
 
 func saveMissingMIBs(filename string, mibs []string) (err error) {

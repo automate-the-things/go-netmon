@@ -60,7 +60,7 @@ A file with no recognizable MIB name is an error.
 | `--base-url` | string | `https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2` | Where to download from |
 | `--output` | string | `./mibs/<device>` | Output directory |
 | `--overwrite` | bool | false | Replace files that exist |
-| `--concurrency` | int | 10 | Maximum parallel downloads |
+| `--concurrency` | int | 10 | Maximum parallel downloads; at least 1 |
 | `--no-progress` | bool | false | Do not print progress |
 
 ```bash
@@ -98,7 +98,7 @@ The success rate is `(Downloaded + Already Exists) / Total`. Failures other than
 
 Prompts for the support list, the device name and a confirmation, then downloads
 with the default URL, output directory and concurrency. It never overwrites a
-file and does not list failed downloads.
+file. It prints the same report as `download`.
 
 ```bash
 mib-importer import
@@ -122,7 +122,7 @@ characters long and contain, ignoring case, one of `CISCO-`, `-MIB`,
 
 The name is converted to upper case. An extension (`.my`, `.mib`, `.txt`) and
 anything from the first space or parenthesis are removed. Duplicates are
-dropped.
+dropped and the names are sorted.
 
 Names such as `SNMPv2-SMI`, `SNMPv2-TC` and `SNMPv2-CONF` contain none of these
 patterns and are skipped. The repository ships them in `mibs/standard`.
@@ -146,7 +146,16 @@ Prints the name, module, type and polling flags of one stored object.
 go run ./cmd/check-oid 1.3.6.1.2.1.2.2.1.10
 ```
 
-It takes one argument, the OID, and no flags. It always opens
-`/app/data/mib-storage`, and fails while the poller holds that store. It exits 1
-when the argument is missing, the store cannot be opened or the OID is not
-stored. It is a development tool and is not part of a release.
+It takes one argument, the OID, after the flag:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-storage` | `mib.storage_path` of the file `CONFIG_PATH` names, or `./data/mib-storage` when there is no such file | MIB store to open |
+
+A relative path is relative to the working directory, as in the poller. In the
+container that is `/app`, so the default store is `/app/data/mib-storage`.
+
+It fails while the poller holds the store. It exits 1 when the argument is
+missing, the configuration is invalid and `-storage` is not given, the store
+does not exist or cannot be opened, or the OID is not stored. It is a
+development tool and is not part of a release.

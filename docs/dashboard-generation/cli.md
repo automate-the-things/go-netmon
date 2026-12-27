@@ -19,8 +19,8 @@ Put options before the module name. An option after it is ignored.
 
 | Status | Meaning |
 | --- | --- |
-| 0 | Done. `generate-all` also exits 0 when some files could not be written; read its summary. |
-| 1 | The command failed |
+| 0 | Done |
+| 1 | The command failed. For `generate-all`, also when any module failed or any file could not be written; the others are kept. |
 | 2 | An unknown or malformed option |
 
 ## generate
@@ -55,12 +55,13 @@ Takes the options of `generate`, and:
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `--index` | bool | `true` | Write `index.json`, a list of the dashboards |
+| `--index` | bool | `true` | Write `index.json`, a list of the dashboards that have a file |
 
 - `--overwrite` first deletes every `*.json` in the output directory except
   `index.json`. Do not point it at a directory with your own dashboards.
 - Without `--overwrite`, a module that has a file is skipped.
-- A module with nothing to show is left out.
+- A module with nothing to show is left out and named in the output. It does not
+  change the exit status.
 - The command fails when no module gives a dashboard.
 
 ```bash

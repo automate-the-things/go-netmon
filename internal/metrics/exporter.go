@@ -92,43 +92,9 @@ var systemInfoOIDs = map[string]string{
 	"1.3.6.1.2.1.1.6.0":  "sys_location",  // sysLocation (without leading dot)
 }
 
-// ConvertSNMPResultsToSamples converts SNMP results to metric samples.
-//
-// It has no access to MIB metadata, so every sample is named after its raw
-// instance OID. Use ConvertSNMPResultsWithTableIndexes, which resolves names
-// against the MIB store, for anything exported to Prometheus.
-func ConvertSNMPResultsToSamples(deviceName string, results []*snmp.Result, extraLabels map[string]string) []*Sample {
-	samples := make([]*Sample, 0, len(results))
-	systemInfo := make(map[string]string) // Collect system text values
-
-	for _, result := range results {
-		// Try numeric value first
-		value, err := result.GetFloat64Value()
-		if err != nil {
-			// Not a reading. It may still be one of the system scalars that
-			// snmp_system_info reports as labels.
-			recordSystemInfo(systemInfo, result)
-			continue
-		}
-
-		labels := newInstanceLabels(deviceName, result.OID)
-		mergeExtraLabels(deviceName, labels, extraLabels)
-
-		metricName, _ := resolveMetricName(nil, result.OID)
-
-		samples = append(samples, &Sample{
-			Name:      metricName,
-			Labels:    labels,
-			Value:     value,
-			Timestamp: result.Timestamp,
-		})
-	}
-
-	if len(systemInfo) > 0 {
-		samples = append(samples, newSystemInfoSample(deviceName, systemInfo, extraLabels, pollTimestamp(results)))
-	}
-
-	return samples
+// numericMetricName is the name an object's numeric readings are published under; infoMetricName is its text counterpart.
+func numericMetricName(objectName string) string {
+	return metricNamePrefix + SanitizeMetricName(objectName)
 }
 
 // SanitizeMetricName converts an OID or name to a valid Prometheus metric name

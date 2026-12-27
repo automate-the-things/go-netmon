@@ -29,7 +29,7 @@ func newObjectNameIndex(oids []*mib.OIDMetadata) *objectNameIndex {
 		if _, exists := index.metricNames[key]; exists {
 			continue
 		}
-		index.metricNames[key] = metricNamePrefix + SanitizeMetricName(oid.Name)
+		index.metricNames[key] = numericMetricName(oid.Name)
 
 		subIDs := countSubIDs(key)
 		if index.minSubIDs == 0 || subIDs < index.minSubIDs {
