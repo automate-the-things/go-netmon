@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -158,6 +161,244 @@ func TestConfigExportReportsAnUnwritableFile(t *testing.T) {
 	if fileErr.Op != "write" {
 		t.Errorf("op = %q, want write", fileErr.Op)
 	}
+}
+
+// exportTo runs "config export --output path" against a server that answers
+// with configBundleBytes.
+func exportTo(t *testing.T, path string) error {
+	t.Helper()
+	var gotURI string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/config/export", configExportHandler(configBundleBytes, &gotURI))
+	env, _ := newFakeEnv(t, mux)
+	return runCommand(t, newConfigCommand(env), "export", "--output", path)
+}
+
+// writeOldExport creates a file at path with exactly the given mode.
+func writeOldExport(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+}
+
+// assertFile checks a file's content and mode.
+func assertFile(t *testing.T, path string, want []byte, mode os.FileMode) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%s = %q, want %q", path, got, want)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != mode {
+		t.Errorf("%s has mode %o, want %o", path, perm, mode)
+	}
+}
+
+// assertOnlyFile checks that the export left nothing beside name in dir.
+func assertOnlyFile(t *testing.T, dir, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != name {
+		t.Errorf("directory holds %v, want only %s", entries, name)
+	}
+}
+
+func TestConfigExportNarrowsTheModeOfAnExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.tar.gz")
+	writeOldExport(t, path, 0o644)
+
+	// A reader that opened the file while anyone could must not see the export.
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	if err := exportTo(t, path); err != nil {
+		t.Fatalf("config export: %v", err)
+	}
+	assertFile(t, path, configBundleBytes, 0o600)
+	assertOnlyFile(t, filepath.Dir(path), "config.tar.gz")
+
+	seen, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if string(seen) != "old" {
+		t.Errorf("the file open under the wider mode received %q", seen)
+	}
+}
+
+func TestConfigExportFollowsASymbolicLink(t *testing.T) {
+	for _, exists := range []bool{true, false} {
+		t.Run(fmt.Sprintf("target exists %t", exists), func(t *testing.T) {
+			dir, targetDir := t.TempDir(), t.TempDir()
+			target := filepath.Join(targetDir, "real.tar.gz")
+			if exists {
+				writeOldExport(t, target, 0o644)
+			}
+			relative, err := filepath.Rel(dir, target)
+			if err != nil {
+				t.Fatalf("Rel: %v", err)
+			}
+			second := filepath.Join(dir, "second")
+			first := filepath.Join(dir, "first")
+			if err := os.Symlink(relative, second); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+			if err := os.Symlink(second, first); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+
+			if err := exportTo(t, first); err != nil {
+				t.Fatalf("config export: %v", err)
+			}
+			assertFile(t, target, configBundleBytes, 0o600)
+			assertOnlyFile(t, targetDir, "real.tar.gz")
+			for _, link := range []string{first, second} {
+				if _, err := os.Readlink(link); err != nil {
+					t.Errorf("the link was replaced: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestConfigExportReportsALinkLoop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loop")
+	if err := os.Symlink("loop", path); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	if err := exportTo(t, path); !errors.Is(err, syscall.ELOOP) {
+		t.Errorf("error = %v, want ELOOP", err)
+	}
+}
+
+func TestConfigExportWritesToANamedPipe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Skipf("no named pipes here: %v", err)
+	}
+	// Opened for both directions, so neither side waits for the other.
+	pipe, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	defer func() { _ = pipe.Close() }()
+
+	if err := exportTo(t, path); err != nil {
+		t.Fatalf("config export: %v", err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("Lstat: %v", err)
+	}
+	if info.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("the pipe was replaced by a file of mode %v", info.Mode())
+	}
+	got := make([]byte, len(configBundleBytes))
+	if _, err := io.ReadFull(pipe, got); err != nil {
+		t.Fatalf("read the pipe: %v", err)
+	}
+	if !bytes.Equal(got, configBundleBytes) {
+		t.Errorf("pipe received %q", got)
+	}
+}
+
+// TestConfigExportWritesThroughADescriptor covers /dev/stdout redirected to a
+// file: the export goes to the open file, which is not replaced.
+func TestConfigExportWritesThroughADescriptor(t *testing.T) {
+	redirected, err := os.Create(filepath.Join(t.TempDir(), "redirected"))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	defer func() { _ = redirected.Close() }()
+
+	device := filepath.Join(t.TempDir(), "stdout")
+	descriptor := fmt.Sprintf("/dev/fd/%d", redirected.Fd())
+	if _, err := os.Stat(descriptor); err != nil {
+		t.Skipf("no descriptor files here: %v", err)
+	}
+	if err := os.Symlink(descriptor, device); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if err := exportTo(t, device); err != nil {
+		t.Fatalf("config export: %v", err)
+	}
+	got, err := io.ReadAll(redirected)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if !bytes.Equal(got, configBundleBytes) {
+		t.Errorf("the open file received %q", got)
+	}
+}
+
+// exportProbe is an export whose content fails after its first bytes. While it
+// is read it checks that no file in dir but old is open to others.
+type exportProbe struct {
+	t        *testing.T
+	dir, old string
+	started  bool
+}
+
+func (p *exportProbe) Read(b []byte) (int, error) {
+	if !p.started {
+		p.started = true
+		return copy(b, configBundleBytes), nil
+	}
+	entries, err := os.ReadDir(p.dir)
+	if err != nil {
+		p.t.Errorf("ReadDir: %v", err)
+	}
+	if len(entries) != 2 {
+		p.t.Errorf("directory holds %v, want the old file and the new one", entries)
+	}
+	for _, entry := range entries {
+		if entry.Name() != p.old {
+			assertFile(p.t, filepath.Join(p.dir, entry.Name()), configBundleBytes, 0o600)
+		}
+	}
+	return 0, errors.New("connection reset")
+}
+
+func TestWriteExportKeepsTheOldFileWhenTheWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.tar.gz")
+	writeOldExport(t, path, 0o644)
+
+	if err := writeExport(path, &exportProbe{t: t, dir: dir, old: "config.tar.gz"}); err == nil {
+		t.Error("a failed write returned no error")
+	}
+	assertFile(t, path, []byte("old"), 0o644)
+	assertOnlyFile(t, dir, "config.tar.gz")
+}
+
+func TestConfigExportRefusesAReadOnlyFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file modes")
+	}
+	path := filepath.Join(t.TempDir(), "config.tar.gz")
+	writeOldExport(t, path, 0o400)
+
+	if err := exportTo(t, path); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("error = %v, want permission denied", err)
+	}
+	assertFile(t, path, []byte("old"), 0o400)
 }
 
 func TestConfigExportReportsAServerFailure(t *testing.T) {
