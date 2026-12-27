@@ -112,9 +112,18 @@ stores that earlier parse: restart the web UI before you refresh an edited file.
 | `409` | The module is already imported and `replace` is not set |
 | `500` | The module could not be parsed after loading, or a storage, loader or refresh failure |
 
-A file that does not parse is rolled back: a file it overwrote is restored. The
-rollback does not cover a `409` or a storage failure. In those cases the
-uploaded file stays in the upload directory.
+An upload that is not imported is rolled back: a file it overwrote is restored,
+and otherwise the uploaded file is removed. If that fails, it is only logged.
+
+- **The file does not parse, or `409`:** the stored module's record and objects
+  are not changed.
+- **A new module cannot be stored:** `500`, and no record is created.
+- **A refresh fails while its objects or its record are stored:** `500`. The
+  record is kept, and the module's objects are loaded again from the file the
+  record names.
+- **That file is missing or declares another module:** the objects are not loaded
+  again and stay as the failed refresh left them. The `500` response says that
+  they could not be reloaded, and the cause is logged.
 
 A new module whose objects cannot be written to the catalog still returns `201`;
 the failure is only logged.
