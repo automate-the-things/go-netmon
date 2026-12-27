@@ -67,8 +67,8 @@ type auditCall struct {
 const (
 	routeWebSocket      = "GET /ws"
 	auditEstimate       = `{"object_oids":[],"scalar_interval":60,"table_interval":60}`
-	auditDeviceBody     = `{"name":"core-01","address":"192.0.2.1","port":161,"snmp_version":"2c","community":"public","poll_interval":60,"enabled":true}`
-	auditDirectSNMPBody = `{"address":"{agent-host}","port":{agent-port},"snmp_version":"2c","community":"public"}`
+	auditDeviceBody     = `{"name":"core-01","address":"192.0.2.1","port":161,{access},"poll_interval":60,"enabled":true}`
+	auditDirectSNMPBody = `{"address":"{agent-host}","port":{agent-port},{access}}`
 )
 
 // auditCalls names one request for every row of the audit except the
@@ -487,7 +487,7 @@ func newAuditServer(t *testing.T) *auditServer {
 	for _, series := range seriesSet {
 		objects = append(objects, testsupport.Integer(series.labels[promname.OIDLabel], series.value))
 	}
-	agent, err := testsupport.NewSNMPAgent(objects...)
+	agent, err := testsupport.NewPollableAgent(objects...)
 	if err != nil {
 		t.Fatalf("start the SNMP agent: %v", err)
 	}
@@ -554,9 +554,9 @@ func newAuditServer(t *testing.T) *auditServer {
 			t.Fatalf("CreateDeviceProfile(%s): %v", name, err)
 		}
 	}
-	if err := store.CreateDevice(ctx, &webuistorage.Device{
-		Name: auditDevice, Address: host, Port: port, SNMPVersion: "2c", Community: "public",
-	}); err != nil {
+	device := pollableDevice(auditDevice, host)
+	device.Port = port
+	if err := store.CreateDevice(ctx, device); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
 	for what, err := range map[string]error{
@@ -580,6 +580,16 @@ func newAuditServer(t *testing.T) *auditServer {
 func (a *auditServer) reset() {
 	a.prometheus.reset()
 	a.poller.reset()
+}
+
+// auditAccess is the SNMP settings of a request body: the ones the agent
+// answers and this build accepts.
+func auditAccess() string {
+	access := testsupport.PollableAccess()
+	return fmt.Sprintf(`"snmp_version":%q,"community":%q,"username":%q,`+
+		`"auth_protocol":%q,"auth_password":%q,"priv_protocol":%q,"priv_password":%q`,
+		access.SNMPVersion, access.Community, access.Username,
+		access.AuthProtocol, access.AuthPassword, access.PrivProtocol, access.PrivPassword)
 }
 
 // request builds the request a call describes, with the fixture's own values
@@ -607,7 +617,8 @@ func (a *auditServer) request(t *testing.T, call auditCall) *http.Request {
 	}
 
 	body := strings.NewReplacer(
-		"{agent-host}", a.agentHost, "{agent-port}", strconv.Itoa(a.agentPort)).Replace(call.body)
+		"{agent-host}", a.agentHost, "{agent-port}", strconv.Itoa(a.agentPort),
+		"{access}", auditAccess()).Replace(call.body)
 	var reader io.Reader = http.NoBody
 	if body != "" {
 		reader = strings.NewReader(body)
