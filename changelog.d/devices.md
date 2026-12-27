@@ -1,3 +1,5 @@
 ### Fixed
 
 - **devices**: Renaming a device stops the poller polling it under its old name. The old name used to be polled until the poller restarted. ([#36](../../issues/36))
+- **devices**: A device, profile or MIB whose stored record cannot be read is reported with the read error when it is updated or deleted, instead of as "not found". `GET /api/devices/{id}` answers 500 for it instead of 404. ([#36](../../issues/36))
+- **devices**: Deleting a device removes it with all its assignments or, when it fails, removes nothing. A failed delete can be repeated. ([#36](../../issues/36))

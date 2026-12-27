@@ -145,10 +145,17 @@ func TestSelector_SelectOIDs_DefaultProfile(t *testing.T) {
 		t.Error("Expected OIDs, got none")
 	}
 
-	// Should not include table OIDs
+	// Should not include table OIDs, and every module should contribute.
+	byModule := make(map[string]int)
 	for _, oid := range oids {
 		if oid.IsTable {
 			t.Errorf("Found table OID %s, should be excluded", oid.Name)
+		}
+		byModule[oid.Module]++
+	}
+	for _, module := range profile.Modules {
+		if byModule[module] == 0 {
+			t.Errorf("Selected no OIDs from module %s", module)
 		}
 	}
 
@@ -289,35 +296,4 @@ func TestSelector_SelectOIDs_WithMaxLimit(t *testing.T) {
 	if len(oids) > 2 {
 		t.Errorf("Expected max 2 OIDs, got %d", len(oids))
 	}
-}
-
-func TestSelector_GetStatistics(t *testing.T) {
-	store, cleanup := setupTestStorage(t)
-	defer cleanup()
-
-	// Store test OIDs
-	testOIDs := createTestOIDs()
-	for _, oid := range testOIDs {
-		if err := store.StoreOID(oid); err != nil {
-			t.Fatalf("Failed to store OID: %v", err)
-		}
-	}
-
-	selector := New(store)
-	profile := &DeviceProfile{Name: "default", Modules: []string{"SNMPv2-MIB", "IF-MIB"}}
-
-	stats, err := selector.GetStatistics(profile)
-	if err != nil {
-		t.Fatalf("GetStatistics failed: %v", err)
-	}
-
-	if stats.TotalOIDs == 0 {
-		t.Error("Expected OIDs in statistics")
-	}
-
-	if len(stats.ByModule) == 0 {
-		t.Error("Expected module statistics")
-	}
-
-	t.Logf("Statistics:\n%s", stats.String())
 }

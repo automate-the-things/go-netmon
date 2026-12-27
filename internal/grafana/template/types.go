@@ -61,7 +61,7 @@ type Panel struct {
 	Description string       `json:"description,omitempty"`
 	GridPos     *GridPos     `json:"gridPos"`
 	Targets     []Target     `json:"targets,omitempty"`
-	Options     interface{}  `json:"options,omitempty"`
+	Options     any          `json:"options,omitempty"`
 	FieldConfig *FieldConfig `json:"fieldConfig,omitempty"`
 	Datasource  *Datasource  `json:"datasource,omitempty"`
 }
@@ -102,7 +102,7 @@ type FieldDefaults struct {
 	Decimals   *int           `json:"decimals,omitempty"`
 	Thresholds *Thresholds    `json:"thresholds,omitempty"`
 	Mappings   []ValueMapping `json:"mappings,omitempty"`
-	Custom     interface{}    `json:"custom,omitempty"`
+	Custom     any            `json:"custom,omitempty"`
 }
 
 // ColorConfig represents color configuration
@@ -125,14 +125,14 @@ type Threshold struct {
 
 // ValueMapping represents a value mapping
 type ValueMapping struct {
-	Type    string                 `json:"type"`
-	Options map[string]interface{} `json:"options"`
+	Type    string         `json:"type"`
+	Options map[string]any `json:"options"`
 }
 
 // FieldOverride represents field override configuration
 type FieldOverride struct {
-	Matcher    map[string]interface{}   `json:"matcher"`
-	Properties []map[string]interface{} `json:"properties"`
+	Matcher    map[string]any   `json:"matcher"`
+	Properties []map[string]any `json:"properties"`
 }
 
 // Datasource represents a datasource reference

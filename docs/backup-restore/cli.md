@@ -1,6 +1,6 @@
 # Backup and restore CLI
 
-> **Status: NORMATIVE** · Scope: `cmd/netmon-backup` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/netmon-backup` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The tasks are in [user.md](user.md).
@@ -24,35 +24,50 @@ exist, `verify` included.
 
 ## Global flags
 
-| Flag | Environment | Default | Meaning |
-|---|---|---|---|
-| `--repo` | `NETMON_REPO_ROOT` | current directory | Directory holding `config.yaml` and the compose file. |
-| `--compose-file` | `NETMON_COMPOSE_FILE` | `<repo>/docker-compose.yml` | Compose file of the stack. |
-| `--project` | `NETMON_PROJECT` | `go-netmon` | Compose project. |
-| `--mib-target` | `NETMON_MIB_MOUNT_TARGET` | `/app/mibs` | Container path that identifies the MIB tree. |
-| `--helper-image` | `NETMON_HELPER_IMAGE` | `alpine:3.19` | Image that streams volume contents. |
-| `--docker` | `DOCKER` | `docker` | Docker CLI. |
-| `--webui-url` | `NETMON_WEBUI_URL` | `http://localhost:8082` | Web UI for the logical export. |
-| `--no-logical` | | off | Skip the logical export. |
+| Flag | Type | Environment | Default | Meaning |
+|---|---|---|---|---|
+| `--repo` | string | `NETMON_REPO_ROOT` | current directory | Directory holding `config.yaml` and the compose file. |
+| `--compose-file` | string | `NETMON_COMPOSE_FILE` | `<repo>/docker-compose.yml` | Compose file of the stack. |
+| `--project` | string | `NETMON_PROJECT` | `go-netmon` | Compose project. |
+| `--mib-target` | string | `NETMON_MIB_MOUNT_TARGET` | `/app/mibs` | Container path that identifies the MIB tree. |
+| `--helper-image` | string | `NETMON_HELPER_IMAGE` | `alpine:3.19` | Image that streams volume contents. |
+| `--docker` | string | `DOCKER` | `docker` | Docker CLI. |
+| `--webui-url` | string | `NETMON_WEBUI_URL` | `http://localhost:8082` | Web UI for the logical export. |
+| `--no-logical` | bool | | off | Skip the logical export. |
 
 ## `backup`
 
 Stops the stack, writes an archive and starts the services that were running.
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `-o`, `--output` | `<repo>/backups` | Directory to create the backup in. |
-| `-n`, `--name` | `netmon-<UTC timestamp>` | Backup name. |
-| `--only`, `--skip` | all components | Comma-separated components. Use one or the other. |
-| `--mib-tree` | from the compose file | MIB source directory. |
-| `--keep-stopped` | off | Leave the stack stopped afterwards. |
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `-o`, `--output` | string | `<repo>/backups` | Parent directory. The backup is a new directory in it, named by `--name`. |
+| `-n`, `--name` | string | `netmon-<UTC timestamp>` | Backup name. A name that exists already is an error. |
+| `--only`, `--skip` | string | all components | Comma-separated components. Use one or the other. |
+| `--mib-tree` | string | from the compose file | MIB source directory, an absolute path. |
+| `--keep-stopped` | bool | off | Leave the stack stopped afterwards. |
+
+```sh
+# Back up everything
+netmon-backup backup
+
+# Back up only the metric history, under a chosen name
+netmon-backup backup --only metrics --name metrics-only
+```
 
 `make backup` passes `BACKUP_ARGS` through, for example
 `make backup BACKUP_ARGS='--only metrics'`.
 
+A backup that fails can leave an incomplete directory, which `verify` and
+`restore` refuse. Delete it.
+
 ## `verify`
 
-Checks the archive given by `--from` (`-f`) and changes nothing.
+Checks an archive and changes nothing.
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `-f`, `--from` | string | *(required)* | Backup directory. |
 
 ```sh
 netmon-backup verify --from backups/netmon-<timestamp>
@@ -62,17 +77,25 @@ netmon-backup verify --from backups/netmon-<timestamp>
 
 Prints the plan, or applies it with `--apply`.
 
-| Flag | `make restore` | Meaning |
-|---|---|---|
-| `-f`, `--from` | `FROM=` | Backup directory. Required. |
-| `--apply` | `YES=1` | Apply the plan. |
-| `--verify-only` | | Check the archive and stop. |
-| `--only`, `--skip` | `RESTORE_ARGS=` | Comma-separated components. An unknown name is an error. |
-| `--allow-tree-overwrite` | `ALLOW_TREE_OVERWRITE=1` | Replace a populated MIB tree. |
-| `--mib-tree` | `MIB_TREE=` | Restore the MIB tree to this directory. |
-| `--no-safety-backup` | | Do not back up the current state first. |
-| `--force-project` | | Accept an archive from another project. |
+| Flag | Type | `make restore` | Default | Meaning |
+|---|---|---|---|---|
+| `-f`, `--from` | string | `FROM=` | *(required)* | Backup directory. |
+| `--apply` | bool | `YES=1` | off | Apply the plan. |
+| `--verify-only` | bool | | off | Check the archive and stop. The exit status is 0 when it is sound. |
+| `--only`, `--skip` | string | `RESTORE_ARGS=` | all components | Comma-separated components. Use one or the other. An unknown name is an error. |
+| `--allow-tree-overwrite` | bool | `ALLOW_TREE_OVERWRITE=1` | off | Replace a populated MIB tree. |
+| `--mib-tree` | string | `MIB_TREE=` | from the compose file | Restore the MIB tree to this directory, an absolute path. |
+| `--no-safety-backup` | bool | | off | Do not back up the current state first. |
+| `--force-project` | bool | | off | Accept an archive from another project. |
 
 `NETMON_MIB_TREE`, when set, overrides `--mib-tree` for both commands.
+
+```sh
+# Print the plan, change nothing (exits 1)
+netmon-backup restore --from backups/netmon-<timestamp>
+
+# Apply it
+netmon-backup restore --from backups/netmon-<timestamp> --apply
+```
 
 Examples of a partial restore are in [user.md](user.md#restore-a-part).

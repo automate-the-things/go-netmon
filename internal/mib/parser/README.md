@@ -1,6 +1,6 @@
 # MIB parser
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-27
 
 Package `parser` reads SMIv1 and SMIv2 modules with
 [gosmi](https://github.com/sleepinggenius2/gosmi) and returns the metadata of
@@ -51,7 +51,8 @@ func main() {
 
 - The parser searches only the paths given to `New`. The modules that a module
   imports must be in them too. `mibs/standard` holds the common ones.
-- gosmi finds a module by file name.
+- gosmi finds a module by file name, and keeps each module it has loaded. `Reload`
+  makes it read the files again.
 - gosmi keeps its state for the whole process. A package lock serializes calls,
   and `Close` or `Reload` on one `Parser` affects every other.
 - `GetTableInfo` needs the module to be loaded first.
@@ -123,8 +124,9 @@ search path (`allMIBDirs`). A shorter path does not fail the parse: objects whos
 imports are missing are lost or have no type. When a test reports such objects,
 look first for a directory missing from the search path.
 
-The MIB files are part of the repository, so a missing one fails a test. Tests do
-not skip.
+The MIB files are part of the repository, so a missing one fails a test. The
+exceptions are three tests in `unresolved_test.go`, which skip when
+`mibs/standard/SNMPv2-SMI.txt` is missing.
 
 To print the first `CISCO-BGP4-MIB` objects with their main fields:
 

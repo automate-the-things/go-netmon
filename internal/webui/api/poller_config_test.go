@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
 	mibStorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
@@ -27,11 +28,11 @@ func (m *testMIBLoader) LoadModule(moduleName string) error {
 // so "already loaded and current" is not a state it can be in.
 func (m *testMIBLoader) EnsureModuleCurrent(moduleName string) error { return m.LoadModule(moduleName) }
 
-func (m *testMIBLoader) GetParser() interface{} {
+func (m *testMIBLoader) GetParser() *parser.Parser {
 	return nil
 }
 
-func (m *testMIBLoader) GetStorage() interface{} {
+func (m *testMIBLoader) GetStorage() *mibStorage.Storage {
 	return m.mibStorage
 }
 
