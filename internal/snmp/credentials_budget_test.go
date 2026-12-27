@@ -83,8 +83,7 @@ func TestConcurrentUseWithATinyBudgetWaitsAndAllFinish(t *testing.T) {
 
 func TestSealCredentialsWaitsWhileAnotherWorkerHoldsTheBudget(t *testing.T) {
 	budget := withLockedBudget(t, credential.LimitFor(v3LockedCost()))
-	capacity, _ := budget.Capacity()
-	held, err := budget.Acquire(context.Background(), capacity) // another worker's poll
+	held, err := budget.Acquire(context.Background(), v3LockedCost()) // another worker's poll
 	require.NoError(t, err)
 
 	type result struct {
@@ -152,8 +151,7 @@ func TestRequestWaitingForTheBudgetEndsWithItsContext(t *testing.T) {
 			t.Cleanup(func() { _ = client.Close() })
 
 			// Every other worker's poll holds the whole budget.
-			capacity, _ := budget.Capacity()
-			held, err := budget.Acquire(context.Background(), capacity)
+			held, err := budget.Acquire(context.Background(), cost)
 			require.NoError(t, err)
 
 			ctx, cancel := tc.ctx()
@@ -187,7 +185,7 @@ func TestRequestWaitingForTheBudgetEndsWithItsContext(t *testing.T) {
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 
 			held()
-			release, err := budget.Acquire(context.Background(), capacity)
+			release, err := budget.Acquire(context.Background(), cost)
 			require.NoError(t, err, "and nothing beyond it")
 			release()
 		})
