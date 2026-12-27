@@ -337,45 +337,18 @@ func TestQueryBuilder_buildLegendFormat(t *testing.T) {
 	qb := NewQueryBuilder("snmp___")
 
 	tests := []struct {
-		name            string
-		oid             *mib.OIDMetadata
-		includeIndex    bool
-		wantContains    []string
-		wantNotContains []string
+		name    string
+		oidName string
+		want    string
 	}{
-		{
-			name: "with index",
-			oid: &mib.OIDMetadata{
-				Name: "ifInOctets",
-			},
-			includeIndex: true,
-			wantContains: []string{"{{device}}", "{{index}}", "ifInOctets"},
-		},
-		{
-			name: "without index",
-			oid: &mib.OIDMetadata{
-				Name: "sysDescr",
-			},
-			includeIndex:    false,
-			wantContains:    []string{"{{device}}", "sysDescr"},
-			wantNotContains: []string{"{{index}}"},
-		},
+		{name: "named object", oidName: "sysDescr", want: "{{device}} - sysDescr"},
+		{name: "unnamed object", want: "{{device}}"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := qb.buildLegendFormat(tt.oid, tt.includeIndex)
-
-			for _, want := range tt.wantContains {
-				if !strings.Contains(got, want) {
-					t.Errorf("buildLegendFormat() = %v, want to contain %v", got, want)
-				}
-			}
-
-			for _, notWant := range tt.wantNotContains {
-				if strings.Contains(got, notWant) {
-					t.Errorf("buildLegendFormat() = %v, want to NOT contain %v", got, notWant)
-				}
+			if got := qb.buildLegendFormat(&mib.OIDMetadata{Name: tt.oidName}); got != tt.want {
+				t.Errorf("buildLegendFormat() = %q, want %q", got, tt.want)
 			}
 		})
 	}
