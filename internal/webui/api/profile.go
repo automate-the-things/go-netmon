@@ -141,7 +141,7 @@ func (s *Server) handleGetProfileMIBs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	assignments, err := s.storage.ProfileMIBAssignments(r.Context(), id)
+	assignments, err := s.storage.ProfileMIBAssignments(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
