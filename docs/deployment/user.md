@@ -91,6 +91,15 @@ make deploy HOST=monitor.example.com USER=ops DEPLOY_ARGS=--force-config
 
 Each replaced file is kept beside the new one as `<file>.replaced-<timestamp>`.
 
+To install without starting or restarting anything:
+
+```sh
+make deploy HOST=monitor.example.com USER=ops DEPLOY_ARGS=--no-start
+```
+
+The units are installed and enabled. Services that already run keep the old
+binaries until you restart them.
+
 ## 4. Migrating an existing deployment
 
 Moving a containerised go-netmon onto an appliance is two steps: take a backup
@@ -104,8 +113,10 @@ make backup BACKUP_ARGS='--name premigration'
 
 That stops the stack for the length of the copy, because Pebble and the
 Prometheus TSDB cannot be copied safely while they are written. It starts the
-stack again, also after an error. If it warns
-`could not start services again`, start the stack by hand.
+stack again, also after an error. If services do not start again,
+`netmon-backup` exits with status 1, so `make backup` fails. The error says that
+the backup is complete and names the services that are down. Start them by hand;
+you can use the backup.
 
 **Then, from anywhere that can reach both:**
 
@@ -115,8 +126,8 @@ make migrate HOST=monitor.example.com USER=ops FROM=backups/premigration \
     MIGRATE_ARGS=--replace
 ```
 
-`--replace` is needed because the deploy has already started the services,
-which create their own data. Without it `migrate.sh` refuses.
+`--replace` is needed because the deploy has already created data on the
+appliance, also with `--no-start`. Without it `migrate.sh` refuses.
 
 What moves, and what it means if you skip it:
 

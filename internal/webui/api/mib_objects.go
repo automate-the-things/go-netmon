@@ -151,13 +151,7 @@ func assignmentFilters(module string, assignment storage.MIBAssignment) map[stri
 		return nil
 	}
 	return map[string]config.ModuleFilter{
-		module: {
-			IncludeOIDs:  assignment.IncludeOIDs,
-			ExcludeOIDs:  assignment.ExcludeOIDs,
-			IncludeNames: assignment.IncludeNames,
-			ExcludeNames: assignment.ExcludeNames,
-			MaxOIDs:      assignment.MaxOIDs,
-		},
+		module: newPollerModuleFilter(assignment),
 	}
 }
 
