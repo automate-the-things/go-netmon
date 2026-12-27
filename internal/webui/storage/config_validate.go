@@ -340,11 +340,17 @@ func asAssignmentFieldError(err error, target **AssignmentFieldError) bool {
 	return true
 }
 
+// normalizeSNMPVersion returns a version in the spelling the poller reads:
+// lower case, without surrounding space.
+func normalizeSNMPVersion(version string) string {
+	return strings.ToLower(strings.TrimSpace(version))
+}
+
 // isSupportedSNMPVersion reports whether a device may be stored with a version.
 func isSupportedSNMPVersion(version string) bool {
-	lowered := strings.ToLower(strings.TrimSpace(version))
+	normalized := normalizeSNMPVersion(version)
 	for _, supported := range supportedSNMPVersions {
-		if lowered == supported {
+		if normalized == supported {
 			return true
 		}
 	}

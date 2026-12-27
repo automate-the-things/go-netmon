@@ -46,10 +46,17 @@ type Evaluator struct {
 	// stays up keeps its Since. It is only touched by the evaluation loop,
 	// which is single-threaded, but Reload can run concurrently with it.
 	mu     sync.Mutex
-	raised map[string]time.Time
+	raised map[string]sighting
 
 	// evalMu serializes evaluations; it is separate from mu, which Reload takes.
 	evalMu sync.Mutex
+}
+
+// sighting is when an alarm was first seen, and the rule that saw it. The rule
+// is what lets a failed query keep that rule's alarms, pending ones included.
+type sighting struct {
+	rule string
+	at   time.Time
 }
 
 // New builds an evaluator over query. A nil logger discards its records.
@@ -59,7 +66,7 @@ func New(query QueryFunc, rules []Rule, logger *slog.Logger) *Evaluator {
 		interval: DefaultInterval,
 		now:      time.Now,
 		logger:   logging.OrDiscard(logger),
-		raised:   map[string]time.Time{},
+		raised:   map[string]sighting{},
 	}
 	e.Reload(rules)
 	e.publish(Snapshot{Alarms: []Alarm{}})
@@ -116,10 +123,9 @@ func (e *Evaluator) Snapshot() Snapshot {
 
 // EvaluateOnce runs every rule a single time and publishes the result.
 //
-// It is what a test drives, and what Run calls on its own tick. Exported so a
-// caller can force an evaluation -- a browser opened seconds after a reload
-// should not have to wait a full interval to see the rules that were just
-// loaded.
+// It is for tests, and exported so that tests in other packages can drive an
+// evaluation. Run does not call it, and Reload does not evaluate: reloaded
+// rules are first asked on Run's next tick.
 func (e *Evaluator) EvaluateOnce(ctx context.Context) {
 	e.evaluate(ctx)
 }
@@ -154,7 +160,7 @@ func (e *Evaluator) evaluate(ctx context.Context) {
 	rules := e.rules.Load()
 	if rules == nil || len(*rules) == 0 {
 		// No rules is no alarms, and nothing remembered about any.
-		e.commit(generation, map[string]time.Time{}, Snapshot{Alarms: []Alarm{}})
+		e.commit(generation, map[string]sighting{}, Snapshot{Alarms: []Alarm{}})
 		return
 	}
 
@@ -163,19 +169,24 @@ func (e *Evaluator) evaluate(ctx context.Context) {
 	since := e.sinceHeld()
 	pending := make([]Alarm, 0, len(*rules))
 	// next becomes raised only if this evaluation publishes.
-	next := make(map[string]time.Time, len(*rules))
+	next := make(map[string]sighting, len(*rules))
 	unevaluated := 0
 
 	for _, rule := range *rules {
 		samples, err := e.query(ctx, rule.Expr)
 		if err != nil {
-			// A rule that cannot be evaluated keeps its last alarms and is counted as unevaluated.
+			// A rule that cannot be evaluated keeps its last alarms, and the
+			// hold time of its pending ones, and is counted as unevaluated.
 			e.logger.Error("alarm rule could not be evaluated",
 				"rule", rule.Name, "error", err)
 			unevaluated++
+			for id, seen := range since {
+				if seen.rule == rule.Name {
+					next[id] = seen
+				}
+			}
 			for _, alarm := range held.Alarms {
 				if alarm.Rule == rule.Name {
-					next[alarm.ID] = alarm.Since
 					pending = append(pending, alarm)
 				}
 			}
@@ -185,10 +196,10 @@ func (e *Evaluator) evaluate(ctx context.Context) {
 		for _, sample := range samples {
 			alarm := newAlarm(rule, sample)
 			alarm.Since = now
-			if at, known := since[alarm.ID]; known {
-				alarm.Since = at
+			if seen, known := since[alarm.ID]; known {
+				alarm.Since = seen.at
 			}
-			next[alarm.ID] = alarm.Since
+			next[alarm.ID] = sighting{rule: rule.Name, at: alarm.Since}
 
 			// For is what separates a condition from a blip. Until it has
 			// held that long the alarm is pending: remembered, not shown.
@@ -205,7 +216,7 @@ func (e *Evaluator) evaluate(ctx context.Context) {
 
 // commit publishes a result, unless the rules changed while it was being
 // produced. The next tick will answer against the rules that are loaded now.
-func (e *Evaluator) commit(generation uint64, raised map[string]time.Time, snapshot Snapshot) {
+func (e *Evaluator) commit(generation uint64, raised map[string]sighting, snapshot Snapshot) {
 	// Logged outside the lock. A slog handler is caller-supplied code, and
 	// running it inside the critical section makes the section only as
 	// reentrancy-safe as whatever was passed in.
@@ -231,13 +242,13 @@ func (e *Evaluator) commit(generation uint64, raised map[string]time.Time, snaps
 }
 
 // sinceHeld copies when each alarm ID was first raised.
-func (e *Evaluator) sinceHeld() map[string]time.Time {
+func (e *Evaluator) sinceHeld() map[string]sighting {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	held := make(map[string]time.Time, len(e.raised))
-	for id, at := range e.raised {
-		held[id] = at
+	held := make(map[string]sighting, len(e.raised))
+	for id, seen := range e.raised {
+		held[id] = seen
 	}
 	return held
 }

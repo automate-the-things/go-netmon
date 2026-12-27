@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-// Root is the only way this package touches the filesystem.
+// Root is the only way this package changes the filesystem. Choosing the
+// directory to anchor on reads outside any root: see Open, Ensure and ResolveDir.
 //
 // It anchors every operation on one explicitly chosen directory and refuses any
 // path that would leave it. Containment is not a string comparison: the
@@ -105,11 +106,7 @@ func splitDir(purpose, dir string) (*Root, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	parentDir, base := filepath.Split(strings.TrimSuffix(abs, string(filepath.Separator)))
-	parentDir = strings.TrimSuffix(parentDir, string(filepath.Separator))
-	if parentDir == "" {
-		parentDir = string(filepath.Separator)
-	}
+	parentDir, base := parentAndBase(abs)
 	if base == "" || base == "." || base == ".." {
 		return nil, "", &RootOpenError{Purpose: purpose, Dir: abs, Reason: "has no directory name to create"}
 	}
@@ -118,6 +115,19 @@ func splitDir(purpose, dir string) (*Root, string, error) {
 		return nil, "", err
 	}
 	return parent, base, nil
+}
+
+// parentAndBase splits an absolute path into its parent directory and its last
+// element. The parent of a top-level path is the filesystem root, and the
+// filesystem root itself has an empty last element.
+func parentAndBase(abs string) (parent, base string) {
+	const separator = string(filepath.Separator)
+	parent, base = filepath.Split(strings.TrimSuffix(abs, separator))
+	parent = strings.TrimSuffix(parent, separator)
+	if parent == "" {
+		parent = separator
+	}
+	return parent, base
 }
 
 // absDir normalises a caller-supplied directory to an absolute, cleaned path.
@@ -150,11 +160,7 @@ func ResolveDir(purpose, dir string) (string, error) {
 	if resolved, evalSymlinksErr := filepath.EvalSymlinks(abs); evalSymlinksErr == nil {
 		return resolved, nil
 	}
-	parent, base := filepath.Split(strings.TrimSuffix(abs, string(filepath.Separator)))
-	parent = strings.TrimSuffix(parent, string(filepath.Separator))
-	if parent == "" {
-		parent = string(filepath.Separator)
-	}
+	parent, base := parentAndBase(abs)
 	resolvedParent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
 		return "", &RootOpenError{Purpose: purpose, Dir: abs, Reason: "its parent directory does not exist", Err: err}
@@ -244,18 +250,6 @@ func (r *Root) Lstat(name string) (fs.FileInfo, error) {
 	}
 	info, err := r.root.Lstat(rel)
 	return info, r.opErr("lstat", name, err)
-}
-
-// Exists reports whether the named path is present.
-func (r *Root) Exists(name string) (bool, error) {
-	_, err := r.Lstat(name)
-	if err == nil {
-		return true, nil
-	}
-	if isNotExist(err) {
-		return false, nil
-	}
-	return false, err
 }
 
 // ReadDir lists the entries of a directory inside the root, sorted by name.
@@ -471,33 +465,39 @@ func (r *Root) Empty(name string) error {
 // CountFiles reports how many regular files live under a directory inside the
 // root.
 func (r *Root) CountFiles(name string) (int, error) {
-	n := 0
-	err := r.walk(name, func(_ string, info fs.FileInfo) error {
-		if info.Mode().IsRegular() {
-			n++
-		}
-		return nil
-	})
-	if isNotExist(err) {
-		return 0, nil
-	}
-	return n, err
+	state, err := r.measure(name)
+	return state.Files, err
 }
 
 // SizeOf reports the total apparent size of the regular files under a directory
 // inside the root.
 func (r *Root) SizeOf(name string) (int64, error) {
-	var total int64
-	err := r.walk(name, func(_ string, info fs.FileInfo) error {
+	state, err := r.measure(name)
+	return state.Bytes, err
+}
+
+// measure counts what lives under a directory inside the root, in one walk. A
+// path that does not exist holds nothing.
+func (r *Root) measure(name string) (treeState, error) {
+	top, err := r.rel(name)
+	if err != nil {
+		return treeState{}, err
+	}
+	var state treeState
+	err = r.walk(top, func(rel string, info fs.FileInfo) error {
+		if rel != top || !info.IsDir() {
+			state.Entries++
+		}
 		if info.Mode().IsRegular() {
-			total += info.Size()
+			state.Files++
+			state.Bytes += info.Size()
 		}
 		return nil
 	})
 	if isNotExist(err) {
-		return 0, nil
+		return treeState{}, nil
 	}
-	return total, err
+	return state, err
 }
 
 // walk visits every path under name, depth first, without following symlinks.

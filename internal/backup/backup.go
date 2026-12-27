@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -31,6 +32,11 @@ type Options struct {
 	// the compose file bind-mounts. A restore passes the destination it is about
 	// to empty, so the safety copy is of what is actually at risk.
 	MIBTree string
+
+	// allowNoFiles accepts a MIB source tree that holds only links or empty
+	// directories. Set for the safety copy a restore takes: whatever it is about
+	// to delete is worth keeping.
+	allowNoFiles bool
 }
 
 // Result reports what a completed backup produced.
@@ -153,7 +159,7 @@ func (s *Service) planBackup(ctx context.Context, opts Options) (*backupPlan, er
 	}
 	s.reportUnmanagedVolumes(ctx)
 
-	if containsComponent(components, ComponentMIBs) {
+	if slices.Contains(components, ComponentMIBs) {
 		loc, resolveErr := s.treeResolver().resolve(ctx, opts.MIBTree)
 		switch {
 		case resolveErr == nil:
@@ -161,7 +167,7 @@ func (s *Service) planBackup(ctx context.Context, opts Options) (*backupPlan, er
 			if inspectErr != nil {
 				return nil, inspectErr
 			}
-			if state.Files == 0 {
+			if state.empty(opts.allowNoFiles) {
 				return nil, &EmptyTreeError{Dir: loc.Dir}
 			}
 			plan.tree, plan.treeState = &loc, state
@@ -205,16 +211,6 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 		return nil, 0, err
 	}
 
-	stopped := s.cfg.Now()
-	if len(running) > 0 {
-		s.info("stopping services for a consistent copy: %s", strings.Join(running, ", "))
-		if stopServicesErr := s.cfg.Docker.StopServices(ctx, running); stopServicesErr != nil {
-			return nil, 0, stopServicesErr
-		}
-	} else {
-		s.info("no running services; copying data as it is")
-	}
-
 	restarted := false
 	restart := func() {
 		if restarted {
@@ -238,7 +234,18 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 			s.warn("could not start services again: %v", startServicesErr)
 		}
 	}
+	// Registered before the stop, which can fail with some services already down.
 	defer restart()
+
+	stopped := s.cfg.Now()
+	if len(running) > 0 {
+		s.info("stopping services for a consistent copy: %s", strings.Join(running, ", "))
+		if stopServicesErr := s.cfg.Docker.StopServices(ctx, running); stopServicesErr != nil {
+			return nil, 0, stopServicesErr
+		}
+	} else {
+		s.info("no running services; copying data as it is")
+	}
 
 	manifest, err := s.copyAll(ctx, plan, dst)
 	restart()
@@ -247,7 +254,7 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 		return nil, downtime, err
 	}
 
-	if fillManifestErr := s.fillManifest(ctx, manifest, plan); fillManifestErr != nil {
+	if fillManifestErr := s.fillManifest(ctx, manifest); fillManifestErr != nil {
 		return nil, downtime, fillManifestErr
 	}
 	return manifest, downtime, nil
@@ -263,7 +270,7 @@ func (s *Service) copyAll(ctx context.Context, plan *backupPlan, dst *Root) (*Ma
 		Tool:          ToolName,
 		Consistency:   ConsistencyCold,
 		Components:    plan.components,
-		Logical:       LogicalInfo{Status: "skipped", Counts: map[string]int{}},
+		Logical:       LogicalInfo{Status: logicalSkipped, Counts: map[string]int{}},
 	}
 
 	if len(plan.volumes) > 0 {
@@ -287,7 +294,7 @@ func (s *Service) copyAll(ctx context.Context, plan *backupPlan, dst *Root) (*Ma
 		manifest.Trees = append(manifest.Trees, info)
 	}
 
-	files, err := s.copyConfigFiles(dst, containsComponent(plan.components, ComponentConfig))
+	files, err := s.copyConfigFiles(dst, slices.Contains(plan.components, ComponentConfig))
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +432,7 @@ func (s *Service) copyOneConfigFile(src, dst *Root, member, name string, restora
 
 // fillManifest records the deployment shape the backup was taken from. It runs
 // after the stack is back up, because none of it needs the stack to be down.
-func (s *Service) fillManifest(ctx context.Context, m *Manifest, _ *backupPlan) error {
+func (s *Service) fillManifest(ctx context.Context, m *Manifest) error {
 	volumes, err := s.cfg.Docker.ComposeVolumes(ctx)
 	if err != nil {
 		return err

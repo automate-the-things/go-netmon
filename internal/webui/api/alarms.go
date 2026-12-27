@@ -51,9 +51,9 @@ func (s *Server) alarmSampler(ctx context.Context, expr string) ([]alarm.Sample,
 // handleGetAlarms answers what is firing right now.
 func (s *Server) handleGetAlarms(w http.ResponseWriter, _ *http.Request) {
 	if s.alarms == nil {
-		// No evaluator at all, which is a server built without one rather
-		// than a quiet fleet. Answering with an empty list would be
-		// indistinguishable from all-clear.
+		// A server built without an evaluator answers as one with no rules
+		// does: an empty list with configured at zero, which the bell shows
+		// as nothing being watched rather than as all-clear.
 		respondJSON(w, http.StatusOK, AlarmsResponse{Alarms: []alarm.Alarm{}})
 		return
 	}
