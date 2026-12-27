@@ -456,7 +456,7 @@ func TestPrometheusExporter_RecoversAfterEndpointOutage(t *testing.T) {
 	deadline := time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if testutil.ToFloat64(own.exports.WithLabelValues("error")) >= 2 &&
-			strings.Contains(buf.String(), "ERROR") {
+			strings.Contains(buf.String(), "Metrics flush failed") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -464,8 +464,8 @@ func TestPrometheusExporter_RecoversAfterEndpointOutage(t *testing.T) {
 	if got := testutil.ToFloat64(own.exports.WithLabelValues("error")); got < 2 {
 		t.Fatalf("Expected at least 2 recorded flush failures, got %v", got)
 	}
-	if !strings.Contains(buf.String(), "ERROR") {
-		t.Errorf("Expected loud ERROR logging while the endpoint is failing, got: %s", buf.String())
+	if !strings.Contains(buf.String(), "Metrics flush failed") {
+		t.Errorf("Expected a log line for the failure while the endpoint is failing, got: %s", buf.String())
 	}
 	if _, ok := exporter.LastSuccessfulFlush(); ok {
 		t.Error("Expected no successful flush yet")

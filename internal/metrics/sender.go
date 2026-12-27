@@ -3,7 +3,7 @@ package metrics
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -199,8 +199,8 @@ func (e *PrometheusExporter) boundQueueLocked() {
 	}
 
 	if aged := e.expireLocked(); aged > 0 {
-		log.Printf("[metrics] dropped %d sample(s) that had waited longer than %s to be written -- remote write at %s is not keeping up",
-			aged, e.maxSampleAge, e.remoteWriteURL)
+		slog.Error("Dropped samples that waited too long to be written",
+			"samples", aged, "max_age", e.maxSampleAge, "url", redactedURL(e.remoteWriteURL))
 	}
 	if e.queued <= e.maxBufferSize {
 		return
@@ -224,8 +224,8 @@ func (e *PrometheusExporter) boundQueueLocked() {
 	}
 	e.queue = kept
 	if dropped > 0 {
-		log.Printf("[metrics] ERROR: export queue exceeded %d samples; dropping the %d oldest awaiting write to bound memory use -- remote write at %s has been failing",
-			e.maxBufferSize, dropped, e.remoteWriteURL)
+		slog.Error("Export queue is full; dropping the oldest samples",
+			"samples", dropped, "max_samples", e.maxBufferSize, "url", redactedURL(e.remoteWriteURL))
 	}
 }
 
@@ -383,13 +383,13 @@ func (e *PrometheusExporter) partition(heads map[string]sentPoint, samples []*Sa
 
 	if repaired > 0 {
 		e.counts.repaired.Add(float64(repaired))
-		log.Printf("[metrics] %d of %d sample(s) in this batch arrived out of order for their series and were sorted before sending; something upstream is producing one series' readings out of order",
-			repaired, len(samples))
+		slog.Warn("Sorted samples that arrived out of order for their series",
+			"samples", repaired, "batch", len(samples))
 	}
 	if len(refused) > 0 {
 		e.counts.outOfOrder.Add(float64(len(refused)))
-		log.Printf("[metrics] ERROR: %d of %d sample(s) conflict with a reading already accepted for their series by %s, or with another in this same batch; sending the other %d rather than losing them with these",
-			len(refused), len(samples), e.remoteWriteURL, len(sendable))
+		slog.Error("Dropping samples that conflict with another reading of their series",
+			"samples", len(refused), "batch", len(samples), "url", redactedURL(e.remoteWriteURL))
 	}
 	return sendable, refused
 }
@@ -427,8 +427,8 @@ func (e *PrometheusExporter) recordSent(heads map[string]sentPoint, samples []*S
 	for _, sample := range samples {
 		// Bound checked per sample, since one Export can carry a whole poll; the map is cleared when full.
 		if len(heads) >= maxTrackedSeries {
-			log.Printf("[metrics] ordering check tracked %d series, at the %d bound; starting over",
-				len(heads), maxTrackedSeries)
+			slog.Info("Ordering check reached its series limit; starting over",
+				"series", len(heads), "max_series", maxTrackedSeries)
 			clear(heads)
 		}
 
@@ -484,8 +484,8 @@ func (e *PrometheusExporter) giveUp() {
 	e.queueMu.Unlock()
 
 	if left > 0 {
-		log.Printf("[metrics] shutting down with %d sample(s) unwritten: %s did not keep up within %s",
-			left, e.remoteWriteURL, shutdownBudget)
+		slog.Error("Shutting down with samples unwritten",
+			"samples", left, "url", redactedURL(e.remoteWriteURL), "budget", shutdownBudget)
 	}
 }
 
@@ -499,8 +499,8 @@ func (e *PrometheusExporter) keepWhatLanded(batch *pending, delivered int) {
 	e.published.record(batch.samples[:delivered])
 	batch.samples = batch.samples[delivered:]
 
-	log.Printf("[metrics] %d of this batch's samples were accepted before %s failed; only the remaining %d are still owed",
-		delivered, e.remoteWriteURL, len(batch.samples))
+	slog.Warn("Part of a batch was accepted before the write failed",
+		"accepted", delivered, "remaining", len(batch.samples), "url", redactedURL(e.remoteWriteURL))
 }
 
 // writeCatalog sends a catalog the sender has taken and answers its waiter. The
@@ -602,8 +602,8 @@ func (e *PrometheusExporter) drain() {
 			_ = e.discardLocked(len(batch.samples), dropRejected, 0)
 			e.queueMu.Unlock()
 
-			log.Printf("[metrics] ERROR: discarding %d sample(s) %s refused for a reason that cannot be retried: %v",
-				len(batch.samples), e.remoteWriteURL, err)
+			slog.Error("Discarding samples the endpoint refused for good",
+				"samples", len(batch.samples), "error", loggedError(err))
 			e.recordFailure(len(batch.samples), err)
 			batch.finish(err)
 			continue
@@ -620,7 +620,7 @@ func (e *PrometheusExporter) drain() {
 		e.recordFailure(len(batch.samples), err)
 		batch.finish(err)
 		if released > 0 {
-			log.Printf("[metrics] %d caller(s) waiting behind the refused batch were told it failed", released)
+			slog.Warn("Callers waiting behind the refused batch were told it failed", "callers", released)
 		}
 		return
 	}

@@ -3,10 +3,13 @@ package metrics
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -511,12 +514,12 @@ func (e *PrometheusExporter) recordSuccess(sampleCount int) {
 	e.counts.exports.WithLabelValues(exportSuccess).Inc()
 
 	if failures > 0 || wasStalled {
-		log.Printf("[metrics] flush recovered: successfully flushed %d samples to %s after %d consecutive failure(s)",
-			sampleCount, e.remoteWriteURL, failures)
+		slog.Info("Metrics flush recovered",
+			"samples", sampleCount, "url", redactedURL(e.remoteWriteURL), "failures", failures)
 		return
 	}
 
-	log.Printf("[metrics] flushed %d samples to %s", sampleCount, e.remoteWriteURL)
+	slog.Debug("Flushed metrics", "samples", sampleCount, "url", redactedURL(e.remoteWriteURL))
 }
 
 // recordFailure updates health signals after a failed flush and logs it; the caller decides whether the batch is retried.
@@ -525,8 +528,34 @@ func (e *PrometheusExporter) recordFailure(sampleCount int, cause error) {
 	exportConsecutiveFailures.Set(float64(failures))
 	e.counts.exports.WithLabelValues(exportError).Inc()
 
-	log.Printf("[metrics] ERROR: flush failed (%d consecutive failure(s), %d samples buffered for retry): %v",
-		failures, sampleCount, cause)
+	slog.Warn("Metrics flush failed", "failures", failures, "samples", sampleCount, "error", loggedError(cause))
+}
+
+// redactedURL is raw as a log line shows it: without a password.
+func redactedURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(invalid URL)"
+	}
+	return u.Redacted()
+}
+
+// loggedError is the text of a write error as a log line shows it: without the
+// endpoint's response body and without a password in the URL.
+func loggedError(err error) string {
+	var refused *RemoteWriteError
+	if errors.As(err, &refused) {
+		return fmt.Sprintf("metrics: remote write to %s failed with status %d", redactedURL(refused.URL), refused.StatusCode)
+	}
+	var unsent *SendError
+	if errors.As(err, &unsent) {
+		return (&SendError{URL: redactedURL(unsent.URL), Cause: unsent.Cause}).Error()
+	}
+	var invalid *RequestError
+	if errors.As(err, &invalid) {
+		return "metrics: failed to create remote write request to " + redactedURL(invalid.URL)
+	}
+	return err.Error()
 }
 
 // counters are the counters one exporter increments; tests may hold their own set.
@@ -712,8 +741,9 @@ func (e *PrometheusExporter) checkStall() {
 	bufferedNow := len(e.buffer)
 	e.bufferLock.Unlock()
 
-	log.Printf("[metrics] ERROR: metrics export appears STALLED -- no successful flush to %s in %s (buffered samples: %d, consecutive failures: %d). Samples are still being submitted for export; investigate the exporter and remote-write endpoint.",
-		e.remoteWriteURL, since.Round(time.Second), bufferedNow, e.consecutiveFailures.Load())
+	slog.Error("Metrics export appears STALLED: samples are submitted but no flush succeeds",
+		"url", redactedURL(e.remoteWriteURL), "since", since.Round(time.Second),
+		"buffered", bufferedNow, "failures", e.consecutiveFailures.Load())
 }
 
 // Close closes the exporter and releases resources
@@ -746,8 +776,8 @@ func (e *PrometheusExporter) Close() error {
 	select {
 	case <-stopped:
 	case <-time.After(shutdownBudget):
-		log.Printf("[metrics] shutdown budget of %s expired with a remote write to %s still in flight; canceling it",
-			shutdownBudget, e.remoteWriteURL)
+		slog.Warn("Shutdown budget expired with a remote write in flight; canceling it",
+			"budget", shutdownBudget, "url", redactedURL(e.remoteWriteURL))
 		e.cancelSend()
 		<-stopped
 	}

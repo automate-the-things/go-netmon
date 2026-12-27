@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -174,13 +175,16 @@ func (s *Storage) ListDevices(ctx context.Context) ([]Device, error) {
 	// Iteration has finished; a close error cannot change the rows already read.
 	defer func() { _ = iter.Close() }()
 
+	var unreadable []string
 	for iter.First(); iter.Valid(); iter.Next() {
 		var d Device
 		if err := json.Unmarshal(iter.Value(), &d); err != nil {
-			continue // Skip invalid entries
+			unreadable = append(unreadable, string(iter.Key()))
+			continue
 		}
 		devices = append(devices, d)
 	}
+	warnUnreadable("device", unreadable)
 
 	if err := iter.Error(); err != nil {
 		return nil, fmt.Errorf("iterator error: %w", err)
@@ -188,6 +192,16 @@ func (s *Storage) ListDevices(ctx context.Context) ([]Device, error) {
 
 	sortByName(devices, deviceName)
 	return devices, nil
+}
+
+// warnUnreadable logs the keys of the records a list left out because they do
+// not decode. The decode error stays out of the log: it can quote the record,
+// and a device record holds credentials.
+func warnUnreadable(kind string, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	slog.Warn("Left out records that cannot be decoded", "kind", kind, "count", len(keys), "keys", keys)
 }
 
 // UpdateDevice updates an existing device

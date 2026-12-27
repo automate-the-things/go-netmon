@@ -19,7 +19,8 @@ netmon-backup restore --from DIR [--apply] [flags]
 ```
 
 The exit status is 0 on success, 130 when interrupted, and 1 otherwise,
-including for a restore without `--apply`. Every command needs the compose file to
+including for a restore without `--apply` and for a complete backup whose
+services are down or not verified after the restart. Every command needs the compose file to
 exist, `verify` included.
 
 ## Global flags

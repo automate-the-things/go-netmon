@@ -1,5 +1,8 @@
 ### Fixed
 
+- **web-ui**: Closing a dashboard no longer makes another open one miss a live update or get it twice. ([#36](../../issues/36))
+- **web-ui**: A device, MIB or profile record that cannot be decoded is still left out of its list, and the log now has a warning with its key. ([#36](../../issues/36))
+- **web-ui**: Deleting a MIB or a profile now removes all of it or nothing. A failure part way used to leave some of its name and assignments behind. ([#36](../../issues/36))
 - **web-ui**: Dashboards get their panel names and units back as soon as Prometheus answers. When the first read of the metric catalog failed, they stayed without them for up to 5 minutes. ([#36](../../issues/36))
 - **web-ui**: The web UI store now frees its block cache when it is closed and when opening it fails. ([#36](../../issues/36))
 - **web-ui**: Deleting a MIB or a profile now fails, and deletes nothing, when its assignments cannot be read. It used to report success and could leave them behind. ([#36](../../issues/36))

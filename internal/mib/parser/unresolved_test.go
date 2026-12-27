@@ -113,6 +113,31 @@ func TestAModuleParsedBeforeItsDependencyRecoversOnRetry(t *testing.T) {
 	}
 }
 
+// TestRetryReadsTheFileTheModuleCameFrom: the retry finds a module again whose
+// file is not called after it.
+func TestRetryReadsTheFileTheModuleCameFrom(t *testing.T) {
+	dir := t.TempDir()
+	p := New(standardMIBs(t), dir)
+	if err := p.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(p.Close)
+
+	info, err := p.LoadModuleFromFile(writeModule(t, dir, "leaf-alias", leafModule))
+	if err != nil {
+		t.Fatalf("load the leaf: %v", err)
+	}
+	writeModule(t, dir, "TEST-ROOT-SMI", rootModule)
+
+	objects, _, err := p.ParseModuleWithReport(info.Name)
+	if err != nil {
+		t.Fatalf("parse the leaf after its dependency arrived: %v", err)
+	}
+	if len(objects) == 0 {
+		t.Error("the leaf still resolved nothing")
+	}
+}
+
 // TestAnObjectWithNoOIDIsNotStored is the other half: whatever the cause, a
 // record the poller can never ask for must not be returned as an object.
 func TestAnObjectWithNoOIDIsNotStored(t *testing.T) {
