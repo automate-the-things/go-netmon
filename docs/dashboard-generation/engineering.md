@@ -1,6 +1,6 @@
 # Dashboard generation engineering
 
-> **Status: NORMATIVE** · Scope: `internal/webui/api`, `internal/grafana`, `cmd/mib-importer` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `internal/webui/api`, `internal/grafana`, `cmd/mib-importer` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Web UI dashboard
@@ -64,9 +64,11 @@ and the labels that name and index its series.
 | --- | --- | --- |
 | Counter | Time series | `rate(snmp_<Object>{device=~"$device"}[5m])` |
 | Gauge | Stat | `snmp_<Object>{device=~"$device"}`, instant |
-| Gauge whose unit or name has `percent`, `utilization` or `usage` | Gauge, 0 to 100, thresholds at 80 and 90 | As above |
-| String | Table | As above |
-| Other | Stat | As above |
+| Any object but a counter whose unit has `percent`, or whose name has `percent`, `utilization` or `usage` | Gauge, 0 to 100, thresholds at 80 and 90 | As above |
+| String | Table | As above. It returns no data, because the poller publishes text as `snmp_<object>_info` |
+| Other | Stat | As for a gauge |
+
+`TimeTicks` counts as a counter, here and in table columns.
 
 A counter whose name has `octet`, `byte`, `hcin` or `hcout` is multiplied by 8,
 to give bits per second.
@@ -82,18 +84,55 @@ to give bits per second.
 - Every column query adds `ifname=~"$interface"`. A table without that label
   shows data only while the variable is **All**.
 - The legend is `{{device}} - {{ifname}} [{{ifindex}}]`.
+- The rate of a column is multiplied by 8 under the same name rule as a scalar, but
+  only when its type is a counter. A column taken as a counter by its name alone is
+  not multiplied.
 - A column whose table is unknown is left out.
 
 ### Dashboard
 
 - The UID is the module name in lower case, with `_` and spaces as `-`.
 - The title is the module and its description, cut to 100 characters.
-- The tags are `snmp`, `mib` and the module.
+- The tags are `snmp`, `mib` and the module in lower case.
 - `device` and `interface` are variables that take several values or **All**.
-  `interface` exists only when the module has table columns.
+  `interface` exists only when the module has table columns. They list the values
+  of the `device` and `ifname` labels in Prometheus.
 - Panels are 12 wide and 8 high, scalars first. The order of tables is not fixed.
 - The range is the last 6 hours, refreshed every 30 seconds.
 - Units come from the object's UNITS clause, and otherwise from its name.
+
+### Template package
+
+`internal/grafana/template` turns a `Spec` into a dashboard. A `Spec` holds the
+module, panels, variables, title, description and tags.
+
+| Property | Value |
+| --- | --- |
+| Schema version | 39 |
+| Time zone | The browser's |
+| Editable | Yes |
+| `device` variable | Added when the spec has none, as `label_values(snmp_up, device)`. The builder always sets its own. |
+
+`Engine.Validate` refuses a dashboard:
+
+- without a UID, title, schema version, templating section or time range
+- with a panel that has no type or grid position, or an ID that is below 1 or
+  used twice
+- with a panel outside the 24 columns, or less than 1 wide or high
+- with a variable that has no name or a name used twice
+
+`Writer` writes to one directory:
+
+| Method | Does |
+| --- | --- |
+| `Write` | Validates a dashboard, creates the directory and writes the file |
+| `WriteSpec` | Converts a spec and writes it |
+| `WriteAllSpecs` | Writes each spec to its module's name in lower case, with `_` as `-` |
+| `Clean` | Removes every `.json` file except `index.json` |
+| `GenerateIndex`, `GenerateIndexFromSpecs` | Write `index.json` |
+| `ListDashboards`, `LoadIndex` | Read what is there |
+
+`Clean` with a directory makes it the output directory for later calls too.
 
 ### Prometheus filter
 
@@ -105,7 +144,10 @@ and uses every pollable object. The poller's endpoint does not filter.
 
 `POST /api/dashboards/generate` on the poller generates every module and
 overwrites what is there. It writes to `DASHBOARD_PATH`, by default
-`/app/dashboards`. See the [HTTP API reference](../api/api.md).
+`/app/dashboards`. It does not remove files of modules that are gone. It writes
+`if-mib.json` where the command writes `IF-MIB.json`; both carry the same UID, so one
+directory must not hold both. `generate-all --overwrite` clears the directory
+first. See the [HTTP API reference](../api/api.md).
 
 ### Provisioning
 
@@ -128,4 +170,6 @@ Metric names follow [metric naming](../metrics/engineering.md).
 | --- | --- |
 | `make test-webui-api` | Panels, tables, coverage and the catalog cache |
 | `make test-grafana` | Builder and file writer |
-| `make test-mib-importer` | The `dashboard` command |
+| `make test-grafana-template` | File writer and validation only |
+| `make coverage-grafana-template` | The same, with a coverage report |
+| `go test ./cmd/mib-importer/...` | The `dashboard` command |
