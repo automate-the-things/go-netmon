@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,6 +15,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -85,7 +85,23 @@ type Server struct {
 	// bulk of a cold start and runs with nothing listening, so it is the one
 	// stretch where a service has to be able to say it is still working.
 	startupProgress mib.LoadProgress
+
+	// shutdownTimeout bounds how long Serve takes to end; zero means
+	// defaultShutdownTimeout.
+	shutdownTimeout time.Duration
+
+	// refreshes counts the running RefreshCatalog calls. A MIB import leaves
+	// one behind its response, so Serve cancels refreshCtx and waits for them.
+	// refreshMu guards the other two; refreshCtx is nil until first used.
+	refreshMu     sync.Mutex
+	refreshCtx    context.Context
+	stopRefreshes context.CancelFunc
+	refreshes     sync.WaitGroup
 }
+
+// defaultShutdownTimeout is how long the running requests and the background
+// work get to end once the server stops.
+const defaultShutdownTimeout = 5 * time.Second
 
 // MIBLoader provides MIB loading capabilities
 type MIBLoader interface {
@@ -286,11 +302,44 @@ func (s *Server) Alarms() *alarm.Evaluator { return s.alarms }
 //
 // Called when something has changed what it can describe -- a MIB imported,
 // reimported or deleted -- so the next dashboard describes the metrics that
-// module produces instead of waiting out the refresh interval.
+// module produces instead of waiting out the refresh interval. It does nothing
+// once Serve has begun to end.
 func (s *Server) RefreshCatalog(ctx context.Context) {
-	if s.catalog != nil {
-		s.catalog.Refresh(ctx)
+	if s.catalog == nil {
+		return
 	}
+
+	s.refreshMu.Lock()
+	stopping := s.refreshLifetime()
+	if stopping.Err() != nil {
+		s.refreshMu.Unlock()
+		return
+	}
+	s.refreshes.Add(1)
+	s.refreshMu.Unlock()
+	defer s.refreshes.Done()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(stopping, cancel)()
+	s.catalog.Refresh(ctx)
+}
+
+// refreshLifetime is the context that ends every catalog refresh. The caller
+// holds refreshMu.
+func (s *Server) refreshLifetime() context.Context {
+	if s.refreshCtx == nil {
+		s.refreshCtx, s.stopRefreshes = context.WithCancel(context.Background())
+	}
+	return s.refreshCtx
+}
+
+// endRefreshes cancels the running catalog refreshes and refuses new ones.
+func (s *Server) endRefreshes() {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	s.refreshLifetime()
+	s.stopRefreshes()
 }
 
 // RunCatalogRefresh keeps the held metric catalog warm until ctx is done.
@@ -457,14 +506,27 @@ func (s *Server) Listen(ctx context.Context, addr string) (net.Listener, error) 
 // Serve serves the API on an already-bound listener until ctx is canceled.
 //
 // It returns only after the shutdown has: the requests running at that moment
-// are answered, or the shutdown deadline has passed. A caller may therefore
-// close the storage as soon as Serve returns.
+// are answered and the WebSocket hub and the catalog refreshes have ended, or
+// the shutdown deadline has passed, which the log then says. A caller may
+// therefore close the storage and the log file as soon as Serve returns. A
+// listener that fails ends the server the same way.
 //
 // The shutdown below closes the listener, so a caller that hands one over must
 // not close it itself.
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
+	timeout := s.shutdownTimeout
+	if timeout <= 0 {
+		timeout = defaultShutdownTimeout
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+
 	// Start the WebSocket hub
-	go s.hub.Run(ctx)
+	hubEnded := make(chan struct{})
+	go func() {
+		defer close(hubEnded)
+		s.hub.Run(ctx)
+	}()
 
 	server := newHTTPServer(listener.Addr().String(), s.router)
 
@@ -476,7 +538,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	go func() {
 		defer close(drained)
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			log.Printf("Web UI server shutdown: %v", err)
@@ -484,9 +546,30 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	}()
 
 	err := server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) {
-		// Serve returns as soon as Shutdown is called, not when it is done.
-		<-drained
+
+	// Serve returns as soon as Shutdown is called, not when it is done, or
+	// because the listener failed. Everything below shares one deadline.
+	stop()
+	s.endRefreshes()
+	expired := time.After(timeout)
+
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		<-hubEnded
+		s.refreshes.Wait()
+	}()
+
+	<-drained
+	select {
+	case <-ended:
+		return err
+	default:
+	}
+	select {
+	case <-ended:
+	case <-expired:
+		log.Printf("Web UI server shutdown: background work still running after %s", timeout)
 	}
 	return err
 }
