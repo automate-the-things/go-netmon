@@ -1,6 +1,9 @@
 package client
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
 
 // APIError reports a non-2xx response from the management API.
 type APIError struct {
@@ -8,6 +11,23 @@ type APIError struct {
 	Method     string
 	Path       string
 	Body       string
+}
+
+// maxErrorBody bounds the response body an APIError carries: a misrouted
+// request can return a whole HTML page.
+const maxErrorBody = 2048
+
+// newAPIError builds the error a non-2xx response becomes.
+func newAPIError(status int, method, path string, body []byte) *APIError {
+	if len(body) > maxErrorBody {
+		body = body[:maxErrorBody]
+	}
+	return &APIError{
+		StatusCode: status,
+		Method:     method,
+		Path:       path,
+		Body:       strings.TrimSpace(string(body)),
+	}
 }
 
 func (e *APIError) Error() string {
@@ -127,8 +147,8 @@ func (e *AmbiguousNameError) Error() string {
 		strconv.Quote(e.Name) + "; use the numeric ID"
 }
 
-// statusText maps the handful of status codes this API returns to text,
-// avoiding a dependency on net/http from error formatting.
+// statusText maps the handful of status codes this API returns to text.
+// Any other code has none.
 func statusText(code int) string {
 	switch code {
 	case 400:
