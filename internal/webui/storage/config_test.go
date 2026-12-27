@@ -67,7 +67,7 @@ func seedConfig(t *testing.T, store *Storage) {
 
 	interval := 45
 	router := &Device{
-		Name: "core-01", Address: "192.0.2.252", SNMPVersion: "2c",
+		Name: "core-01", Address: "192.0.2.252", SNMPVersion: pollableVersion,
 		Community: "public", Port: 161, PollInterval: &interval,
 	}
 	if err := store.CreateDevice(ctx, router); err != nil {
@@ -81,7 +81,7 @@ func seedConfig(t *testing.T, store *Storage) {
 		t.Fatalf("AssignMIBToDevice: %v", err)
 	}
 
-	bastion := &Device{Name: "bastion", Address: "192.0.2.14", SNMPVersion: "v2c", Port: 1161}
+	bastion := &Device{Name: "bastion", Address: "192.0.2.14", SNMPVersion: pollableVersionV, Port: 1161}
 	if err := store.CreateDevice(ctx, bastion); err != nil {
 		t.Fatalf("CreateDevice(bastion): %v", err)
 	}
@@ -129,9 +129,9 @@ func TestExportConfigCarriesEveryConfiguredThing(t *testing.T) {
 
 	interval := 45
 	wantDevices := []ConfigDevice{
-		{Name: "bastion", Address: "192.0.2.14", Port: 1161, SNMPVersion: "v2c"},
+		{Name: "bastion", Address: "192.0.2.14", Port: 1161, SNMPVersion: pollableVersionV},
 		{
-			Name: "core-01", Address: "192.0.2.252", Port: 161, SNMPVersion: "2c",
+			Name: "core-01", Address: "192.0.2.252", Port: 161, SNMPVersion: pollableVersion,
 			Community: "public", PollInterval: &interval,
 			Profiles: []string{"core"},
 			MIBs: []ConfigAssignment{{
@@ -295,6 +295,82 @@ func TestImportConfigKeepsIdentityOfSurvivingRecords(t *testing.T) {
 	}
 }
 
+// v3Fixture is an SNMPv3 device with all five credential fields set.
+func v3Fixture() *Device {
+	return &Device{
+		Name: "edge-v3", Address: "192.0.2.77", SNMPVersion: "v3", Port: 161,
+		Username: "monitor", AuthProtocol: "SHA256", AuthPassword: "auth-fixture-1",
+		PrivProtocol: "AES", PrivPassword: "priv-fixture-1",
+	}
+}
+
+// checkV3Credentials compares the five credential fields, naming a field that
+// differs without printing its value.
+func checkV3Credentials(t *testing.T, got, want *Device) {
+	t.Helper()
+	for _, field := range []struct{ name, got, want string }{
+		{"username", got.Username, want.Username},
+		{"auth_protocol", got.AuthProtocol, want.AuthProtocol},
+		{"auth_password", got.AuthPassword, want.AuthPassword},
+		{"priv_protocol", got.PrivProtocol, want.PrivProtocol},
+		{"priv_password", got.PrivPassword, want.PrivPassword},
+	} {
+		if field.got != field.want {
+			t.Errorf("%s of %s is not the expected value (empty: got %t, want %t)",
+				field.name, got.Name, field.got == "", field.want == "")
+		}
+	}
+}
+
+// importDeviceEdit exports the store, edits one device of the document and
+// imports the result.
+func importDeviceEdit(t *testing.T, store *Storage, name string, edit func(*ConfigDevice)) {
+	t.Helper()
+	doc := exportConfig(t, store, ConfigExportOptions{})
+	for i := range doc.Devices {
+		if doc.Devices[i].Name == name {
+			edit(&doc.Devices[i])
+		}
+	}
+	plan, err := store.ImportConfig(context.Background(), doc)
+	if err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+	if !plan.Changed() {
+		t.Fatal("the import changed nothing, so it proves nothing")
+	}
+}
+
+func TestImportConfigKeepsSNMPv3Credentials(t *testing.T) {
+	tests := []struct {
+		name   string
+		device string
+		edit   func(*ConfigDevice)
+	}{
+		{"another device changes", "core-01", func(d *ConfigDevice) { d.Address = "192.0.2.253" }},
+		{"the device itself changes", "edge-v3", func(d *ConfigDevice) { d.Address = "192.0.2.78" }},
+		{"the version is spelled differently", "edge-v3", func(d *ConfigDevice) { d.SNMPVersion = "3" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, cleanup := setupTestDB(t)
+			defer cleanup()
+			seedConfig(t, store)
+			if err := store.CreateDevice(t.Context(), v3Fixture()); err != nil {
+				t.Fatalf("CreateDevice: %v", err)
+			}
+
+			importDeviceEdit(t, store, tt.device, tt.edit)
+
+			after, err := store.GetDeviceByName(t.Context(), "edge-v3")
+			if err != nil {
+				t.Fatalf("GetDeviceByName: %v", err)
+			}
+			checkV3Credentials(t, after, v3Fixture())
+		})
+	}
+}
+
 func TestImportConfigOfItsOwnExportChangesNothing(t *testing.T) {
 	store, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -348,7 +424,7 @@ func TestPlanImportConfigReportsAddUpdateAndDelete(t *testing.T) {
 	doc := exportConfig(t, store, ConfigExportOptions{})
 	doc.Devices = editDevices(doc.Devices)
 	doc.Devices = append(doc.Devices, ConfigDevice{
-		Name: "newswitch", Address: "192.0.2.9", SNMPVersion: "2c", Port: 161,
+		Name: "newswitch", Address: "192.0.2.9", SNMPVersion: pollableVersion, Port: 161,
 	})
 
 	plan, err := store.PlanImportConfig(context.Background(), doc, nil)
@@ -609,17 +685,44 @@ func TestValidateConfigRejectsAMissingDocument(t *testing.T) {
 	}
 }
 
-func TestValidateConfigAcceptsEveryStoredSNMPVersionSpelling(t *testing.T) {
-	for _, version := range []string{"1", "v1", "2c", "V2C", "3", "v3"} {
-		doc := &Config{
-			SchemaVersion: ConfigSchemaVersion,
-			Devices: []ConfigDevice{
-				{Name: "d", Address: "192.0.2.1", Port: 161, SNMPVersion: version},
-			},
+func TestImportConfigStoresTheNormalizedSNMPVersion(t *testing.T) {
+	checkImportNormalizesVersions(t, map[string]string{"\tV3\n": "v3", " 3 ": "3", "v3": "v3"})
+}
+
+// checkImportNormalizesVersions imports one device per key of want, checks that
+// each is stored with the version want gives, and that a second import of the
+// document changes nothing.
+func checkImportNormalizesVersions(t *testing.T, want map[string]string) {
+	t.Helper()
+	store, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	doc := &Config{SchemaVersion: ConfigSchemaVersion}
+	for version := range want {
+		doc.Devices = append(doc.Devices, ConfigDevice{
+			Name: "device " + version, Address: "192.0.2.1", SNMPVersion: version,
+		})
+	}
+	if _, err := store.ImportConfig(t.Context(), doc); err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+
+	for version, stored := range want {
+		device, err := store.GetDeviceByName(t.Context(), "device "+version)
+		if err != nil {
+			t.Fatalf("GetDeviceByName: %v", err)
 		}
-		if err := ValidateConfig(doc); err != nil {
-			t.Errorf("ValidateConfig rejected snmp_version %q: %v", version, err)
+		if device.SNMPVersion != stored {
+			t.Errorf("snmp_version %q was stored as %q, want %q", version, device.SNMPVersion, stored)
 		}
+	}
+
+	plan, err := store.PlanImportConfig(t.Context(), doc, nil)
+	if err != nil {
+		t.Fatalf("PlanImportConfig: %v", err)
+	}
+	if plan.Changed() {
+		t.Error("importing the same document again is not a no-op")
 	}
 }
 
@@ -747,7 +850,7 @@ func TestImportConfigAllocatesIDsAboveEveryIDInUse(t *testing.T) {
 
 	doc := exportConfig(t, store, ConfigExportOptions{})
 	doc.Devices = append(doc.Devices, ConfigDevice{
-		Name: "newswitch", Address: "192.0.2.9", SNMPVersion: "2c",
+		Name: "newswitch", Address: "192.0.2.9", SNMPVersion: pollableVersion,
 	})
 	if _, err := store.ImportConfig(ctx, doc); err != nil {
 		t.Fatalf("ImportConfig: %v", err)
@@ -755,7 +858,7 @@ func TestImportConfigAllocatesIDsAboveEveryIDInUse(t *testing.T) {
 
 	// A device created after the import must not be handed an ID the import
 	// already used, which is what a counter left behind would cause.
-	extra := &Device{Name: "later", Address: "192.0.2.10", SNMPVersion: "2c"}
+	extra := &Device{Name: "later", Address: "192.0.2.10", SNMPVersion: pollableVersion}
 	if err := store.CreateDevice(ctx, extra); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
@@ -784,7 +887,7 @@ func TestImportConfigNormalizesTheDefaultPort(t *testing.T) {
 	doc := &Config{
 		SchemaVersion: ConfigSchemaVersion,
 		Devices: []ConfigDevice{
-			{Name: "bastion", Address: "192.0.2.14", SNMPVersion: "2c"},
+			{Name: "bastion", Address: "192.0.2.14", SNMPVersion: pollableVersion},
 		},
 	}
 	if _, err := store.ImportConfig(ctx, doc); err != nil {
@@ -917,7 +1020,7 @@ func TestPlanImportConfigTreatsPendingModulesAsAvailable(t *testing.T) {
 		SchemaVersion: ConfigSchemaVersion,
 		MIBs:          []ConfigMIB{{Name: "IF-MIB"}},
 		Devices: []ConfigDevice{{
-			Name: "core-01", Address: "192.0.2.1", SNMPVersion: "2c",
+			Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersion,
 			MIBs: []ConfigAssignment{{Module: "IF-MIB", MIBAssignment: MIBAssignment{Enabled: true}}},
 		}},
 	}
@@ -957,7 +1060,7 @@ func TestPlanOrdersDestructiveChangesFirst(t *testing.T) {
 	doc := exportConfig(t, store, ConfigExportOptions{})
 	doc.Devices = editDevices(doc.Devices)
 	doc.Devices = append(doc.Devices, ConfigDevice{
-		Name: "aaa-new", Address: "192.0.2.9", SNMPVersion: "2c",
+		Name: "aaa-new", Address: "192.0.2.9", SNMPVersion: pollableVersion,
 	})
 
 	plan, err := store.PlanImportConfig(context.Background(), doc, nil)

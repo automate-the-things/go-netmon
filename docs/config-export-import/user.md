@@ -37,18 +37,23 @@ that is not in the file is deleted.** MIB modules are never deleted.
 You do not need to import the MIB files first, and you do not need to restart
 anything.
 
-## After an import: re-enter SNMPv3 credentials
+## After an import: SNMPv3 credentials of new devices
 
-The file does not hold SNMPv3 user names or passwords, and an import erases the
-ones already stored for every device it writes. The plan does not warn you. After
-each apply, edit every SNMPv3 device and enter its credentials again. Until you
-do, its polls fail.
+The file does not hold SNMPv3 user names, protocols or passwords. An import keeps
+the ones stored on this instance for a device of the same name. An SNMPv3 device
+that is new to this instance arrives without them, and the plan does not warn you.
+Edit each new SNMPv3 device and enter its credentials. Until you do, its polls
+fail.
+
+A device that the file changes from SNMPv3 to SNMPv1 or v2c loses its stored
+SNMPv3 credentials.
 
 ## Undo an import
 
 An apply saves the previous configuration first and prints where. The file is on
 the web UI host, in `config-backups` beside the web UI database. Import that file
-to go back. It does not hold SNMPv3 credentials.
+to go back. It does not hold SNMPv3 credentials: enter them again for an SNMPv3
+device that the import deleted or changed to SNMPv1 or v2c.
 
 ## When an import is refused
 

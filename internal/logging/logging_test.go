@@ -258,6 +258,48 @@ func TestNewStdoutClosesCleanly(t *testing.T) {
 	}
 }
 
+// TestNewWritesToStandardOutput shows a record reaching standard output, in
+// each format, and a record below the level staying off it.
+func TestNewWritesToStandardOutput(t *testing.T) {
+	for _, format := range []string{"json", "text"} {
+		t.Run(format, func(t *testing.T) {
+			sink, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			t.Cleanup(func() { _ = sink.Close() })
+			stdout := os.Stdout
+			os.Stdout = sink
+			t.Cleanup(func() { os.Stdout = stdout })
+
+			logger, closer, err := New(config.LoggingConfig{Level: "info", Format: format, Output: "stdout"})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			logger.Info("reached stdout", "device", "bastion")
+			logger.Debug("below the level")
+			if closeErr := closer.Close(); closeErr != nil {
+				t.Fatalf("Close: %v", closeErr)
+			}
+
+			content, err := os.ReadFile(sink.Name())
+			if err != nil {
+				t.Fatalf("ReadFile: %v", err)
+			}
+			out := string(content)
+			if !strings.Contains(out, "reached stdout") || !strings.Contains(out, "bastion") {
+				t.Errorf("standard output = %q, want the record", out)
+			}
+			if strings.Contains(out, "below the level") {
+				t.Errorf("standard output = %q, want no debug record at info", out)
+			}
+			if isJSON := json.Valid(bytes.TrimSpace(content)); isJSON != (format == "json") {
+				t.Errorf("standard output %q is JSON = %v at format %q", out, isJSON, format)
+			}
+		})
+	}
+}
+
 func TestNewRejectsBadOutput(t *testing.T) {
 	tests := []struct {
 		name string
