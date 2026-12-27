@@ -108,12 +108,28 @@ object. The web UI chooses its panel types separately, in
 |---|---|
 | `make test-parser` | the package tests |
 | `make test-parser-enhanced` | the classification tests |
-| `make integration-test-parser` | the package tests with the integration tests, which read `mibs/asr1001/` |
+| `make integration-test-parser` | the package tests with the integration tests |
+| `make integration-test-parser-cisco-bgp` | the check that no `CISCO-BGP4-MIB` object has an empty OID |
+| `make integration-test-parser-critical` | the integration test of the critical modules |
 | `make bench-parser` | the benchmarks |
+| `make bench-parser-integration` | the benchmarks with the integration benchmarks |
 | `make coverage-parser` | the coverage report |
+| `make coverage-parser-integration` | the coverage report with the integration tests |
 
-The unit tests read `mibs/standard` from the repository.
-[INTEGRATION_TESTS.md](INTEGRATION_TESTS.md) describes the integration tests.
+The unit tests read `mibs/standard` from the repository, and some read every MIB
+directory. The integration tests have the `integration` build tag and parse real
+modules, among them each one in `mibs/asr1001`, with every MIB directory on the
+search path (`allMIBDirs`). A shorter path does not fail the parse: objects whose
+imports are missing are lost or have no type.
+
+The MIB files are part of the repository, so a missing one fails a test. Tests do
+not skip.
+
+To print the first `CISCO-BGP4-MIB` objects with their main fields:
+
+```bash
+go test -v -tags=integration -run TestIntegration_DetailedOIDDump ./internal/mib/parser/
+```
 
 ## See also
 
