@@ -198,20 +198,17 @@ func exportTarget(path string) (target string, replace bool, err error) {
 		if info.Mode()&fs.ModeSymlink == 0 {
 			return target, info.Mode().IsRegular(), nil
 		}
-		if _, statErr = os.Stat(target); statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-			// The link cannot be followed: opening it gives the error to report.
-			return path, false, nil
-		}
 
 		link, linkErr := os.Readlink(target)
 		if linkErr != nil {
 			return "", false, linkErr
 		}
+		describes := describesItsTarget(dir, link, info.Size())
 		if !filepath.IsAbs(link) {
 			// Not filepath.Join: it would drop a ".." that follows a link.
 			link = dir + link
 		}
-		if !leadToTheSameFile(target, link) {
+		if describes && !leadToTheSameFile(target, link) {
 			return "", false, errExportLink
 		}
 		target = link
@@ -248,6 +245,19 @@ func isRefusedLink(dir, name string) bool {
 		return true
 	}
 	return !leadToTheSameFile(dir, resolved)
+}
+
+// describesItsTarget reports whether a link in dir can be one of /proc, which
+// opens an object and has a text that only describes it. The walk alone follows
+// any other link: a lookup of it would follow the whole chain behind it.
+func describesItsTarget(dir, text string, size int64) bool {
+	if size != int64(len(text)) {
+		// The size of an ordinary link is the length of its text. This also
+		// finds a /proc that is mounted elsewhere.
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	return err != nil || strings.HasPrefix(resolved, "/proc/") || filepath.Base(resolved) == "map_files"
 }
 
 // leadToTheSameFile reports whether link and text, the path its text gives,
@@ -334,7 +344,7 @@ func exportPathError(path string, err error) error {
 		return err
 	}
 	op := pathErr.Op
-	if op == "lstat" {
+	if op == "lstat" || op == "readlink" {
 		op = "open"
 	}
 	return &fs.PathError{Op: op, Path: path, Err: pathErr.Err}
