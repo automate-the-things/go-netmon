@@ -509,13 +509,13 @@ func TestConfigExportRefusesAnExecutableLink(t *testing.T) {
 				}
 				if through == "link" {
 					link := filepath.Join(t.TempDir(), "link")
-					if err := os.Symlink(output, link); err != nil {
+					if err = os.Symlink(output, link); err != nil {
 						t.Fatalf("Symlink: %v", err)
 					}
 					output = link
 				}
 
-				if err := exportTo(t, output); !errors.Is(err, errExportLink) {
+				if err = exportTo(t, output); !errors.Is(err, errExportLink) {
 					t.Errorf("error = %v, want %v", err, errExportLink)
 				}
 				assertFile(t, program, []byte("old"), 0o644)
