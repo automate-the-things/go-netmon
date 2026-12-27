@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // The catalog is cached between reads.
@@ -147,4 +149,140 @@ func TestAFailedFirstReadIsNotHeld(t *testing.T) {
 	if calls != 2 {
 		t.Errorf("Prometheus was asked %d times, want 2", calls)
 	}
+}
+
+// stalledRead is how long a Prometheus that does not answer holds a read: the
+// timeout of the Prometheus client.
+const stalledRead = 10 * time.Second
+
+// stallingOnce fails its first read after stalledRead, and then answers at once.
+func stallingOnce(calls *atomic.Int64) func(context.Context) metricCatalogResult {
+	return func(ctx context.Context) metricCatalogResult {
+		if calls.Add(1) > 1 {
+			return describing("snmp_ifInOctets")
+		}
+		select {
+		case <-time.After(stalledRead):
+		case <-ctx.Done():
+		}
+		return metricCatalogResult{entries: map[string]CatalogEntry{}, readable: false}
+	}
+}
+
+// TestLoadsWaitingOnAFailedFirstReadShareItsResult checks that loads that reach
+// a cold cache together all answer when the one read fails, inside the server's
+// write deadline, and that the next load reads again.
+func TestLoadsWaitingOnAFailedFirstReadShareItsResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int64
+		cache := newCatalogCache(stallingOnce(&calls))
+
+		start := time.Now()
+		var wait sync.WaitGroup
+		for range 5 {
+			wait.Go(func() {
+				if cache.Catalog(t.Context()).readable {
+					t.Error("a load that waited on the failed read was told the catalog is readable")
+				}
+				if elapsed := time.Since(start); elapsed >= ServerWriteTimeout {
+					t.Errorf("a load took %v, past ServerWriteTimeout (%v)", elapsed, ServerWriteTimeout)
+				}
+			})
+		}
+		wait.Wait()
+
+		if got := calls.Load(); got != 1 {
+			t.Errorf("five loads waiting on one failed read made %d reads, want 1", got)
+		}
+
+		if next := cache.Catalog(t.Context()); !next.readable || len(next.entries) != 1 {
+			t.Errorf("the next load: readable = %v, entries = %d, want true and 1",
+				next.readable, len(next.entries))
+		}
+		if got := calls.Load(); got != 2 {
+			t.Errorf("Prometheus was asked %d times after the next load, want 2", got)
+		}
+	})
+}
+
+// TestAClosedRequestDoesNotFailTheLoadsWaitingOnItsRead checks that the read is
+// not canceled with the request that started it.
+func TestAClosedRequestDoesNotFailTheLoadsWaitingOnItsRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := newCatalogCache(func(ctx context.Context) metricCatalogResult {
+			select {
+			case <-time.After(time.Second):
+				return describing("snmp_ifInOctets")
+			case <-ctx.Done():
+				return metricCatalogResult{}
+			}
+		})
+
+		first, closeFirst := context.WithCancel(t.Context())
+		defer closeFirst()
+		var wait sync.WaitGroup
+		wait.Go(func() { cache.Catalog(first) })
+		synctest.Wait()
+		wait.Go(func() {
+			if !cache.Catalog(t.Context()).readable {
+				t.Error("a load failed because another request was closed")
+			}
+		})
+		synctest.Wait()
+		closeFirst()
+		wait.Wait()
+	})
+}
+
+// TestAClosedRequestStopsWaiting checks that a load waiting on another's read
+// returns when its own request ends.
+func TestAClosedRequestStopsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int64
+		cache := newCatalogCache(stallingOnce(&calls))
+
+		var wait sync.WaitGroup
+		wait.Go(func() { cache.Catalog(t.Context()) })
+		synctest.Wait()
+
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if cache.Catalog(ctx).readable {
+			t.Error("a load whose request ended was told the catalog is readable")
+		}
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Errorf("the load returned after %v, want 1s", elapsed)
+		}
+		wait.Wait()
+	})
+}
+
+// TestARefreshDuringAReadMakesItsOwn checks that a refresh does not take the
+// answer of a read that began before it was asked for.
+func TestARefreshDuringAReadMakesItsOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int64
+		cache := newCatalogCache(stallingOnce(&calls))
+
+		var wait sync.WaitGroup
+		wait.Go(func() { cache.Catalog(t.Context()) })
+		synctest.Wait()
+
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		cache.Refresh(canceled)
+		if got := calls.Load(); got != 1 {
+			t.Errorf("a canceled refresh made a read: %d reads, want 1", got)
+		}
+
+		cache.Refresh(t.Context())
+		wait.Wait()
+		if got := calls.Load(); got != 2 {
+			t.Errorf("%d reads after the refresh, want 2", got)
+		}
+		if !cache.Catalog(t.Context()).readable {
+			t.Error("the catalog the refresh read is not held")
+		}
+	})
 }
