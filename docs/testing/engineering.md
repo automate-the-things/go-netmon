@@ -107,7 +107,7 @@ acts on the deployed stack. Use `make integration-down`.
 
 ## Browser specs
 
-`tests/e2e/tests/` holds the Playwright specs for the web UI.
+`test/e2e/tests/` holds the Playwright specs for the web UI.
 
 ```bash
 make e2e-up              # the stack above, a poller, a web UI and seed data

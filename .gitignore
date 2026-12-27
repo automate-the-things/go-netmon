@@ -52,8 +52,8 @@ coverage-*.html
 
 # Node dependencies for the Playwright e2e suite, restored by npm ci.
 node_modules/
-/tests/e2e/test-results/
-/tests/e2e/playwright-report/
+/test/e2e/test-results/
+/test/e2e/playwright-report/
 
 # Scraped vendor support pages: large reference material no test reads. The MIB trees are committed.
 mibs/*/support-list/

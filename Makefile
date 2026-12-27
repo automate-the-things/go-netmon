@@ -37,8 +37,8 @@ GOMOD=$(GOCMD) mod
 GOCOVER=$(GOCMD) tool cover
 
 # Directories holding first-party Go source. Scoped rather than "." so a
-# formatting check does not descend into tests/e2e/node_modules.
-GOFMT_PATHS=cmd internal pkg test
+# formatting check does not descend into test/e2e/node_modules.
+GOFMT_PATHS=cmd internal pkg test/integration
 
 # Build flags. VERSION_LDFLAGS is the one definition of the build stamp: every
 # binary declares main.version, main.gitCommit and main.buildDate, and every
@@ -115,7 +115,7 @@ integration-test-ordering: ## Run the remote-write ordering-disorder reproductio
 test-e2e: ## Run the Playwright browser suite against a running stack (default: make e2e-up's)
 	@./scripts/e2e-target-guard.sh
 	@echo "Running end-to-end browser tests..."
-	@cd tests/e2e && npm ci && npx playwright test
+	@cd test/e2e && npm ci && npx playwright test
 
 # No spec may default to production, or to anything but the disposable e2e
 # stack. Checked before every browser run above, and tested here.
@@ -142,12 +142,12 @@ vuln: ## Scan the code and the linked standard library for known vulnerabilities
 #
 # trivy fs gates on dependency CVEs and leaked secrets, CRITICAL and HIGH,
 # without --ignore-unfixed (that flag belongs to trivy image only). The npm
-# tree under tests/e2e is skipped as installed files; its package-lock.json is
+# tree under test/e2e is skipped as installed files; its package-lock.json is
 # still scanned.
 security: require-trivy vuln ## Scan dependencies, the linked standard library and the tree (govulncheck, trivy fs)
 	@echo "Running trivy fs..."
 	"$(TRIVY)" fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 \
-		--skip-dirs tests/e2e/node_modules .
+		--skip-dirs test/e2e/node_modules .
 
 # --- CI entry points: CI runs these same targets ---
 

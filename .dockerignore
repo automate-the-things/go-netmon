@@ -6,5 +6,5 @@
 /coverage
 /backups
 /vendor
-tests/e2e/node_modules
-tests/e2e/test-results
+test/e2e/node_modules
+test/e2e/test-results
