@@ -121,16 +121,33 @@ func (s *Server) polling() PollingConfig {
 
 // DeviceView is a device as the management API reports it.
 //
-// It is the stored record plus what only the server can work out: the interval
-// the device is really polled at, and anything questionable about the interval
-// it was given. Both are derived on every response rather than stored, so they
-// cannot go stale against a changed global default.
+// It is the stored record without its credentials, plus what only the server can
+// work out: the interval the device is really polled at, and anything
+// questionable about the interval it was given. Both are derived on every
+// response rather than stored, so they cannot go stale against a changed global
+// default.
 //
-// The stored record is embedded, so every field the API has ever returned for a
-// device is still there, at the same name and the same level. The additions are
-// read-only; a client that sends them back is ignored.
+// The fields are listed here rather than taken from storage.Device, so a field
+// added to the stored record is not returned until somebody adds it. What only a
+// response has is read-only; a client that sends it back is ignored.
 type DeviceView struct {
-	storage.Device
+	ID           int64     `json:"id"`
+	Name         string    `json:"name"`
+	Address      string    `json:"address"`
+	SNMPVersion  string    `json:"snmp_version"`
+	Port         int       `json:"port"`
+	CreatedAt    time.Time `json:"created_at"`
+	PollInterval *int      `json:"poll_interval,omitempty"`
+
+	Username     string `json:"username,omitempty"`
+	AuthProtocol string `json:"auth_protocol,omitempty"`
+	PrivProtocol string `json:"priv_protocol,omitempty"`
+
+	// CommunitySet, AuthPasswordSet and PrivPasswordSet state whether the device
+	// has the credential. The credential itself is never returned.
+	CommunitySet    bool `json:"community_set"`
+	AuthPasswordSet bool `json:"auth_password_set"`
+	PrivPasswordSet bool `json:"priv_password_set"`
 
 	// EffectivePollInterval is the interval in seconds this device is polled
 	// at. It equals poll_interval when the device has one and the global
@@ -138,9 +155,9 @@ type DeviceView struct {
 	// "default (60s)" without knowing the server's configuration.
 	EffectivePollInterval int `json:"effective_poll_interval"`
 
-	// Enabled is whether the device is polled, always stated. It shadows the
-	// stored field, which is absent on a device that never said and so could
-	// not be rendered without a client knowing what absent means.
+	// Enabled is whether the device is polled, always stated. The stored field
+	// is absent on a device that never said and so could not be rendered
+	// without a client knowing what absent means.
 	Enabled bool `json:"enabled"`
 
 	// Warnings are configurations the server accepted but an operator should
@@ -151,7 +168,19 @@ type DeviceView struct {
 // newDeviceView describes one device under the given polling settings.
 func newDeviceView(device storage.Device, polling PollingConfig) DeviceView {
 	view := DeviceView{
-		Device:                device,
+		ID:                    device.ID,
+		Name:                  device.Name,
+		Address:               device.Address,
+		SNMPVersion:           device.SNMPVersion,
+		Port:                  device.Port,
+		CreatedAt:             device.CreatedAt,
+		PollInterval:          device.PollInterval,
+		Username:              device.Username,
+		AuthProtocol:          device.AuthProtocol,
+		PrivProtocol:          device.PrivProtocol,
+		CommunitySet:          device.Community != "",
+		AuthPasswordSet:       device.AuthPassword != "",
+		PrivPasswordSet:       device.PrivPassword != "",
 		EffectivePollInterval: polling.Effective(device.PollInterval),
 		Enabled:               storage.EnabledOf(&device),
 	}

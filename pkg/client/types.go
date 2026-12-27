@@ -19,9 +19,21 @@ type Device struct {
 	Name        string    `json:"name"`
 	Address     string    `json:"address"`
 	SNMPVersion string    `json:"snmp_version"`
-	Community   string    `json:"community,omitempty"`
 	Port        int       `json:"port"`
 	CreatedAt   time.Time `json:"created_at"`
+
+	// Community is the credential of a v1 or v2c device. Like AuthPassword and
+	// PrivPassword it is write-only: the server never returns it. On an update,
+	// empty keeps the stored one, except that an update that changes Address or
+	// Port must carry every credential the device uses.
+	Community string `json:"community,omitempty"`
+
+	// CommunitySet, AuthPasswordSet and PrivPasswordSet state whether the device
+	// has the credential. The server computes them on every read and ignores
+	// them on a write.
+	CommunitySet    bool `json:"community_set"`
+	AuthPasswordSet bool `json:"auth_password_set"`
+	PrivPasswordSet bool `json:"priv_password_set"`
 
 	// SNMPv3 credentials. Empty on a v1 or v2c device, which authenticates with
 	// Community instead. A v3 device without a Username is refused by the agent

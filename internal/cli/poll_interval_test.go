@@ -210,7 +210,7 @@ func TestDeviceAddRejectsANegativeInterval(t *testing.T) {
 func TestDeviceUpdateChangesOnlyTheInterval(t *testing.T) {
 	current := client.Device{
 		ID: 7, Name: "core-01", Address: "198.51.100.252",
-		SNMPVersion: "3", Community: "secret", Port: 1161,
+		SNMPVersion: "2c", CommunitySet: true, Port: 1161,
 		EffectivePollInterval: 30,
 	}
 
@@ -238,8 +238,7 @@ func TestDeviceUpdateChangesOnlyTheInterval(t *testing.T) {
 	want := map[string]any{
 		"name":          "core-01",
 		"address":       "198.51.100.252",
-		"snmp_version":  "3",
-		"community":     "secret",
+		"snmp_version":  "2c",
 		"port":          float64(1161),
 		"poll_interval": float64(600),
 	}
@@ -247,6 +246,9 @@ func TestDeviceUpdateChangesOnlyTheInterval(t *testing.T) {
 		if body[key] != value {
 			t.Errorf("%s = %v, want %v (whole body: %v)", key, body[key], value, body)
 		}
+	}
+	if community, sent := body["community"]; sent {
+		t.Errorf("community = %v, want it omitted so that the server keeps it", community)
 	}
 }
 

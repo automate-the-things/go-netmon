@@ -17,13 +17,13 @@ import (
 // testDeviceFixture is the device the fake API serves in most cases.
 func testDeviceFixture() client.Device {
 	return client.Device{
-		ID:          7,
-		Name:        "core-01",
-		Address:     "198.51.100.252",
-		SNMPVersion: "2c",
-		Community:   "public",
-		Port:        161,
-		CreatedAt:   time.Now().Add(-24 * time.Hour),
+		ID:           7,
+		Name:         "core-01",
+		Address:      "198.51.100.252",
+		SNMPVersion:  "2c",
+		CommunitySet: true,
+		Port:         161,
+		CreatedAt:    time.Now().Add(-24 * time.Hour),
 	}
 }
 
