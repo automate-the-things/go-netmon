@@ -186,16 +186,7 @@ func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
 	// Try to get OID metadata
 	oidMeta, err := l.storage.GetOID(entryOID)
 	if err == nil && len(oidMeta.Index) > 0 {
-		// Found it! Extract index types
-		indexTypes := make([]string, len(oidMeta.Index))
-		for i, indexName := range oidMeta.Index {
-			// Try to look up index column type
-			indexOID, lookupErr := l.storage.GetOIDByName(oidMeta.Module, indexName)
-			if lookupErr == nil {
-				indexTypes[i] = indexOID.Type
-			}
-		}
-		return oidMeta.Index, indexTypes
+		return oidMeta.Index, l.indexTypes(oidMeta.Module, oidMeta.Index)
 	}
 
 	// Also try module:name format for entries with empty OIDs
@@ -211,20 +202,23 @@ func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
 			normalizedEntry := strings.TrimPrefix(entryOID, ".")
 
 			if normalizedStored == normalizedEntry {
-				// Extract types
-				indexTypes := make([]string, len(oid.Index))
-				for i, indexName := range oid.Index {
-					indexOID, err := l.storage.GetOIDByName(oid.Module, indexName)
-					if err == nil {
-						indexTypes[i] = indexOID.Type
-					}
-				}
-				return oid.Index, indexTypes
+				return oid.Index, l.indexTypes(oid.Module, oid.Index)
 			}
 		}
 	}
 
 	return nil, nil
+}
+
+// indexTypes returns the MIB type of each index column of a module, empty for one storage does not know.
+func (l *OIDLearner) indexTypes(module string, indexNames []string) []string {
+	types := make([]string, len(indexNames))
+	for i, indexName := range indexNames {
+		if column, err := l.storage.GetOIDByName(module, indexName); err == nil {
+			types[i] = column.Type
+		}
+	}
+	return types
 }
 
 // GetLearnedTable retrieves learned information for a table entry OID.
