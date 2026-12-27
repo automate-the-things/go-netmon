@@ -400,7 +400,7 @@ func TestDashboardGenerateAll_Index(t *testing.T) {
 			if err != nil {
 				t.Fatalf("load the index: %v", err)
 			}
-			var got []string
+			got := make([]string, 0, len(index.Dashboards))
 			for _, entry := range index.Dashboards {
 				got = append(got, entry.UID)
 			}
