@@ -305,6 +305,17 @@ func (s *Storage) DeleteMIB(ctx context.Context, id int64) error {
 		return fmt.Errorf("MIB not found")
 	}
 
+	// Find every assignment before deleting anything, so that a failed read
+	// leaves the MIB in place and the delete can be repeated.
+	devMIBKeys, err := s.joinKeysTo(PrefixDevMIB, id)
+	if err != nil {
+		return fmt.Errorf("failed to find device-MIB associations: %w", err)
+	}
+	profMIBKeys, err := s.joinKeysTo(PrefixProfMIB, id)
+	if err != nil {
+		return fmt.Errorf("failed to find profile-MIB associations: %w", err)
+	}
+
 	// Delete MIB
 	if err := s.deleteKey(key); err != nil {
 		return fmt.Errorf("failed to delete MIB: %w", err)
@@ -317,54 +328,14 @@ func (s *Storage) DeleteMIB(ctx context.Context, id int64) error {
 	}
 
 	// Delete all device-MIB associations
-	// Note: We need to iterate through all device-MIB associations to find ones with this MIB
-	devMIBPrefix := []byte(PrefixDevMIB)
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devMIBPrefix,
-		UpperBound: []byte(PrefixDevMIB + "~"),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create iterator: %w", err)
-	}
-
-	var keysToDelete []string
-	suffix := ":" + formatID(id)
-	for iter.First(); iter.Valid(); iter.Next() {
-		keyStr := string(iter.Key())
-		if strings.HasSuffix(keyStr, suffix) {
-			keysToDelete = append(keysToDelete, keyStr)
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Delete all device-MIB associations
-	for _, k := range keysToDelete {
-		if deleteErr := s.deleteKey([]byte(k)); deleteErr != nil {
-			return fmt.Errorf("failed to delete device-MIB association: %w", deleteErr)
+	for _, k := range devMIBKeys {
+		if err := s.deleteKey([]byte(k)); err != nil {
+			return fmt.Errorf("failed to delete device-MIB association: %w", err)
 		}
 	}
 
 	// Delete all profile-MIB associations
-	profMIBPrefix := []byte(PrefixProfMIB)
-	iter, err = s.db.NewIter(&pebble.IterOptions{
-		LowerBound: profMIBPrefix,
-		UpperBound: []byte(PrefixProfMIB + "~"),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create iterator: %w", err)
-	}
-
-	keysToDelete = nil
-	for iter.First(); iter.Valid(); iter.Next() {
-		keyStr := string(iter.Key())
-		if strings.HasSuffix(keyStr, suffix) {
-			keysToDelete = append(keysToDelete, keyStr)
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Delete all profile-MIB associations
-	for _, k := range keysToDelete {
+	for _, k := range profMIBKeys {
 		if err := s.deleteKey([]byte(k)); err != nil {
 			return fmt.Errorf("failed to delete profile-MIB association: %w", err)
 		}

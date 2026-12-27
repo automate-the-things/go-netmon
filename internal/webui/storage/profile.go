@@ -202,6 +202,19 @@ func (s *Storage) DeleteDeviceProfile(ctx context.Context, id int64) error {
 		return fmt.Errorf("device profile not found")
 	}
 
+	// Find every assignment before deleting anything, so that a failed read
+	// leaves the profile in place and the delete can be repeated.
+	var profMIBKeys []string
+	if err := s.scanKeys(PrefixProfMIB+formatID(id)+":", func(key string) {
+		profMIBKeys = append(profMIBKeys, key)
+	}); err != nil {
+		return fmt.Errorf("failed to find profile-MIB associations: %w", err)
+	}
+	devProfKeys, err := s.joinKeysTo(PrefixDevProf, id)
+	if err != nil {
+		return fmt.Errorf("failed to find device-profile associations: %w", err)
+	}
+
 	// Delete profile
 	if err := s.deleteKey(key); err != nil {
 		return fmt.Errorf("failed to delete device profile: %w", err)
@@ -214,34 +227,14 @@ func (s *Storage) DeleteDeviceProfile(ctx context.Context, id int64) error {
 	}
 
 	// Delete all profile-MIB associations
-	profMIBPrefix := PrefixProfMIB + formatID(id) + ":"
-	if err := s.deletePrefix(profMIBPrefix); err != nil {
-		return fmt.Errorf("failed to delete profile-MIB associations: %w", err)
+	for _, k := range profMIBKeys {
+		if err := s.deleteKey([]byte(k)); err != nil {
+			return fmt.Errorf("failed to delete profile-MIB association: %w", err)
+		}
 	}
 
 	// Delete all device-profile associations
-	// Note: We need to iterate through all device-profile associations to find ones with this profile
-	devProfPrefix := []byte(PrefixDevProf)
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devProfPrefix,
-		UpperBound: []byte(PrefixDevProf + "~"),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create iterator: %w", err)
-	}
-
-	var keysToDelete []string
-	suffix := ":" + formatID(id)
-	for iter.First(); iter.Valid(); iter.Next() {
-		keyStr := string(iter.Key())
-		if strings.HasSuffix(keyStr, suffix) {
-			keysToDelete = append(keysToDelete, keyStr)
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Delete all matching associations
-	for _, k := range keysToDelete {
+	for _, k := range devProfKeys {
 		if err := s.deleteKey([]byte(k)); err != nil {
 			return fmt.Errorf("failed to delete device-profile association: %w", err)
 		}
