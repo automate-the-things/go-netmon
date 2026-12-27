@@ -135,12 +135,6 @@ cached. Do not use such a name for a tag.
 
 A change to a device's tags starts new series for that device.
 
-### Converters without a MIB
-
-`ConvertSNMPResultsToSamples` and `ConvertSNMPResultsWithInterfaceNames` publish
-numeric readings and `snmp_system_info` only. They do not use the friendly-name
-cache.
-
 ## Entity sensors
 
 How physical sensor readings (optical power, temperature, voltage, current, fan

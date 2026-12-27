@@ -227,7 +227,8 @@ func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
 	return nil, nil
 }
 
-// GetLearnedTable retrieves learned information for a table entry OID
+// GetLearnedTable retrieves learned information for a table entry OID.
+// Only tests call it, some of them from other packages.
 func (l *OIDLearner) GetLearnedTable(entryOID string) *LearnedTableInfo {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

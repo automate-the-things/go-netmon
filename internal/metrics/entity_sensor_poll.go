@@ -108,11 +108,6 @@ type pollSensors struct {
 	descrs   map[string]string
 }
 
-// empty reports whether the poll carries nothing worth publishing.
-func (p *pollSensors) empty() bool {
-	return p == nil || (len(p.metadata) == 0 && len(p.names) == 0 && len(p.descrs) == 0)
-}
-
 // entityName returns this poll's entPhysicalName for a sensor, else entPhysicalDescr, else empty.
 func (p *pollSensors) entityName(index string) string {
 	if p == nil {
