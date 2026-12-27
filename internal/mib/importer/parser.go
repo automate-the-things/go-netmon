@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -37,7 +38,7 @@ func ParseSupportListReader(r io.Reader) ([]string, error) {
 	mibs := slices.Sorted(maps.Keys(mibSet))
 
 	if len(mibs) == 0 {
-		return nil, fmt.Errorf("no MIBs found in HTML")
+		return nil, errors.New("no MIBs found in HTML")
 	}
 
 	return mibs, nil

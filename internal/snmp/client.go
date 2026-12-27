@@ -33,7 +33,7 @@ type Client struct {
 // NewClient creates a new SNMP client for a device
 func NewClient(device *config.Device, timeout time.Duration, retries int) (*Client, error) {
 	if device == nil {
-		return nil, fmt.Errorf("device cannot be nil")
+		return nil, ErrNilDevice
 	}
 
 	if err := device.Validate(); err != nil {
@@ -65,7 +65,7 @@ func NewClientWithCredentials(
 	device *config.Device, creds *Credentials, timeout time.Duration, retries int,
 ) (*Client, error) {
 	if device == nil {
-		return nil, fmt.Errorf("device cannot be nil")
+		return nil, ErrNilDevice
 	}
 
 	if err := device.ValidateSealed(creds.hasCommunity()); err != nil {
@@ -238,12 +238,7 @@ func (c *Client) Get(oid string) (*Result, error) {
 		return nil, fmt.Errorf("no results returned for OID %s", oid)
 	}
 
-	return &Result{
-		OID:       result.Variables[0].Name,
-		Type:      result.Variables[0].Type,
-		Value:     result.Variables[0].Value,
-		Timestamp: time.Now(),
-	}, nil
+	return resultFromPDU(result.Variables[0], time.Now()), nil
 }
 
 // GetMultiple performs an SNMP GET for multiple OIDs.
@@ -313,42 +308,7 @@ func getWithSplit(get snmpGetter, oids []string) ([]*Result, error) {
 	results := make([]*Result, 0, len(response.Variables))
 
 	for _, variable := range response.Variables {
-		results = append(results, &Result{
-			OID:       variable.Name,
-			Type:      variable.Type,
-			Value:     variable.Value,
-			Timestamp: timestamp,
-		})
-	}
-
-	return results, nil
-}
-
-// GetBulk performs an SNMP GETBULK operation
-func (c *Client) GetBulk(oids []string, maxRepetitions uint32) ([]*Result, error) {
-	if len(oids) == 0 {
-		return nil, fmt.Errorf("no OIDs provided")
-	}
-
-	var result *gosnmp.SnmpPacket
-	if err := c.call(context.Background(), func() error {
-		var err error
-		result, err = c.conn.GetBulk(oids, 0, maxRepetitions)
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("SNMP GETBULK failed: %w", err)
-	}
-
-	timestamp := time.Now()
-	results := make([]*Result, 0, len(result.Variables))
-
-	for _, variable := range result.Variables {
-		results = append(results, &Result{
-			OID:       variable.Name,
-			Type:      variable.Type,
-			Value:     variable.Value,
-			Timestamp: timestamp,
-		})
+		results = append(results, resultFromPDU(variable, timestamp))
 	}
 
 	return results, nil
@@ -399,39 +359,12 @@ func (c *Client) collectWalk(walk walker, op, rootOID string) ([]*Result, error)
 	return results, nil
 }
 
-// Walk performs an SNMP WALK starting from the given OID
-func (c *Client) Walk(rootOID string, walkFn func(*Result) error) error {
-	return c.call(context.Background(), func() error {
-		return c.streamWalk(c.conn.Walk, "WALK", rootOID, walkFn)
-	})
-}
-
 // bulkWalker returns GETBULK walk, or plain WALK on SNMPv1, and its name.
 func (c *Client) bulkWalker() (walker, string) {
 	if c.conn.Version == gosnmp.Version1 {
 		return c.conn.Walk, "WALK"
 	}
 	return c.conn.BulkWalk, "BULKWALK"
-}
-
-// BulkWalk performs an SNMP BULKWALK (optimized walk using GETBULK), falling
-// back to a plain walk on SNMPv1, which has no GETBULK.
-func (c *Client) BulkWalk(rootOID string, walkFn func(*Result) error) error {
-	return c.call(context.Background(), func() error {
-		walk, op := c.bulkWalker()
-		return c.streamWalk(walk, op, rootOID, walkFn)
-	})
-}
-
-// WalkAll performs an SNMP WALK and returns all results
-func (c *Client) WalkAll(rootOID string) ([]*Result, error) {
-	var results []*Result
-	err := c.call(context.Background(), func() error {
-		var err error
-		results, err = c.collectWalk(c.conn.Walk, "WALK", rootOID)
-		return err
-	})
-	return results, err
 }
 
 // BulkWalkAll performs an SNMP BULKWALK and returns all results, falling back
@@ -505,9 +438,4 @@ func (c *Client) IsConnected() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.conn != nil && c.conn.Conn != nil
-}
-
-// GetDevice returns the device configuration
-func (c *Client) GetDevice() *config.Device {
-	return c.device
 }

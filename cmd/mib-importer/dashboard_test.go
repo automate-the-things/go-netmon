@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -565,8 +566,39 @@ func TestDashboardClean(t *testing.T) {
 }
 
 func TestPrintDashboardUsage(t *testing.T) {
-	// Should not panic
+	out, err := os.Create(filepath.Join(t.TempDir(), "output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+
+	saved := os.Stdout
+	t.Cleanup(func() { os.Stdout = saved })
+	os.Stdout = out
 	printDashboardUsage()
+	os.Stdout = saved
+
+	help, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Every command that queries Prometheus names the flag; clean does not take it.
+	for heading, takesFlag := range map[string]bool{
+		"Generate Options:": true,
+		"List Options:":     true,
+		"Clean Options:":    false,
+	} {
+		_, rest, found := strings.Cut(string(help), heading+"\n")
+		if !found {
+			t.Errorf("the help text has no section %q", heading)
+			continue
+		}
+		section, _, _ := strings.Cut(rest, "\n\n")
+		if got := strings.Contains(section, "--"+prometheusFlag+" "); got != takesFlag {
+			t.Errorf("%q names --%s: %v, want %v\n%s", heading, prometheusFlag, got, takesFlag, section)
+		}
+	}
 }
 
 // notADirectory returns the path of a regular file, for use where a test needs

@@ -25,25 +25,13 @@ func NewPool(timeout time.Duration, retries int) *Pool {
 	}
 }
 
-// GetOrCreate returns an existing client or creates a new one
-func (p *Pool) GetOrCreate(device *config.Device) (*Client, error) {
-	return p.getOrCreate(device, func() (*Client, error) {
-		return NewClient(device, p.timeout, p.retries)
-	})
-}
-
-// GetOrCreateWithCredentials is GetOrCreate for a device whose credentials
-// the caller has sealed and keeps: the pooled client borrows creds, and the
-// caller destroys them once the device is removed from the pool.
+// GetOrCreateWithCredentials returns the pooled client of a device, or creates
+// and connects one. The caller has sealed the device's credentials and keeps
+// them: the pooled client borrows creds, and the caller destroys them once the
+// device is removed from the pool.
 func (p *Pool) GetOrCreateWithCredentials(device *config.Device, creds *Credentials) (*Client, error) {
-	return p.getOrCreate(device, func() (*Client, error) {
-		return NewClientWithCredentials(device, creds, p.timeout, p.retries)
-	})
-}
-
-func (p *Pool) getOrCreate(device *config.Device, newClient func() (*Client, error)) (*Client, error) {
 	if device == nil {
-		return nil, fmt.Errorf("device cannot be nil")
+		return nil, ErrNilDevice
 	}
 
 	// Try to get existing client
@@ -65,7 +53,7 @@ func (p *Pool) getOrCreate(device *config.Device, newClient func() (*Client, err
 	}
 
 	// Create new client
-	created, err := newClient()
+	created, err := NewClientWithCredentials(device, creds, p.timeout, p.retries)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create SNMP client: %w", err)
 	}
@@ -79,15 +67,6 @@ func (p *Pool) getOrCreate(device *config.Device, newClient func() (*Client, err
 	p.clients[device.Name] = created
 
 	return created, nil
-}
-
-// Get returns an existing client without creating a new one
-func (p *Pool) Get(deviceName string) (*Client, bool) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-
-	client, exists := p.clients[deviceName]
-	return client, exists
 }
 
 // Remove removes a client from the pool and closes its connection
@@ -135,19 +114,6 @@ func (p *Pool) Size() int {
 	return len(p.clients)
 }
 
-// GetAll returns all clients in the pool
-func (p *Pool) GetAll() []*Client {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-
-	clients := make([]*Client, 0, len(p.clients))
-	for _, client := range p.clients {
-		clients = append(clients, client)
-	}
-
-	return clients
-}
-
 // HealthCheck performs a health check on all clients
 func (p *Pool) HealthCheck() map[string]error {
 	p.mu.RLock()
@@ -177,21 +143,4 @@ func (p *Pool) HealthCheck() map[string]error {
 
 	wg.Wait()
 	return results
-}
-
-// Refresh reconnects all clients that are not connected
-func (p *Pool) Refresh() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	var lastErr error
-	for name, client := range p.clients {
-		if !client.IsConnected() {
-			if err := client.Connect(); err != nil {
-				lastErr = fmt.Errorf("failed to reconnect client %s: %w", name, err)
-			}
-		}
-	}
-
-	return lastErr
 }
