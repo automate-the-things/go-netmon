@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,19 +27,19 @@ func TestTheSyncSummaryCountsWhatWasAdded(t *testing.T) {
 
 	cfg := &config.Config{}
 	cfg.Global.DefaultPollInterval = 30
-	p := poller.New(cfg, nil)
+	logged := captureLog(t)
+	p := poller.New(cfg, nil, poller.WithLogger(slog.New(slog.NewTextHandler(logged, nil))))
 	defer func() { _ = p.Stop() }()
 
-	logged := captureLog(t)
 	if err := syncConfigurationFromWebUI(context.Background(), p, webui.URL); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
 
 	out := logged.String()
-	if strings.Contains(out, "synchronized 1 devices") {
+	if strings.Contains(out, "added=1") {
 		t.Errorf("the log claims a device that was not added:\n%s", out)
 	}
-	if want := "0 devices added, 1 failed"; !strings.Contains(out, want) {
+	if want := "added=0 failed=1"; !strings.Contains(out, want) {
 		t.Errorf("the log does not say %q:\n%s", want, out)
 	}
 }
