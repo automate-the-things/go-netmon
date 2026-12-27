@@ -1023,8 +1023,6 @@ func TestFailedReimportReloadsTheRecordedFile(t *testing.T) {
 	}
 }
 
-// TestFailedReimportWithoutTheRecordedFile checks an undo that cannot read the
-// recorded module replaces no objects and says so.
 // unresolvedSensorMIB is sensorMIB hanging off a parent no module defines, so
 // none of its objects has an OID.
 var unresolvedSensorMIB = strings.NewReplacer(
@@ -1089,7 +1087,7 @@ func TestCheckUploadedModule(t *testing.T) {
 	writeMIB(t, uploaded, sensorMIB)
 	writeMIB(t, filepath.Join(f.uploadedDir, sensorFile), storedSensorMIB)
 
-	if _, err := loaderParser.LoadUploadedFile(uploaded); err != nil {
+	if _, err := loaderParser.LoadUploadedFile(uploaded, nil); err != nil {
 		t.Fatalf("load the uploaded file: %v", err)
 	}
 	if err := checkUploadedModule(loaderParser, sensorModule, uploaded); err != nil {
@@ -1112,6 +1110,8 @@ func TestCheckUploadedModule(t *testing.T) {
 	}
 }
 
+// TestFailedReimportWithoutTheRecordedFile checks an undo that cannot read the
+// recorded module replaces no objects and says so.
 func TestFailedReimportWithoutTheRecordedFile(t *testing.T) {
 	tests := []struct {
 		name     string
