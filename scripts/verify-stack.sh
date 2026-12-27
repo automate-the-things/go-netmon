@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Capture and compare a deployed stack's served state: configuration must match exactly; metrics report deltas and the oldest sample must not move.
+# Capture and compare a deployed stack's served state: configuration must match exactly, metrics are printed before and after, and the oldest sample must not move forward.
 
 set -euo pipefail
 
@@ -44,10 +44,14 @@ capture_state() {
     local device_state='[]' id
     while read -r id; do
         [ -z "$id" ] && continue
-        local dm dp name
-        dm="$(get "$NETMON_WEBUI_URL/api/devices/$id/mibs")" || dm='{}'
-        dp="$(get "$NETMON_WEBUI_URL/api/devices/$id/profiles")" || dp='{}'
-        name="$(jq -r --argjson i "$id" '[.devices[]? | select(.id == $i) | .name] | first // ""' <<<"$devices")"
+        # A failed request stops the capture. Recorded as an empty answer, it
+        # would hide the loss of the same records after a restore.
+        local dm dp device
+        dm="$(get "$NETMON_WEBUI_URL/api/devices/$id/mibs")" ||
+            die "cannot read the MIBs of device $id"
+        dp="$(get "$NETMON_WEBUI_URL/api/devices/$id/profiles")" ||
+            die "cannot read the profiles of device $id"
+        device="$(jq -c --argjson i "$id" '[.devices[]? | select(.id == $i)] | first' <<<"$devices")"
 
         # Assignment records carry enablement and OID filters. They are part of
         # the configuration a restore has to bring back, so they are captured
@@ -56,22 +60,20 @@ capture_state() {
         while read -r mid; do
             [ -z "$mid" ] && continue
             local rec
-            rec="$(get "$NETMON_WEBUI_URL/api/devices/$id/mibs/$mid/assignment")" || rec='null'
-            assignments="$(jq -c --argjson m "$mid" --argjson r "${rec:-null}" \
+            rec="$(get "$NETMON_WEBUI_URL/api/devices/$id/mibs/$mid/assignment")" ||
+                die "cannot read the assignment of MIB $mid of device $id"
+            assignments="$(jq -c --argjson m "$mid" --argjson r "$rec" \
                 '. + [{mib_id: $m, assignment: $r}]' <<<"$assignments")"
         done < <(jq -r '.direct_mibs[]?.id // empty' <<<"$dm")
 
         device_state="$(jq -c \
-            --arg name "$name" \
+            --argjson device "$device" \
             --argjson all "$(jq -c '[.all_mibs[]?.id] | sort' <<<"$dm")" \
             --argjson direct "$(jq -c '[.direct_mibs[]?.id] | sort' <<<"$dm")" \
             --argjson profiles "$(jq -c '[.profiles[]?.name] | sort' <<<"$dp")" \
             --argjson assignments "$assignments" \
-            --argjson poll "$(jq -r --arg n "$name" \
-                '[.devices[]? | select(.name == $n) | .effective_poll_interval] | first // null' <<<"$devices")" \
-            --arg address "$(jq -r --arg n "$name" \
-                '[.devices[]? | select(.name == $n) | .address] | first // ""' <<<"$devices")" \
-            '. + [{name: $name, address: $address, poll_interval: $poll,
+            '. + [{name: ($device.name // ""), address: ($device.address // ""),
+                   poll_interval: $device.effective_poll_interval,
                    all_mib_ids: $all, direct_mib_ids: $direct,
                    profiles: $profiles, direct_assignments: $assignments}]' <<<"$device_state")"
     done < <(jq -r '.devices[]?.id // empty' <<<"$devices")
@@ -117,20 +119,44 @@ capture_state() {
         --argjson config "$config" \
         --argjson metric_names "$metric_names" \
         --argjson head_series "$head_series" \
+        --argjson window_start "$start" \
         --argjson oldest_sample "$oldest" \
         --argjson up_samples "$samples" \
         '{captured_at: $captured_at,
           config: $config,
           metrics: {distinct_metric_names: $metric_names,
                     head_series: $head_series,
+                    window_start_unix: $window_start,
                     oldest_up_sample_unix: $oldest_sample,
                     up_samples_in_window: $up_samples}}'
 }
 
+# capture_to_file writes a capture to $1. The capture is written beside $1 and
+# moved into place when complete, so a failure leaves an existing file as it was.
+capture_to_file() {
+    local out="$1"
+    [ ! -e "$out" ] || [ -f "$out" ] || die "not a regular file: $out (use - for stdout)"
+    mkdir -p "$(dirname "$out")"
+    capture_tmp="$out.partial.$$"
+    trap 'rm -f -- "${capture_tmp:?}"' EXIT
+    capture_state >"${capture_tmp:?}"
+    mv -f -- "${capture_tmp:?}" "${out:?}"
+    trap - EXIT
+}
+
+# assert_complete_capture refuses a file that is not one whole capture. Two
+# empty files would otherwise compare as equal.
+assert_complete_capture() {
+    [ -f "$1" ] || die "capture not found: $1"
+    jq -es 'length == 1 and (.[0] | (.config | type) == "object" and (.metrics | type) == "object"
+            and (.config | has("devices")) and (.metrics | has("oldest_up_sample_unix")))' \
+        "$1" >/dev/null 2>&1 || die "not a complete capture: $1"
+}
+
 compare_states() {
     local before="$1" after="$2" failed=0
-    [ -f "$before" ] || die "capture not found: $before"
-    [ -f "$after" ] || die "capture not found: $after"
+    assert_complete_capture "$before"
+    assert_complete_capture "$after"
 
     rule
     log "STACK VERIFICATION"
@@ -181,12 +207,22 @@ compare_states() {
     log "    before: $(fmt_unix "$b_old")"
     log "    after:  $(fmt_unix "$a_old")"
 
-    # The oldest retained sample moving forward means metric history was lost.
+    # The oldest sample cannot be older than the start of its capture's window,
+    # which moves with the clock. A capture without a recorded window start gets
+    # it from its capture time and the lookback.
+    local a_start
+    a_start="$(jq --argjson days "$lookback_days" \
+        '.metrics.window_start_unix // ((.captured_at | fromdate) - $days * 86400)' "$after")"
+
+    # Metric history was lost when the oldest sample moved forward by more than
+    # one query step (3600 s) from its old place, or from the start of the later
+    # window when that is newer.
     if [ "$b_old" = "null" ] || [ "$a_old" = "null" ]; then
         log "  metric history: INCONCLUSIVE (no 'up' series in the window)"
         failed=1
-    elif awk -v b="$b_old" -v a="$a_old" 'BEGIN { exit !(a <= b + 3600) }'; then
-        log "  metric history: PRESERVED (oldest sample did not move forward)"
+    elif awk -v b="$b_old" -v a="$a_old" -v s="$a_start" \
+        'BEGIN { limit = (s > b) ? s : b; exit !(a <= limit + 3600) }'; then
+        log "  metric history: PRESERVED (oldest sample is within 3600s of its old place or of the window start)"
     else
         log "  metric history: LOST (oldest sample moved forward by $((a_old - b_old))s)"
         failed=1
@@ -220,8 +256,7 @@ capture)
     if [ "$out" = "-" ]; then
         capture_state
     else
-        mkdir -p "$(dirname "$out")"
-        capture_state >"$out"
+        capture_to_file "$out"
         info "captured stack state -> $out"
     fi
     ;;

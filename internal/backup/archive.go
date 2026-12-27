@@ -10,6 +10,8 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
+	"strings"
 )
 
 // gzipLevel matches gzip -6.
@@ -245,28 +247,73 @@ func ExtractTree(dst *Root, base string, r io.Reader) (int, error) {
 	if err := dst.MkdirAll(base, 0o755); err != nil {
 		return 0, err
 	}
+	if err := makeDirsWritable(dst, base); err != nil {
+		return 0, err
+	}
 	if err := dst.Empty(base); err != nil {
 		return 0, err
 	}
 
 	tr := tar.NewReader(r)
 	entries := 0
+	var dirs dirModes
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return entries, nil
+			return entries, dirs.apply(dst)
 		}
 		if err != nil {
 			return 0, err
 		}
-		if err := extractEntry(dst, base, hdr, tr); err != nil {
+		if err := extractEntry(dst, base, hdr, tr, &dirs); err != nil {
 			return 0, err
 		}
 		entries++
 	}
 }
 
-func extractEntry(dst *Root, base string, hdr *tar.Header, r io.Reader) error {
+// ownerAccess is what the owner of a directory needs to list, fill and empty it.
+const ownerAccess fs.FileMode = 0o700
+
+// makeDirsWritable gives the owner access to every directory below base that
+// lacks it. Without it, emptying a tree that holds a read-only directory stops
+// halfway for anyone but root.
+func makeDirsWritable(dst *Root, base string) error {
+	return dst.walk(base, func(rel string, info fs.FileInfo) error {
+		mode := info.Mode().Perm()
+		if !info.IsDir() || rel == path.Clean(base) || mode&ownerAccess == ownerAccess {
+			return nil
+		}
+		return dst.Chmod(rel, mode|ownerAccess)
+	})
+}
+
+// dirModes holds the directory modes that would block the extraction itself, in
+// the order the archive lists them.
+type dirModes []dirMode
+
+type dirMode struct {
+	name string
+	mode fs.FileMode
+}
+
+// apply sets the held modes, children before the parents that may close them off.
+func (d dirModes) apply(dst *Root) error {
+	d = slices.Clone(d)
+	slices.SortStableFunc(d, func(a, b dirMode) int {
+		return strings.Count(b.name, "/") - strings.Count(a.name, "/")
+	})
+	for _, dir := range d {
+		if err := dst.Chmod(dir.name, dir.mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// extractEntry writes one entry. A directory whose mode denies its owner access
+// is created with that access, and its real mode is added to dirs.
+func extractEntry(dst *Root, base string, hdr *tar.Header, r io.Reader, dirs *dirModes) error {
 	name, err := dst.join(base, path.Clean(hdr.Name))
 	if err != nil {
 		return err
@@ -277,7 +324,10 @@ func extractEntry(dst *Root, base string, hdr *tar.Header, r io.Reader) error {
 		if err := dst.MkdirAll(name, 0o755); err != nil {
 			return err
 		}
-		return dst.Chmod(name, mode)
+		if mode&ownerAccess != ownerAccess {
+			*dirs = append(*dirs, dirMode{name: name, mode: mode})
+		}
+		return dst.Chmod(name, mode|ownerAccess)
 	case tar.TypeReg:
 		if err := dst.MkdirAll(path.Dir(name), 0o755); err != nil {
 			return err
