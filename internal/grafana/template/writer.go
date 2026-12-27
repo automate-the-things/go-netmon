@@ -2,6 +2,7 @@ package template
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,11 +27,11 @@ func NewWriter(outputDir string) *Writer {
 // Write saves dashboard to file
 func (w *Writer) Write(dashboard *Dashboard, filename string) error {
 	if dashboard == nil {
-		return fmt.Errorf("dashboard is nil")
+		return errDashboardNil
 	}
 
 	if filename == "" {
-		return fmt.Errorf("filename is required")
+		return errors.New("filename is required")
 	}
 
 	// Validate dashboard
@@ -63,7 +64,7 @@ func (w *Writer) Write(dashboard *Dashboard, filename string) error {
 // WriteSpec saves a dashboard spec to file
 func (w *Writer) WriteSpec(spec *Spec, filename string) error {
 	if spec == nil {
-		return fmt.Errorf("spec is nil")
+		return errors.New("spec is nil")
 	}
 
 	// Convert spec to dashboard
@@ -139,7 +140,7 @@ func (w *Writer) Clean(dir string) error {
 // GenerateIndex creates catalog JSON
 func (w *Writer) GenerateIndex(dashboards []*Dashboard) error {
 	if len(dashboards) == 0 {
-		return fmt.Errorf("no dashboards provided")
+		return errors.New("no dashboards provided")
 	}
 
 	// Ensure output directory exists

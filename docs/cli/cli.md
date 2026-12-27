@@ -1,6 +1,6 @@
 # netmon CLI
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This page covers every `netmon` command and flag (`cmd/netmon`, `internal/cli`).
@@ -23,8 +23,9 @@ netmon device list
 ```
 
 The default server is `http://localhost:8081`. The web UI service listens on
-`:8080` unless configured otherwise, so set `--server` or `NETMON_SERVER` when
-the two differ.
+`:8080` unless configured otherwise, and `docker-compose.yml` publishes it on
+port 8082. Set `--server` or `NETMON_SERVER` to the address in use, for example
+`http://localhost:8082` for the Compose stack.
 
 ## Global flags
 
@@ -33,11 +34,15 @@ the two differ.
 | `--server` | string | `http://localhost:8081` | Management API URL. Env `NETMON_SERVER` |
 | `--json` | bool | `false` | Write JSON instead of tables |
 | `--refresh` | float | `0` | Redraw every N seconds, minimum 0.1. `0` prints once |
-| `--timeout` | duration | `1m` | Timeout for one API request. `0` is no limit |
+| `--timeout` | duration | `1m` | Time limit for one command. For `mib import` it applies to each file, with `--refresh` to each redraw. `0` is no limit |
 | `-v`, `--version` | bool | | Print the version and exit |
 | `-h`, `--help` | bool | | Help for any command |
 
 `--version` after `device add`, `device update` or `device test` is the SNMP version.
+
+The server has its own limit: it closes a request that takes longer than about 15
+seconds, whatever `--timeout` is. A device walk has 50 seconds and a configuration
+import has 10 minutes.
 
 ## Exit status
 
@@ -169,7 +174,9 @@ netmon device status --refresh 5
 
 `--refresh` redraws a read-only command until Ctrl-C. A failed request prints an
 error in the frame and refreshing continues. With `--json` each refresh writes
-another document and the screen is not cleared. `health` ignores `--refresh`.
+another document, errors go to stderr and the screen is not cleared. `health`,
+`version`, `mib validate` and the commands that change something ignore `--refresh`,
+as do `config export` and `config import`.
 
 ## Listings
 
@@ -188,6 +195,8 @@ A listing that holds rows back says so:
 ```
 showing 50 of 293 objects; use --limit 0 for all
 ```
+
+With `--offset` the line gives the range instead: `showing 51-100 of 293 objects`.
 
 | Command | `--search` matches | Narrowed by |
 |---|---|---|
@@ -227,16 +236,16 @@ the enabled flag or the SNMPv3 user; `--json` does.
 
 ### SNMP flags
 
-| Flag | Default | Notes |
-|---|---|---|
-| `--version` | `2c` | `1`, `2c` or `3` |
-| `--port` | `161` | |
-| `--community` | `public` | SNMPv1 and v2c |
-| `--username` | | SNMPv3 |
-| `--auth-protocol` | | `SHA224`, `SHA256`, `SHA384`, `SHA512`. Non-FIPS poller and web UI builds also accept `SHA` and `MD5` |
-| `--auth-password` | | Env `NETMON_AUTH_PASSWORD` |
-| `--priv-protocol` | | `AES`, `AES192`, `AES256`, `AES192C`, `AES256C`. Non-FIPS builds also accept `DES` |
-| `--priv-password` | | Env `NETMON_PRIV_PASSWORD` |
+| Flag | Type | Default | Notes |
+|---|---|---|---|
+| `--version` | string | `2c` | `1`, `2c` or `3` |
+| `--port` | int | `161` | |
+| `--community` | string | `public` | SNMPv1 and v2c |
+| `--username` | string | | SNMPv3 |
+| `--auth-protocol` | string | | `SHA224`, `SHA256`, `SHA384`, `SHA512`. Non-FIPS poller and web UI builds also accept `SHA` and `MD5` |
+| `--auth-password` | string | | Env `NETMON_AUTH_PASSWORD` |
+| `--priv-protocol` | string | | `AES`, `AES192`, `AES256`, `AES192C`, `AES256C`. Non-FIPS builds also accept `DES` |
+| `--priv-password` | string | | Env `NETMON_PRIV_PASSWORD` |
 
 Prefer the environment variables. Password flags are visible in the process list.
 
@@ -248,12 +257,13 @@ netmon device test --address 198.51.100.11 --community public   # not configured
 netmon device walk router-1 1.3.6.1.2.1.2 --limit 100 --named
 ```
 
-With a device argument, `device test` uses the stored address and credentials.
+With a device argument, `device test` uses the stored address and credentials and
+ignores the address and SNMP flags.
 `--snmp-timeout` is sent but has no effect: the server uses fixed limits.
 
 `device walk` works only on configured devices. The server returns 500 variables
-unless `--limit` is set, at most 20000. A walk longer than about 15 seconds is cut
-off, so narrow the OID on a slow device. See
+unless `--limit` is set, at most 20000. A walk that takes longer than 50
+seconds fails with a timeout, so narrow the OID on a slow device. See
 [walking a device](../snmp-walk/user.md).
 
 ### Poll interval
@@ -311,14 +321,14 @@ uses the profile.
 
 ### Filters
 
-| Flag | Meaning |
-|---|---|
-| `--include-names` | Poll only objects whose name matches |
-| `--exclude-names` | Never poll objects whose name matches |
-| `--include-oids` | Poll only objects whose OID matches |
-| `--exclude-oids` | Never poll objects whose OID matches |
-| `--max-oids` | Most objects the MIB contributes. `0` is no cap |
-| `--clear` | Remove every filter. The enabled flag is kept |
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--include-names` | string, repeatable | none | Poll only objects whose name matches |
+| `--exclude-names` | string, repeatable | none | Never poll objects whose name matches |
+| `--include-oids` | string, repeatable | none | Poll only objects whose OID matches |
+| `--exclude-oids` | string, repeatable | none | Never poll objects whose OID matches |
+| `--max-oids` | int | `0` | Most objects the MIB contributes. `0` is no cap |
+| `--clear` | bool | off | Remove every filter. The enabled flag is kept |
 
 - Patterns are Go regular expressions. Excludes win over includes.
 - Each flag replaces the stored list for its field. Fields not named are kept.
@@ -332,14 +342,18 @@ uses the profile.
 netmon device mib cost router-1 IF-MIB
 ```
 
-A table column costs one series per row. `cost` estimates the total from the
-tables observed on the device. A `~` marks an estimate; a count confirmed by
-Prometheus has none.
+A numeric table column costs one series per row. An enumerated column costs two,
+its value and its text, but the estimate counts one. `cost` estimates the total
+from the tables observed on the device. A `~` marks an estimate; a count confirmed
+by Prometheus has none. The MIB does not have to be assigned.
 
 `device mib enable` prints the same figure first. When the total exceeds 5000
 series it refuses unless `--yes` is given. When no estimate is available it says so
-and proceeds. Under `--json` the figure is not printed, but the refusal still
-applies. `profile mib enable` prints no cost, because a profile has no tables.
+and proceeds. Under `--json` neither the figure nor a missing estimate is
+reported, but the refusal still applies.
+
+`device mib add`, the profile commands and `config import` print no cost and are
+not refused.
 
 ### Which objects are polled
 
@@ -377,8 +391,9 @@ netmon profile devices core-routers
 netmon profile delete core-routers --force
 ```
 
-Adding or removing a profile's MIB does not reach a running poller by itself. It
-takes effect at the next change to the device or its assignments.
+Adding or removing a profile's MIB, or deleting the profile, updates every device on
+the profile in the running poller. The command succeeds even when the poller cannot be
+reached or does not answer within 10 seconds. The web UI service then logs a warning.
 
 ## MIBs
 
@@ -428,6 +443,9 @@ netmon monitor router-1 --top 0     # every series
 netmon monitor router-1 --raw       # stored metric names
 ```
 
+Under `--json`, `--top` and `--raw` have no effect: every series is written with its
+stored name.
+
 The device view names each series from its MIB:
 
 | Stored series | Shown as | Value |
@@ -474,8 +492,10 @@ netmon config import - < netmon-config.tar.gz        # from stdin
   dry run prints the difference. Applying saves the previous configuration and prints its path.
 - `--output` writes mode 0600. A bundle is not written to a terminal.
 - An export carries SNMP communities in clear text. It does not carry SNMPv3
-  settings: re-enter them after an import.
-- An import allows 15 minutes unless `--timeout` is given.
+  settings. An import keeps those stored for a device of the same name; enter them
+  again for a new SNMPv3 device.
+- The request stops after `--timeout`, 1 minute by default. Give `--timeout 10m`
+  for a large bundle.
 
 See [Configuration Export and Import](../config-export-import/user.md).
 
@@ -521,7 +541,7 @@ A listing is:
 
 | Kind | Raw value | Rendered |
 |---|---|---|
-| Enumeration | `1` | `up(1)` |
+| Enumeration | `1` | `up(1)`. A number the MIB does not define renders as `unknown(9)` |
 | TimeTicks | `109427307` | `12d 15h 57m 53s` |
 | `PhysAddress` (`DISPLAY-HINT "1x:"`) | 6 octets | `00:1b:21:3c:4d:5e` |
 | `DisplayString` (`"255a"`) | octets | `GigabitEthernet0/0/0` |
@@ -550,6 +570,8 @@ A non-empty value never renders as empty.
 |---|---|---|
 | Enable or disable a device | `PUT /api/devices/{id}` | yes, `SetEnabled` |
 | Fleet status with states and summary | `GET /api/devices/status` | no |
+| Status of one device by name | `GET /api/devices/status/{name}` | no |
+| One MIB by name | `GET /api/mibs/{name}` | no |
 | Walk an address that is not configured | `POST /api/snmp/walk` | no |
 | Alarms | `GET /api/alarms` | no |
 | Generated dashboards | `POST /api/dashboards/generate`, `GET /api/devices/{id}/dashboard`, `GET /api/mibs/{id}/dashboard` | no |

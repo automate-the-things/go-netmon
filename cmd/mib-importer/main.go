@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -38,7 +39,7 @@ func main() {
 func run() error {
 	if len(os.Args) < 2 {
 		printUsage()
-		return fmt.Errorf("no command specified")
+		return errors.New("no command specified")
 	}
 
 	command := os.Args[1]
@@ -72,7 +73,7 @@ func writeVersion(w io.Writer) error {
 
 func runParse() error {
 	if len(os.Args) < 3 {
-		return fmt.Errorf("usage: mib-importer parse <support-list-file>")
+		return errors.New("usage: mib-importer parse <support-list-file>")
 	}
 
 	htmlFile := os.Args[2]
@@ -108,11 +109,11 @@ func runDownload() error {
 	}
 
 	if *device == "" {
-		return fmt.Errorf("--device flag is required")
+		return errors.New("--device flag is required")
 	}
 
 	if *supportList == "" {
-		return fmt.Errorf("--support-list flag is required")
+		return errors.New("--support-list flag is required")
 	}
 
 	if *concurrency < 1 {

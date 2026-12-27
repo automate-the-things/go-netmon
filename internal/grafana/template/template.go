@@ -2,7 +2,17 @@
 // them and writes them to a provisioning directory.
 package template
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// The reasons more than one check gives for refusing a spec or a dashboard.
+var (
+	errModuleRequired       = errors.New("module is required")
+	errVariableNameRequired = errors.New("variable name is required")
+	errDashboardNil         = errors.New("dashboard is nil")
+)
 
 // Engine checks Grafana dashboards before they are written
 type Engine struct{}
@@ -15,27 +25,27 @@ func New() *Engine {
 // Validate checks dashboard JSON structure
 func (e *Engine) Validate(dashboard *Dashboard) error {
 	if dashboard == nil {
-		return fmt.Errorf("dashboard is nil")
+		return errDashboardNil
 	}
 
 	if dashboard.UID == "" {
-		return fmt.Errorf("dashboard UID is required")
+		return errors.New("dashboard UID is required")
 	}
 
 	if dashboard.Title == "" {
-		return fmt.Errorf("dashboard title is required")
+		return errors.New("dashboard title is required")
 	}
 
 	if dashboard.SchemaVersion == 0 {
-		return fmt.Errorf("dashboard schema version is required")
+		return errors.New("dashboard schema version is required")
 	}
 
 	if dashboard.Templating == nil {
-		return fmt.Errorf("dashboard templating is required")
+		return errors.New("dashboard templating is required")
 	}
 
 	if dashboard.Time == nil {
-		return fmt.Errorf("dashboard time range is required")
+		return errors.New("dashboard time range is required")
 	}
 
 	// Validate panel IDs are at least 1 and unique
@@ -67,7 +77,7 @@ func (e *Engine) Validate(dashboard *Dashboard) error {
 	varNames := make(map[string]bool)
 	for _, variable := range dashboard.Templating.List {
 		if variable.Name == "" {
-			return fmt.Errorf("variable name is required")
+			return errVariableNameRequired
 		}
 		if varNames[variable.Name] {
 			return fmt.Errorf("duplicate variable name: %s", variable.Name)

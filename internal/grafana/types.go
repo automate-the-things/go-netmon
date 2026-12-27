@@ -7,7 +7,7 @@ type Variable struct {
 	Name           string           `json:"name"`
 	Label          string           `json:"label,omitempty"`
 	DataSource     *DataSourceRef   `json:"datasource,omitempty"`
-	Query          interface{}      `json:"query,omitempty"`
+	Query          any              `json:"query,omitempty"`
 	Regex          string           `json:"regex,omitempty"`
 	Multi          bool             `json:"multi"`
 	IncludeAll     bool             `json:"includeAll"`
@@ -44,20 +44,20 @@ type DataSourceRef struct {
 
 // Panel represents a dashboard panel
 type Panel struct {
-	ID              int                    `json:"id"`
-	Type            string                 `json:"type"`
-	Title           string                 `json:"title"`
-	GridPos         GridPos                `json:"gridPos"`
-	Targets         []Target               `json:"targets"`
-	FieldConfig     FieldConfig            `json:"fieldConfig,omitempty"`
-	Options         map[string]interface{} `json:"options,omitempty"`
-	Description     string                 `json:"description,omitempty"`
-	Transparent     bool                   `json:"transparent,omitempty"`
-	Links           []PanelLink            `json:"links,omitempty"`
-	Repeat          string                 `json:"repeat,omitempty"`
-	RepeatDirection string                 `json:"repeatDirection,omitempty"`
-	DataSource      *DataSourceRef         `json:"datasource,omitempty"`
-	MaxPerRow       int                    `json:"maxPerRow,omitempty"`
+	ID              int            `json:"id"`
+	Type            string         `json:"type"`
+	Title           string         `json:"title"`
+	GridPos         GridPos        `json:"gridPos"`
+	Targets         []Target       `json:"targets"`
+	FieldConfig     FieldConfig    `json:"fieldConfig,omitempty"`
+	Options         map[string]any `json:"options,omitempty"`
+	Description     string         `json:"description,omitempty"`
+	Transparent     bool           `json:"transparent,omitempty"`
+	Links           []PanelLink    `json:"links,omitempty"`
+	Repeat          string         `json:"repeat,omitempty"`
+	RepeatDirection string         `json:"repeatDirection,omitempty"`
+	DataSource      *DataSourceRef `json:"datasource,omitempty"`
+	MaxPerRow       int            `json:"maxPerRow,omitempty"`
 }
 
 // GridPos defines panel position and size
@@ -91,17 +91,17 @@ type FieldConfig struct {
 
 // FieldConfigDefaults contains default field settings
 type FieldConfigDefaults struct {
-	Unit        string                 `json:"unit,omitempty"`
-	Min         *float64               `json:"min,omitempty"`
-	Max         *float64               `json:"max,omitempty"`
-	Decimals    *int                   `json:"decimals,omitempty"`
-	Color       *ColorConfig           `json:"color,omitempty"`
-	Thresholds  *ThresholdsConfig      `json:"thresholds,omitempty"`
-	Mappings    []ValueMapping         `json:"mappings,omitempty"`
-	Links       []DataLink             `json:"links,omitempty"`
-	NoValue     string                 `json:"noValue,omitempty"`
-	DisplayName string                 `json:"displayName,omitempty"`
-	Custom      map[string]interface{} `json:"custom,omitempty"`
+	Unit        string            `json:"unit,omitempty"`
+	Min         *float64          `json:"min,omitempty"`
+	Max         *float64          `json:"max,omitempty"`
+	Decimals    *int              `json:"decimals,omitempty"`
+	Color       *ColorConfig      `json:"color,omitempty"`
+	Thresholds  *ThresholdsConfig `json:"thresholds,omitempty"`
+	Mappings    []ValueMapping    `json:"mappings,omitempty"`
+	Links       []DataLink        `json:"links,omitempty"`
+	NoValue     string            `json:"noValue,omitempty"`
+	DisplayName string            `json:"displayName,omitempty"`
+	Custom      map[string]any    `json:"custom,omitempty"`
 }
 
 // FieldConfigOverride allows field-specific overrides
@@ -118,8 +118,8 @@ type FieldMatcher struct {
 
 // FieldProperty defines an override property
 type FieldProperty struct {
-	ID    string      `json:"id"`
-	Value interface{} `json:"value"`
+	ID    string `json:"id"`
+	Value any    `json:"value"`
 }
 
 // ColorConfig defines color settings
@@ -143,8 +143,8 @@ type Threshold struct {
 
 // ValueMapping maps values to text/colors
 type ValueMapping struct {
-	Type    string                 `json:"type"`
-	Options map[string]interface{} `json:"options"`
+	Type    string         `json:"type"`
+	Options map[string]any `json:"options"`
 }
 
 // DataLink represents a data link

@@ -1,6 +1,6 @@
 # Endpoint audit
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-27
 
 Where each HTTP endpoint gets its answer, and what one request costs. The
 endpoints themselves are described in [api.md](api.md).
@@ -161,6 +161,7 @@ The tests check the counts, not the sizes. A size changes with the fixture.
 |---|---|---|---|---|---|---|---|
 | `GET /ws` | live: prometheus | per round | 0 | 0 | not per request: see [Collectors](#collectors) | not measured | `app.js`: `connectWebSocket` |
 | `GET /` | state | 0 | 0 | 0 | files compiled into the binary | not measured | none |
+
 ### Notes
 
 - `GET /ws`, `GET /api/mibs/{name}` and `GET /` have no figure. The first is a
@@ -182,7 +183,7 @@ requests at once. Each has its own timer. None follows a poll.
 
 | Collector | Serves | Round | Prometheus queries per round |
 |---|---|---|---|
-| `ws.Hub.streamMetrics` (`internal/webui/websocket/hub.go`) | `GET /ws` | 5 s | One per distinct query subscribed to, however many browsers subscribe to it. At most 32 run at once |
+| `ws.Hub.streamMetrics` (`internal/webui/websocket/hub.go`) | `GET /ws` | `webui.stream_interval`, 5 s by default | One per distinct query subscribed to, however many browsers subscribe to it. At most 32 run at once |
 | `alarm.Evaluator` (`internal/webui/alarm/evaluator.go`) | `GET /api/alarms` | 15 s | One per alarm rule, one after the other. None without rules |
 | `catalogCache` (`internal/webui/api/catalog_cache.go`) | the dashboard routes | 5 min | 4 |
 
@@ -190,7 +191,8 @@ requests at once. Each has its own timer. None follows a poll.
   every second round. A round is skipped while the one before it still runs.
 - **Alarms.** The first round runs at start.
 - **Metric catalog.** It is not filled at start. The first dashboard request
-  fills it and waits for the 4 queries. The timer refreshes it from then on. A MIB
+  fills it and waits for the 4 queries, unless the timer or an import has filled
+  it already. The timer refreshes it every round. A MIB
   import refreshes it too, once per module, after the module is stored. In the
   fixture the 4 queries return 3.8 kB.
 
