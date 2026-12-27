@@ -41,10 +41,14 @@ type ConfigChange struct {
 }
 
 // ConfigFieldChange is one field of one record moving from one value to another.
+//
+// A redacted change says that the field differs and not from what to what: From
+// and To are empty.
 type ConfigFieldChange struct {
-	Field string `json:"field"`
-	From  string `json:"from"`
-	To    string `json:"to"`
+	Field    string `json:"field"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Redacted bool   `json:"redacted,omitempty"`
 }
 
 // ConfigCounts summarizes a plan in the terms an operator confirms it in.
@@ -218,16 +222,17 @@ func profileDetail(p ConfigProfile) string {
 	return detail
 }
 
-// deviceFieldChanges reports every differing device field, the community string included.
+// deviceFieldChanges reports every differing device field. A community is a
+// credential, so its change is redacted.
 func deviceFieldChanges(before, after ConfigDevice) []ConfigFieldChange {
 	changes := scalarChanges([]scalarField{
-		{"address", before.Address, after.Address},
-		{"port", strconv.Itoa(before.Port), strconv.Itoa(after.Port)},
-		{"snmp_version", before.SNMPVersion, after.SNMPVersion},
-		{"community", before.Community, after.Community},
-		{"poll_interval", pollIntervalText(before.PollInterval), pollIntervalText(after.PollInterval)},
-		{"enabled", enabledText(before.Enabled), enabledText(after.Enabled)},
-		{"profiles", listText(before.Profiles), listText(after.Profiles)},
+		{name: "address", from: before.Address, to: after.Address},
+		{name: "port", from: strconv.Itoa(before.Port), to: strconv.Itoa(after.Port)},
+		{name: "snmp_version", from: before.SNMPVersion, to: after.SNMPVersion},
+		{name: "community", from: before.Community, to: after.Community, redacted: true},
+		{name: "poll_interval", from: pollIntervalText(before.PollInterval), to: pollIntervalText(after.PollInterval)},
+		{name: "enabled", from: enabledText(before.Enabled), to: enabledText(after.Enabled)},
+		{name: "profiles", from: listText(before.Profiles), to: listText(after.Profiles)},
 	})
 	return append(changes, assignmentChanges(before.MIBs, after.MIBs)...)
 }
@@ -235,7 +240,7 @@ func deviceFieldChanges(before, after ConfigDevice) []ConfigFieldChange {
 // profileFieldChanges reports every field of a profile that differs.
 func profileFieldChanges(before, after ConfigProfile) []ConfigFieldChange {
 	changes := scalarChanges([]scalarField{
-		{"description", before.Description, after.Description},
+		{name: "description", from: before.Description, to: after.Description},
 	})
 	return append(changes, assignmentChanges(before.MIBs, after.MIBs)...)
 }
@@ -245,15 +250,23 @@ type scalarField struct {
 	name string
 	from string
 	to   string
+
+	// redacted keeps both values out of the reported change.
+	redacted bool
 }
 
 // scalarChanges keeps the fields whose rendered values differ.
 func scalarChanges(fields []scalarField) []ConfigFieldChange {
 	changes := make([]ConfigFieldChange, 0, len(fields))
 	for _, f := range fields {
-		if f.from != f.to {
-			changes = append(changes, ConfigFieldChange{Field: f.name, From: f.from, To: f.to})
+		if f.from == f.to {
+			continue
 		}
+		change := ConfigFieldChange{Field: f.name, From: f.from, To: f.to, Redacted: f.redacted}
+		if f.redacted {
+			change.From, change.To = "", ""
+		}
+		changes = append(changes, change)
 	}
 	return changes
 }
@@ -288,12 +301,12 @@ func assignmentChanges(before, after []ConfigAssignment) []ConfigFieldChange {
 func ruleChanges(module string, before, after MIBAssignment) []ConfigFieldChange {
 	prefix := "mibs[" + module + "]."
 	return scalarChanges([]scalarField{
-		{prefix + "enabled", strconv.FormatBool(before.Enabled), strconv.FormatBool(after.Enabled)},
-		{prefix + "include_oids", listText(before.IncludeOIDs), listText(after.IncludeOIDs)},
-		{prefix + "exclude_oids", listText(before.ExcludeOIDs), listText(after.ExcludeOIDs)},
-		{prefix + "include_names", listText(before.IncludeNames), listText(after.IncludeNames)},
-		{prefix + "exclude_names", listText(before.ExcludeNames), listText(after.ExcludeNames)},
-		{prefix + "max_oids", strconv.Itoa(before.MaxOIDs), strconv.Itoa(after.MaxOIDs)},
+		{name: prefix + "enabled", from: strconv.FormatBool(before.Enabled), to: strconv.FormatBool(after.Enabled)},
+		{name: prefix + "include_oids", from: listText(before.IncludeOIDs), to: listText(after.IncludeOIDs)},
+		{name: prefix + "exclude_oids", from: listText(before.ExcludeOIDs), to: listText(after.ExcludeOIDs)},
+		{name: prefix + "include_names", from: listText(before.IncludeNames), to: listText(after.IncludeNames)},
+		{name: prefix + "exclude_names", from: listText(before.ExcludeNames), to: listText(after.ExcludeNames)},
+		{name: prefix + "max_oids", from: strconv.Itoa(before.MaxOIDs), to: strconv.Itoa(after.MaxOIDs)},
 	})
 }
 

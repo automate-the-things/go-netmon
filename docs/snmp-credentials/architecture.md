@@ -61,7 +61,10 @@ reach the web UI, among them these. There is no authentication.
 |---|---|
 | `GET /api/poller/config` | `community`, `auth_password`, `priv_password` of every device |
 | `GET /api/config/export` | `community` |
-| `POST /api/config/import` | the old and new `community` in the change plan |
+
+`POST /api/config/import` returns no credential. Its plan marks a community that
+changes as `redacted` and leaves out the old and the new value
+(`internal/webui/storage/config_plan.go`).
 
 Device create and update requests, `/api/snmp/test` and `/api/snmp/walk` accept
 credentials in the request.
