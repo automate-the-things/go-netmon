@@ -1921,6 +1921,271 @@ test_lint_early_exit_pipes_passes_a_clean_file() {
     fi
 }
 
+# docker_prune_sites prints file:line of each command in the given files that
+# prunes Docker data, with the line the command starts on. A command split with
+# backslashes is read as one, quotes and commas count as blanks, and a line that
+# is only a comment is ignored. In a YAML file the lines of a folded block (>),
+# of a plain or quoted value and of a [list] are joined as YAML joins them; a
+# literal block (|) keeps its lines. CRLF line ends are read as LF. Not read: a
+# list with one "- word" item per line, a value put together from anchors or
+# variables, and the escapes of a double-quoted value other than the one of its
+# line end.
+docker_prune_sites() {
+    awk '
+        # buf holds the shell line read so far, back to the first of the lines
+        # that backslashes join; off and at map its columns to lines of the file.
+        function check(    cmd, p, i) {
+            cmd = buf
+            gsub(/["\047,]/, " ", cmd)
+            if (match(cmd, /(docker|DOCKER|podman)[^|;&]*[ \t]prune([^A-Za-z0-9_-]|$)/) ||
+                match(cmd, /(^|[^A-Za-z0-9_-])(image|volume|network|container|builder|buildx|system)([ \t]+-[^ \t]+)*[ \t]+prune([^A-Za-z0-9_-]|$)/)) {
+                p = RSTART
+                if (substr(cmd, p, 1) ~ /[|;&]/) p++
+                while (p > 1 && substr(cmd, p - 1, 1) !~ /[|;&]/) p--
+                while (substr(cmd, p, 1) ~ /[ \t]/) p++
+                for (i = n; i > 1 && off[i] > p; i--);
+                print file ":" at[i]
+            }
+            buf = ""; n = linen = linestart = 0
+        }
+        function add(text) { off[++n] = length(buf) + 1; at[n] = FNR; buf = buf text }
+        # endline ends a line of the shell text.
+        function endline() {
+            open = 0
+            if (substr(buf, linestart + 1) ~ /^[ \t]*#/) {
+                buf = substr(buf, 1, linestart); n = linen
+            } else if (sub(/\\$/, " ", buf)) {
+                linestart = length(buf); linen = n
+            } else check()
+        }
+        function finish() { if (open) endline(); if (buf != "") check(); mode = ""; glue = 0 }
+        # fold adds a line that YAML joins to the one before it; an empty line
+        # stands for a line end.
+        function fold(text) {
+            if (text ~ /^[ \t]*$/) {
+                if (!open) add("")
+                endline()
+                return
+            }
+            if (open && !glue) buf = buf " "
+            glue = 0
+            add(text); open = 1
+        }
+        # quoted adds a line of a quoted value and ends the value at its quote.
+        function quoted(text, rest,    done) {
+            if (quote == "\"") {
+                done = rest ~ /^([^"\\]|\\.)*"/
+                if (!done && match(rest, /\\+$/) && RLENGTH % 2) {
+                    fold(substr(text, 1, length(text) - 1)); glue = 1
+                    return
+                }
+            } else {
+                gsub(/\047\047/, "", rest)
+                done = index(rest, "\047")
+            }
+            fold(text)
+            if (done) finish()
+        }
+        # entry reads a line outside of any value; parent is the column that the
+        # further lines of its value are indented beyond.
+        function entry(s, col,    key) {
+            if (!pending || col <= parent) parent = col
+            while (match(s, /^-([ \t]+|$)/)) {
+                parent = col; col += RLENGTH; s = substr(s, RLENGTH + 1)
+            }
+            if (s ~ /^["\047]/) key = match(s, /^("[^"]*"|\047[^\047]*\047)[ \t]*:([ \t]+|$)/)
+            else key = s !~ /^[[{]/ && match(s, /:([ \t]+|$)/) && substr(s, 1, RSTART) !~ /[ \t]#/
+            if (key) { parent = col; s = substr(s, RSTART + RLENGTH) }
+            while (match(s, /^[&!][^ \t]*([ \t]+|$)/)) s = substr(s, RLENGTH + 1)
+            pending = s ~ /^(#.*)?$/
+            if (pending) return
+            if (s ~ /^[|>]([-+]?[1-9]?|[1-9][-+]?)([ \t]+#.*)?[ \t]*$/) {
+                mode = substr(s, 1, 1)
+                sub(/#.*/, "", s)
+                width = match(s, /[1-9]/) ? parent + substr(s, RSTART, 1) : -1
+            } else if (s ~ /^["\047]/) {
+                mode = "quoted"; quote = substr(s, 1, 1)
+                quoted(s, substr(s, 2))
+            } else {
+                mode = "plain"
+                if (s !~ /^[[{]/) sub(/[ \t]#.*/, "", s)
+                fold(s)
+            }
+        }
+        FNR == 1 { finish(); pending = 0; file = FILENAME; yaml = file ~ /\.ya?ml$/ }
+        { sub(/\r$/, "") }
+        !yaml { add($0); endline(); next }
+        {
+            blank = $0 ~ /^[ \t]*$/
+            match($0, /^ */); indent = RLENGTH
+            text = $0; sub(/^[ \t]+/, "", text)
+        }
+        mode == "|" || mode == ">" {
+            if (width < 0 && !blank && indent > parent) width = indent
+            if (blank || (width >= 0 && indent >= width)) {
+                if (!blank) text = substr($0, width + 1)
+                if (mode == "|") { add(text); endline() }
+                else if (text ~ /^[ \t]/) {
+                    if (open) endline()
+                    add(text); endline()
+                } else fold(text)
+                next
+            }
+            finish()
+        }
+        mode == "quoted" { quoted(text, text); next }
+        text ~ /^#/ { next }
+        mode == "plain" && (blank || indent > parent) {
+            if (text !~ /^[[{]/) sub(/[ \t]#.*/, "", text)
+            fold(text)
+            next
+        }
+        blank { next }
+        { finish(); entry(text, indent) }
+        END { finish() }' "$@"
+}
+
+# The daemon is shared with other jobs and with deployed stacks, so no make
+# target, workflow or script may prune it.
+test_no_ci_path_prunes_docker() {
+    local root="$SCRIPTS_DIR/.." files sites
+    mapfile -t files < <(cd "$root" && git ls-files \
+        'Makefile' '*/Makefile' '*.mk' '.github/*.yml' '.github/*.yaml' '*.sh' 'scripts/tests/fake-docker')
+    # The list reached each kind of file.
+    assert_contains "scans the Makefile" " ${files[*]} " " Makefile " || return 1
+    assert_contains "scans the workflows" " ${files[*]} " " .github/workflows/ci.yml " || return 1
+    assert_contains "scans the scripts" " ${files[*]} " " scripts/deploy.sh " || return 1
+    assert_contains "scans the integration scripts" " ${files[*]} " " test/integration/run-tests.sh " || return 1
+
+    sites="$(cd "$root" && docker_prune_sites "${files[@]}")" || fail "the scan failed" || return 1
+    [ -z "$sites" ] || fail "these commands prune Docker: $sites" || return 1
+}
+
+# crlf_file gives every line of the file $1 a CRLF line end.
+crlf_file() {
+    if ! awk '{ printf "%s\r\n", $0 }' "$1" >"$1.crlf" || ! mv "$1.crlf" "$1"; then
+        fail "cannot give $1 CRLF line ends"
+        return 1
+    fi
+}
+
+test_a_planted_docker_prune_is_found() {
+    # The word is spliced in from $p so this file does not hold the commands.
+    local p=prune src f cmd lines sites
+    for src in Makefile .github/workflows/ci.yml scripts/deploy.sh; do
+        f="$TEST_TMP/$(basename "$src")"
+        # shellcheck disable=SC2016 # the commands are script text, written unexpanded
+        for cmd in "docker image $p -af" "docker volume $p -f" "docker network $p -f" \
+            "docker container $p -f" "docker builder $p -af" "docker buildx --builder x $p -f" \
+            "docker system $p --volumes" "docker --context ci system $p -f" \
+            '$(DOCKER) system '"$p" '"$cli" volume '"$p" "[\"docker\", \"system\", \"$p\"]" \
+            $'docker system \\\n        '"$p -f"; do
+            cp "$SCRIPTS_DIR/../$src" "$f" || fail "cannot copy $src" || return 1
+            lines="$(wc -l <"$f")"
+            printf '\t%s\n' "$cmd" >>"$f"
+            sites="$(docker_prune_sites "$f")"
+            assert_eq "$src with: $cmd" "$sites" "$f:$((lines + 1))" || return 1
+            crlf_file "$f" || return 1
+            assert_eq "$src with CRLF line ends and: $cmd" "$(docker_prune_sites "$f")" "$sites" || return 1
+        done
+    done
+}
+
+test_other_prunes_are_not_docker_prunes() {
+    local f="$TEST_TMP/clean.sh" p=prune
+    printf '%s\n' "# never run docker system $p here" \
+        "find . -path ./docker/log -$p -o -type f -print" \
+        "git worktree $p" 'docker volume rm -f one' >"$f"
+    assert_eq "a file that prunes no Docker data" "$(docker_prune_sites "$f")" ""
+}
+
+# planted_step writes a workflow to $TEST_TMP/step.yml whose step, from line 5
+# on, is made of the arguments, and fails unless the scan reports exactly the
+# lines in $1 for it, with LF and with CRLF line ends. PRUNE in an argument
+# stands for the word itself.
+planted_step() {
+    local want="$1" f="$TEST_TMP/step.yml" p=prune eol
+    shift
+    {
+        printf '%s\n' 'jobs:' '  a:' '    runs-on: x' '    steps:'
+        printf '%s\n' "${@//PRUNE/$p}"
+        printf '%s\n' '      - name: git worktree' "        run: git worktree $p"
+    } >"$f"
+    for eol in LF CRLF; do
+        [ "$eol" = LF ] || crlf_file "$f" || return 1
+        assert_eq "the lines reported with $eol line ends for: $*" \
+            "$(docker_prune_sites "$f" | while IFS= read -r site; do printf '%s ' "${site##*:}"; done)" \
+            "${want:+$want }" || return 1
+    done
+}
+
+# shellcheck disable=SC1003 # the backslashes end lines of the workflow
+test_a_docker_prune_split_over_yaml_lines_is_found() {
+    local style
+    for style in '>' '>-' '>+' '>2-' '>-2' '!!str >- # why'; do
+        planted_step 6 "      - run: $style" '          docker system' '          PRUNE -f' || return 1
+    done
+    # The line is the one of the command, not of the block.
+    planted_step 8 '      - name: x' '        run: >-' '          echo one &&' \
+        '          docker system' '          PRUNE -f' || return 1
+    planted_step 7 '      - run: >-' '' '          docker' '          system' '          PRUNE' || return 1
+    # A more indented line keeps its newline, which a backslash still escapes.
+    planted_step 6 '      - run: >-' '          docker system \' '            PRUNE -f' || return 1
+    planted_step 6 '      - run: |' '          docker system \' '            PRUNE -f' || return 1
+    planted_step 7 '      - run:' '          >-' '          docker system' '          PRUNE -f' || return 1
+    # Plain and quoted values fold as well.
+    planted_step 5 '      - run: docker system' '          PRUNE -f' || return 1
+    planted_step 6 '      - run:' '          docker system' '            PRUNE -f' || return 1
+    planted_step 5 '      - run: "docker system' '          PRUNE -f"' || return 1
+    planted_step 5 '      - run: "docker sys\' '          tem PRUNE -f"' || return 1
+    planted_step 5 "      - run: 'docker system" "          PRUNE -f'" || return 1
+    planted_step 5 '      - run: ["docker",' '          "system", "PRUNE"]' || return 1
+    # What follows a block is read again.
+    planted_step '6 8' '      - run: |' '          docker system PRUNE' \
+        '      - run: >-' '          docker volume' '          PRUNE' || return 1
+}
+
+test_separate_yaml_lines_are_not_joined_into_a_docker_prune() {
+    planted_step '' '      - run: |' '          docker system' '          PRUNE -f' || return 1
+    planted_step '' '      - run: |-' '          docker info' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info' '' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info' '            git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info;' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          # never run docker system' '          PRUNE -f' || return 1
+    planted_step '' '      - run: docker info' '' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: "docker info' '' '          git worktree PRUNE"' || return 1
+    planted_step '' '      - run: docker info' '      - run: git worktree PRUNE' || return 1
+    planted_step '' '      - name: docker' '        run: git worktree PRUNE' || return 1
+}
+
+# run_integration_runner runs the integration suite's runner against a stub
+# docker that logs its calls to $TEST_TMP/calls and fails the command $1.
+run_integration_runner() {
+    local bin="$TEST_TMP/runner-bin"
+    mkdir -p "$bin"
+    printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$*\" >>\"$TEST_TMP/calls\"" \
+        "case \"\$*\" in *\"$1\"*) exit 1 ;; esac" >"$bin/docker"
+    chmod +x "$bin/docker"
+    : >"$TEST_TMP/calls"
+    env PATH="$bin:$PATH" "$SCRIPTS_DIR/../test/integration/run-tests.sh" >"$TEST_TMP/runner.log" 2>&1
+}
+
+# The runner tells the tests that the sibling daemon is required, most of all
+# when it could not start one: the backup tests then fail instead of skipping.
+test_the_integration_runner_requires_the_sibling_daemon() {
+    local broken run
+    for broken in 'no such call' 'up -d --wait dind' 'save '; do
+        run_integration_runner "$broken" || fail "the runner failed with '$broken' broken" || return 1
+        run="$(grep -E -- 'run --rm --build' "$TEST_TMP/calls")"
+        assert_contains "with '$broken' broken" "$run" "-e NETMON_REQUIRE_DIND=1" || return 1
+        case "$broken:$run" in
+        'no such call:'*DOCKER_HOST=*) ;;
+        'no such call:'*) fail "a running daemon was not offered: $run" || return 1 ;;
+        *DOCKER_HOST=*) fail "an unusable daemon was offered: $run" || return 1 ;;
+        esac
+    done
+}
+
 # --- runner ---------------------------------------------------------------
 
 run_test() {
