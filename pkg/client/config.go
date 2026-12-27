@@ -52,7 +52,8 @@ type ConfigProfile struct {
 }
 
 // ConfigDevice is one monitored device and everything attached to it. An absent
-// PollInterval means the device inherits the server's global default.
+// PollInterval means the device inherits the server's global default, and an
+// absent Enabled means the device is polled.
 type ConfigDevice struct {
 	Name         string             `json:"name"`
 	Address      string             `json:"address"`
@@ -60,6 +61,7 @@ type ConfigDevice struct {
 	SNMPVersion  string             `json:"snmp_version"`
 	Community    string             `json:"community,omitempty"`
 	PollInterval *int               `json:"poll_interval,omitempty"`
+	Enabled      *bool              `json:"enabled,omitempty"`
 	Profiles     []string           `json:"profiles,omitempty"`
 	MIBs         []ConfigAssignment `json:"mibs,omitempty"`
 }
