@@ -61,8 +61,9 @@ func TimedOut(err error) bool {
 //   - tooBig is the agent describing its own response limit;
 //   - a walk that delivered rows before failing had a conversation.
 //
-// Only silence — every attempt timed out, or the host actively refused the
-// port so nothing is listening on it — counts.
+// Only these count: every attempt timed out, the host actively refused the port
+// so nothing is listening on it, or the network could not reach the host at all.
+// A credential that could not be opened says nothing about the device.
 func Unanswered(err error) bool {
 	if err == nil {
 		return false
@@ -83,6 +84,18 @@ func Unanswered(err error) bool {
 
 	// ICMP port-unreachable: nothing serves SNMP on the host.
 	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+
+	// A failure to open the credentials happened on this side, whatever caused it.
+	var credential *CredentialError
+	if errors.As(err, &credential) {
+		return false
+	}
+
+	// No route to the host or its network, or a host that is down.
+	if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTDOWN) {
 		return true
 	}
 
