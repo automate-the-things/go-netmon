@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,7 +25,7 @@ type faultyStore struct {
 	deviceID, profileID   int64
 	directMIB, profileMIB int64
 
-	tables  map[string]string // join prefix -> table file name
+	tables  map[string]string // key prefix -> table file name
 	failing atomic.Pointer[string]
 }
 
@@ -57,8 +58,12 @@ func newFaultyStore(t *testing.T) *faultyStore {
 		return nil
 	}))
 
+	// Without a cache every read reaches the filesystem, and can fail.
+	cache := pebble.NewCache(0)
+	defer cache.Unref()
+
 	// A compaction would merge the tables the tests tell apart.
-	db, err := pebble.Open("webui", &pebble.Options{FS: fs, DisableAutomaticCompactions: true})
+	db, err := pebble.Open("webui", &pebble.Options{FS: fs, Cache: cache, DisableAutomaticCompactions: true})
 	if err != nil {
 		t.Fatalf("open in-memory store: %v", err)
 	}
@@ -106,7 +111,10 @@ func newFaultyStore(t *testing.T) *faultyStore {
 	must(f.CreateMIB(ctx, inherited))
 	f.deviceID, f.profileID = device.ID, profile.ID
 	f.directMIB, f.profileMIB = direct.ID, inherited.ID
-	flush()
+	records := flush()
+	for _, prefix := range []string{PrefixDevice, PrefixProfile, PrefixMIB} {
+		f.tables[prefix] = records
+	}
 
 	// Looking up a key opens the next table in key order when no table holds the
 	// key. This one stands between the MIB records and the profile join rows, so
@@ -194,6 +202,119 @@ func TestDeleteReportsUnreadableAssignments(t *testing.T) {
 				t.Fatalf("deleting again once reads work: %v", err)
 			}
 			requireNoRows(t, f.Storage, tt.prefix, tt.id(f))
+		})
+	}
+}
+
+// An update or a delete of a record that cannot be read reports the read
+// failure. "not found" would tell the operator that the record is gone.
+func TestWritesReportUnreadableRecords(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name     string
+		prefix   string
+		call     func(*faultyStore) error
+		notFound error
+	}{
+		{"UpdateDevice", PrefixDevice, func(f *faultyStore) error {
+			return f.UpdateDevice(ctx, &Device{ID: f.deviceID, Name: "sw1", SNMPVersion: pollableVersion})
+		}, ErrDeviceNotFound},
+		{"DeleteDevice", PrefixDevice, func(f *faultyStore) error {
+			return f.DeleteDevice(ctx, f.deviceID)
+		}, ErrDeviceNotFound},
+		{"UpdateDeviceProfile", PrefixProfile, func(f *faultyStore) error {
+			return f.UpdateDeviceProfile(ctx, &DeviceProfile{ID: f.profileID, Name: "switches"})
+		}, ErrProfileNotFound},
+		{"DeleteDeviceProfile", PrefixProfile, func(f *faultyStore) error {
+			return f.DeleteDeviceProfile(ctx, f.profileID)
+		}, ErrProfileNotFound},
+		{"UpdateMIBTags", PrefixMIB, func(f *faultyStore) error {
+			return f.UpdateMIBTags(ctx, f.directMIB, nil)
+		}, ErrMIBNotFound},
+		{"DeleteMIB", PrefixMIB, func(f *faultyStore) error {
+			return f.DeleteMIB(ctx, f.directMIB)
+		}, ErrMIBNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFaultyStore(t)
+
+			f.failReads(t, tt.prefix)
+			err := tt.call(f)
+			requireInjected(t, err)
+			if errors.Is(err, tt.notFound) {
+				t.Errorf("error %q says the record is absent", err)
+			}
+
+			f.restoreReads()
+			if err := tt.call(f); err != nil {
+				t.Errorf("the same call once reads work: %v", err)
+			}
+		})
+	}
+}
+
+// A refresh of a module whose record is damaged reports that, not a module
+// that was never imported.
+func TestReplaceMIBContentReportsUnreadableRecord(t *testing.T) {
+	ctx := t.Context()
+	s := newCatalogStore(t)
+	mib := mustCreateMIB(t, s, "IF-MIB")
+	if err := s.db.Set([]byte(PrefixMIB+formatID(mib.ID)), []byte("{"), pebble.Sync); err != nil {
+		t.Fatalf("damage the record: %v", err)
+	}
+
+	_, err := s.ReplaceMIBContent(ctx, "IF-MIB", MIBContent{ObjectCount: 1})
+
+	var storeErr *MIBStoreError
+	if !errors.As(err, &storeErr) {
+		t.Fatalf("error = %v, want a *MIBStoreError", err)
+	}
+	if errors.Is(err, ErrMIBNotFound) {
+		t.Errorf("error %q says the module is absent", err)
+	}
+}
+
+// A device whose assignments cannot be read stays whole, so that deleting it
+// again finishes the job.
+func TestDeleteDeviceReportsUnreadableAssignments(t *testing.T) {
+	ctx := context.Background()
+
+	for _, prefix := range []string{PrefixDevMIB, PrefixDevProf} {
+		t.Run(prefix, func(t *testing.T) {
+			f := newFaultyStore(t)
+
+			f.failReads(t, prefix)
+			requireInjected(t, f.DeleteDevice(ctx, f.deviceID))
+
+			f.restoreReads()
+			if _, err := f.GetDeviceByName(ctx, "sw1"); err != nil {
+				t.Errorf("the device after a failed delete: %v", err)
+			}
+			direct, all, err := f.GetDeviceMIBsSeparated(ctx, f.deviceID)
+			if err != nil {
+				t.Fatalf("the MIBs after a failed delete: %v", err)
+			}
+			if len(direct) != 1 || len(all) != 2 {
+				t.Errorf("a failed delete left %d direct and %d MIBs in all, want 1 and 2", len(direct), len(all))
+			}
+
+			if err := f.DeleteDevice(ctx, f.deviceID); err != nil {
+				t.Fatalf("deleting again once reads work: %v", err)
+			}
+			if _, err := f.GetDeviceByName(ctx, "sw1"); !errors.Is(err, ErrDeviceNotFound) {
+				t.Errorf("the device after the delete: %v, want %v", err, ErrDeviceNotFound)
+			}
+			for _, join := range []string{PrefixDevMIB, PrefixDevProf} {
+				ids, err := f.joinedIDs(join, f.deviceID)
+				if err != nil {
+					t.Fatalf("scan %s: %v", join, err)
+				}
+				if len(ids) != 0 {
+					t.Errorf("%s rows %v were left behind", join, ids)
+				}
+			}
 		})
 	}
 }
