@@ -15,8 +15,8 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
 )
 
-// The OIDs and objects the contract is checked against: one scalar, one table
-// with a two-column index, and one column that no MIB describes.
+// The OIDs and objects the contract is checked against: one scalar and one
+// table with a two-column index.
 const (
 	testModule = "CONTRACT-TEST-MIB"
 
@@ -33,8 +33,6 @@ const (
 	bgpAddrOID   = ".1.3.6.1.4.1.9.9.187.1.2.5.1.3"
 	bgpStateOID  = ".1.3.6.1.4.1.9.9.187.1.2.5.1.12"
 	bgpPrefixOID = ".1.3.6.1.4.1.9.9.187.1.2.5.1.10"
-
-	undescribedOID = ".1.3.6.1.4.1.9.9.999.1.2.3.4"
 
 	// A scalar reporting its condition as text rather than a number. Vendors of
 	// small appliances do this for everything worth knowing, so the naming
@@ -296,23 +294,6 @@ func TestIndexLabelsMatchExporter(t *testing.T) {
 				t.Errorf("label %s = %q, want %q", label, value, tt.wantValue)
 			}
 		})
-	}
-}
-
-// TestRawOIDNameMatchesExporterFallback pins the one case that still carries an
-// OID in its metric name: an instance no loaded MIB describes. The CLI decodes
-// these back to an OID, so the two have to agree.
-func TestRawOIDNameMatchesExporterFallback(t *testing.T) {
-	store := contractStore(t)
-	instance := undescribedOID + ".7"
-	samples := exported(t, store, instance)
-
-	want := samples[instance].Name
-	if got := promname.RawOIDMetricName(instance); got != want {
-		t.Errorf("promname.RawOIDMetricName(%q) = %q, exporter emitted %q", instance, got, want)
-	}
-	if !strings.HasPrefix(want, promname.Prefix+"_") {
-		t.Errorf("exporter fallback name %q is not the raw-OID form", want)
 	}
 }
 

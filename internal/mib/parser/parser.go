@@ -343,7 +343,7 @@ func (p *Parser) parseNode(node gosmi.SmiNode, moduleName string) *mib.OIDMetada
 		if parentNode, err := gosmi.GetNodeByOID(parentOid); err == nil {
 			meta.Parent = parentNode.RenderNumeric()
 
-			// NEW: If parent is an entry, track table hierarchy
+			// A column's parent is its table entry, whose own parent is the table.
 			parentRaw := parentNode.GetRaw()
 			if parentRaw.NodeKind == types.NodeRow {
 				meta.EntryOID = meta.Parent
@@ -375,7 +375,7 @@ func (p *Parser) parseNode(node gosmi.SmiNode, moduleName string) *mib.OIDMetada
 		}
 	}
 
-	// NEW: Determine object class and chartability
+	// Derive the object class, which the chart and display decisions read.
 	meta.ObjectClass = p.determineObjectClass(meta, node)
 	meta.IsChartable, meta.ChartType = p.determineChartability(meta)
 	meta.IsDisplayable = p.determineDisplayability(meta)
@@ -855,18 +855,4 @@ func (p *Parser) LoadModuleFromFile(path string) (*mib.ModuleInfo, error) {
 	moduleName := strings.TrimSuffix(filename, filepath.Ext(filename))
 
 	return p.loadModuleLocked(moduleName)
-}
-
-// GetModules returns a list of all loaded modules
-func (p *Parser) GetModules() []string {
-	gosmiLibrary.Lock()
-	defer gosmiLibrary.Unlock()
-
-	modules := gosmi.GetLoadedModules()
-	names := make([]string, len(modules))
-	for i, mod := range modules {
-		raw := mod.GetRaw()
-		names[i] = string(raw.Name)
-	}
-	return names
 }

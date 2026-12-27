@@ -27,11 +27,6 @@ func LoadWithOverrides(o Overrides) (*Config, error) {
 	return LoadFromFileWithOverrides(getConfigPath(), o)
 }
 
-// LoadFromFile loads configuration from a specific file
-func LoadFromFile(path string) (*Config, error) {
-	return LoadFromFileWithOverrides(path, nil)
-}
-
 // LoadFromFileWithOverrides loads configuration from a specific file; the bind
 // and target addresses resolve flags > env (NETMON_*) > file > defaults.
 func LoadFromFileWithOverrides(path string, o Overrides) (*Config, error) {
@@ -169,27 +164,6 @@ func (c *Config) GetEnabledDevices() []Device {
 		}
 	}
 	return enabled
-}
-
-// GetEnabledMIBModules returns only enabled MIB modules
-func (c *Config) GetEnabledMIBModules() []MIBModule {
-	enabled := make([]MIBModule, 0, len(c.MIBModules))
-	for _, module := range c.MIBModules {
-		if module.Enabled {
-			enabled = append(enabled, module)
-		}
-	}
-	return enabled
-}
-
-// GetDeviceByName returns a device by its name
-func (c *Config) GetDeviceByName(name string) (*Device, bool) {
-	for i := range c.Devices {
-		if c.Devices[i].Name == name {
-			return &c.Devices[i], true
-		}
-	}
-	return nil, false
 }
 
 // ScrubCredentials removes every device's SNMP secrets -- the community and

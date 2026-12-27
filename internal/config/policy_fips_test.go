@@ -32,13 +32,13 @@ devices:
 		t.Fatal(err)
 	}
 
-	cfg, err := LoadFromFile(path)
+	cfg, err := loadFile(t, path)
 	if cfg != nil {
-		t.Error("LoadFromFile returned a configuration as well as refusing it")
+		t.Error("LoadWithOverrides returned a configuration as well as refusing it")
 	}
 	var refused *snmppolicy.RefusedError
 	if !errors.As(err, &refused) {
-		t.Fatalf("LoadFromFile = %T (%v), want *snmppolicy.RefusedError", err, err)
+		t.Fatalf("LoadWithOverrides = %T (%v), want *snmppolicy.RefusedError", err, err)
 	}
 	if refused.Field != snmppolicy.FieldVersion || refused.Value != "2c" {
 		t.Errorf("refused %s %q, want %s %q", refused.Field, refused.Value, snmppolicy.FieldVersion, "2c")
