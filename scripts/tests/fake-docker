@@ -20,6 +20,8 @@
 #                             container is still a foreign container.
 #   ps-status                 if present, "docker ps" fails with this exit code
 #   inspect-status            if present, "docker inspect" fails with this code
+#   start-status              if present, "compose start" starts only the first
+#                             service named and fails with this exit code
 #   compose-volumes           logical volume names the compose file defines
 #   services.json             compose service -> image mapping
 #   images                    images this daemon has, one per line; a name not
@@ -248,6 +250,11 @@ cmd_compose() {
         local start_services=()
         start_services=("${args[@]:1}")
         compose_require_services start "${start_services[@]}"
+        if [ -f "$root/start-status" ]; then
+            printf '%s\n' "${start_services[0]}" >"$root/running"
+            printf 'fake-docker: forced compose start failure\n' >&2
+            exit "$(cat "$root/start-status")"
+        fi
         printf '%s\n' "${start_services[@]}" >"$root/running"
         printf 'started\n' >>"$root/actions"
         ;;

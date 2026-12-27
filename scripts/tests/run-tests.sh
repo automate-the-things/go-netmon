@@ -503,6 +503,47 @@ test_backup_keep_stopped_leaves_stack_down() {
     assert_eq "stack left stopped" "$(tr -d '\n' <"$FAKE_DOCKER_ROOT/running")" "" || return 1
 }
 
+# fail_compression STATUS makes every "gzip -6" fail, so an archive cannot be written.
+fail_compression() {
+    local real
+    real="$(command -v gzip)"
+    mkdir -p "$FAKE_DOCKER_ROOT/bin"
+    # shellcheck disable=SC2016  # expanded by the written script
+    printf '#!/bin/sh\n[ "$1" = -6 ] && exit %s\nexec %s "$@"\n' "$1" "$real" >"$FAKE_DOCKER_ROOT/bin/gzip"
+    chmod +x "$FAKE_DOCKER_ROOT/bin/gzip"
+}
+
+test_backup_fails_when_services_stay_down() {
+    local dir="$NETMON_REPO_ROOT/backups/b1" first down status=0 out
+    first="$(head -n 1 "$FAKE_DOCKER_ROOT/running")"
+    down="$(tail -n +2 "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')"
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    out="$("$BACKUP" --name b1 2>&1)" || status=$?
+    assert_eq "exit status" "$status" "3" || return 1
+    assert_eq "one service came back" "$(cat "$FAKE_DOCKER_ROOT/running")" "$first" || return 1
+    assert_contains "says the backup is complete and where" "$out" "the backup is complete: $dir" || return 1
+    assert_contains "names the services that are down" "$out" "services not running: ${down% }" || return 1
+    assert_file "manifest" "$dir/manifest.json" || return 1
+    (cd "$dir" && sha256sum --quiet -c checksums.sha256) || fail "checksums.sha256 does not verify"
+}
+
+test_backup_failure_keeps_its_status_when_services_stay_down() {
+    local status=0 out
+    fail_compression 7
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    out="$(PATH="$FAKE_DOCKER_ROOT/bin:$PATH" "$BACKUP" --name b1 2>&1)" || status=$?
+    assert_eq "exit status" "$status" "7" || return 1
+    assert_contains "warns about the services" "$out" "could not start services again" || return 1
+    case "$out" in *"backup is complete"*) fail "a failed backup is called complete" ;; esac
+}
+
+test_backup_succeeds_when_no_restart_is_due() {
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    make_backup b1 --keep-stopped || fail "backup with --keep-stopped failed" || return 1
+    # The stack is down now.
+    make_backup b2 || fail "backup of a stopped stack failed"
+}
+
 test_backup_never_touches_unlabelled_lookalike() {
     local before after
     before="$(volume_fingerprint go-netmon-data)"
@@ -950,6 +991,37 @@ test_restore_takes_a_safety_backup_first() {
     # is the entire point of taking it.
     assert_archive_member_holds "safety backup holds the pre-restore state" \
         "$safety/volumes/webui.tar.gz" ./webui.db 'STATE TO PRESERVE' || return 1
+}
+
+test_restore_goes_on_when_only_the_safety_restart_failed() {
+    make_backup b1 || fail "backup failed" || return 1
+    local out before
+    before="$(volume_fingerprint go-netmon_webui-data)"
+    printf 'STATE TO PRESERVE\n' >"$FAKE_DOCKER_ROOT/volumes/go-netmon_webui-data/data/webui.db"
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    : >"$FAKE_DOCKER_ROOT/log"
+    out="$("$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite 2>&1)" ||
+        fail "restore failed: $out" || return 1
+    assert_contains "says that it goes on" "$out" "the safety backup is complete; the restore continues" || return 1
+    assert_eq "data restored" "$(volume_fingerprint go-netmon_webui-data)" "$before" || return 1
+    # A service that failed to start can still come up, so the restore stops
+    # the whole set that ran before, as the safety backup did.
+    assert_eq "both stops name the same services" \
+        "$(grep -o ' stop .*' "$FAKE_DOCKER_ROOT/log" | sort | uniq -c | awk '{print $1}')" "2" || return 1
+    assert_eq "running services" \
+        "$(sort "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')" "go-netmon grafana prometheus webui "
+}
+
+# Status 3 can also come from a command inside a backup that is not complete.
+test_restore_refuses_an_incomplete_safety_backup() {
+    make_backup b1 || fail "backup failed" || return 1
+    local before
+    before="$(volume_fingerprint go-netmon_webui-data)"
+    fail_compression 3
+    PATH="$FAKE_DOCKER_ROOT/bin:$PATH" expect_failure "restore without a safety copy" \
+        "$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite || return 1
+    assert_contains "refusal message" "$OUT" "safety backup failed; refusing to overwrite" || return 1
+    assert_eq "nothing changed" "$(volume_fingerprint go-netmon_webui-data)" "$before"
 }
 
 test_restore_warns_when_webui_and_poller_are_split() {
