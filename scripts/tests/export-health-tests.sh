@@ -222,6 +222,31 @@ test_an_absent_baseline_that_reads_500_fails_the_edit_arm() {
     [ "$rc" -ne 0 ] || fail "the arm exited 0 with an unexpected counter"
 }
 
+test_the_summary_does_not_deny_a_drop_the_same_run_detected() {
+    local out rc=0 dropped='gonetmon_export_dropped_samples_total'
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir:?}"' EXIT
+    stub_edit_arm "$dir/state"
+    # shellcheck disable=SC2317,SC2329  # invoked indirectly, through cmd_edit
+    drive_edit() { :; }
+
+    METRICS_TEXT="$(cat "$FIXTURES/metrics-old-build.txt")"
+    snapshot >"${STATE_FILE:?}"
+    METRICS_TEXT="$(awk -v d="$dropped" '
+        $1 == d "{reason=\"aged\"}" { $2 = 500 }
+        $1 == d "{reason=\"superseded\"}" { $2 = 0 }
+        $1 == "gonetmon_export_out_of_order_total" { $2 = 0 }
+        { print }' "$FIXTURES/metrics-new-build.txt")"
+
+    out="$(cmd_edit 2>&1)" || rc=$?
+    assert_contains "judges the drop" "$out" "UNEXPECTED aged" || return 1
+    [ "$rc" -ne 0 ] || fail "the arm exited 0 with 500 aged drops" || return 1
+    assert_contains "still reports the repair" "$out" "OBSERVED DIRECTLY" || return 1
+    assert_contains "limits the claim to ordering" "$out" "no sample was lost to ordering" || return 1
+    assert_not_contains "claims no wider" "$out" "nothing was lost" || return 1
+    assert_not_contains "claims no acceptance" "$out" "endpoint accepted" || return 1
+}
+
 test_an_unreachable_api_fails_the_edit_arm() {
     local out rc=0
     dir="$(mktemp -d)" || return 1
