@@ -124,13 +124,7 @@ func TestPool_Refresh_Empty(t *testing.T) {
 func TestPool_Integration_GetOrCreate(t *testing.T) {
 	pool := NewPool(agentTimeout, 0)
 
-	device := &config.Device{
-		Name:        "test-device",
-		Address:     newTestAgent(t, systemGroup()...).addr(),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+	device := pollableDevice("test-device", newTestAgent(t, systemGroup()...).addr())
 
 	// First call should create
 	client1, err := pool.GetOrCreate(device)
@@ -160,13 +154,7 @@ func TestPool_Integration_GetOrCreate(t *testing.T) {
 func TestPool_Integration_RemoveAndGet(t *testing.T) {
 	pool := NewPool(agentTimeout, 0)
 
-	device := &config.Device{
-		Name:        "test-device",
-		Address:     newTestAgent(t, systemGroup()...).addr(),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+	device := pollableDevice("test-device", newTestAgent(t, systemGroup()...).addr())
 
 	// Create client
 	_, err := pool.GetOrCreate(device)
@@ -201,13 +189,7 @@ func TestPool_Integration_CloseAll(t *testing.T) {
 
 	// Add multiple devices
 	for i := 1; i <= 3; i++ {
-		device := &config.Device{
-			Name:        "test-device-" + string(rune('0'+i)),
-			Address:     newTestAgent(t, systemGroup()...).addr(),
-			SNMPVersion: "2c",
-			Community:   "public",
-			Enabled:     true,
-		}
+		device := pollableDevice("test-device-"+string(rune('0'+i)), newTestAgent(t, systemGroup()...).addr())
 
 		if _, err := pool.GetOrCreate(device); err != nil {
 			t.Fatalf("Failed to create client %d: %v", i, err)
