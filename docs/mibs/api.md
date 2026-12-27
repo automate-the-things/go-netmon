@@ -103,8 +103,8 @@ arrays are empty for a complete module.
 
 The record is named for the module the file declares, not for the file. A refresh
 keeps the ID, tags and assignments, and drops objects the file no longer
-defines. If the web UI has already parsed the module since it started, a refresh
-stores that earlier parse: restart the web UI before you refresh an edited file.
+defines. It reads the uploaded file, and reads the modules it imports again from
+their stored files.
 
 | Status | Cause |
 |---|---|
@@ -117,6 +117,10 @@ and otherwise the uploaded file is removed. If that fails, it is only logged.
 
 - **The file does not parse, or `409`:** the stored module's record and objects
   are not changed.
+- **A refresh needs a module that cannot be loaded any more:** `500`, if stored
+  objects would lose their OID or type by it. The response names the missing
+  modules, and the stored module's record and objects are not changed. Import the
+  missing modules again first.
 - **A new module cannot be stored:** `500`, and no record is created.
 - **A refresh fails while its objects or its record are stored:** `500`. The
   record is kept, and the module's objects are loaded again from the file the
