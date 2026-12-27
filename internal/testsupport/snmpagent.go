@@ -11,15 +11,17 @@ import (
 	"github.com/gosnmp/gosnmp"
 )
 
-// A real SNMPv2c agent on a loopback UDP socket, for tests of the SNMP client and poller.
+// A real SNMP agent (v1, v2c and v3) on a loopback UDP socket, for tests of the SNMP client and poller.
 
 // agentMaxDatagram bounds a single SNMP message. Real agents advertise a
 // max-message-size in the same range.
 const agentMaxDatagram = 8192
 
-// SNMPAgent serves a fixed MIB over SNMPv2c on a loopback UDP socket.
+// SNMPAgent serves a fixed MIB on a loopback UDP socket, over SNMPv1 and
+// SNMPv2c or, with a USM engine, over SNMPv3.
 //
-// The zero value is not usable; construct one with NewSNMPAgent.
+// The zero value is not usable; construct one with NewSNMPAgent (v1 and v2c)
+// or NewSNMPv3Agent.
 type SNMPAgent struct {
 	conn *net.UDPConn
 
@@ -27,18 +29,12 @@ type SNMPAgent struct {
 	// GETBULK can find a successor the way a real agent does.
 	mib []gosnmp.SnmpPDU
 
-	// maxVarbinds caps varbinds per response; larger requests get an empty tooBig response. Zero means no limit.
-	maxVarbinds atomic.Int64
-
 	// silent makes the agent consume requests without answering, which is how
 	// an unreachable device behaves from the client's point of view.
 	silent atomic.Bool
 
 	// silentSubtree, when set, leaves requests into one subtree unanswered while answering everything else.
 	silentSubtree atomic.Pointer[string]
-
-	// hollow makes the agent answer every request with a successful but empty response.
-	hollow atomic.Bool
 
 	// requests counts the datagrams the agent has accepted.
 	requests atomic.Int64
@@ -115,17 +111,6 @@ func (a *SNMPAgent) Close() error {
 // that polling stopped watches this stop moving.
 func (a *SNMPAgent) Requests() int64 {
 	return a.requests.Load()
-}
-
-// LimitResponseTo makes the agent answer tooBig for any request naming more
-// than n varbinds. Zero removes the limit.
-func (a *SNMPAgent) LimitResponseTo(n int) {
-	a.maxVarbinds.Store(int64(n))
-}
-
-// AnswerEmpty makes the agent reply to every request with no varbinds.
-func (a *SNMPAgent) AnswerEmpty() {
-	a.hollow.Store(true)
 }
 
 // SetSilent controls whether the agent consumes requests without answering,
@@ -241,17 +226,6 @@ func (a *SNMPAgent) respond(request *gosnmp.SnmpPacket) *gosnmp.SnmpPacket {
 		Community: request.Community,
 		PDUType:   gosnmp.GetResponse,
 		RequestID: request.RequestID,
-	}
-
-	if limit := a.maxVarbinds.Load(); limit > 0 && int64(len(request.Variables)) > limit {
-		// tooBig carries no varbinds. gosnmp hands this to the caller with a
-		// nil error, so only the status distinguishes it from an empty table.
-		response.Error = gosnmp.TooBig
-		return response
-	}
-
-	if a.hollow.Load() {
-		return response
 	}
 
 	switch request.PDUType {
