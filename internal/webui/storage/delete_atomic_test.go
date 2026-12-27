@@ -85,7 +85,13 @@ func (c *crashStore) cutPowerAfter(writes int64) {
 	c.armed.Store(true)
 }
 
-// restart opens the store again with only what had reached the disk.
+// powerIsOut tells whether the store has used up the writes of cutPowerAfter.
+func (c *crashStore) powerIsOut() bool {
+	return c.armed.Load() && c.writesLeft.Load() < 0
+}
+
+// restart cuts the power, if it is still on, before it closes the store, and
+// opens the store again with only what had reached the disk.
 func (c *crashStore) restart(t *testing.T) {
 	t.Helper()
 
@@ -117,38 +123,73 @@ func (c *crashStore) contents(t *testing.T) map[string]string {
 	return rows
 }
 
+// deletedKeys is what each of crashDeletes covers: the record, its name and two
+// assignments.
+const deletedKeys = 4
+
+var crashDeletes = []struct {
+	name   string
+	remove func(context.Context, *crashStore) error
+}{
+	{"DeleteMIB", func(ctx context.Context, c *crashStore) error { return c.DeleteMIB(ctx, c.mibID) }},
+	{"DeleteDeviceProfile", func(ctx context.Context, c *crashStore) error {
+		return c.DeleteDeviceProfile(ctx, c.profileID)
+	}},
+	{"DeleteDevice", func(ctx context.Context, c *crashStore) error { return c.DeleteDevice(ctx, c.deviceID) }},
+}
+
+// A delete that has returned is on the disk: a power loss right after it does
+// not bring the record back.
+func TestReturnedDeleteSurvivesPowerLoss(t *testing.T) {
+	for _, tt := range crashDeletes {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newCrashStore(t)
+			before := c.contents(t)
+
+			if err := tt.remove(t.Context(), c); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			deleted := c.contents(t)
+			if got := len(before) - len(deleted); got != deletedKeys {
+				t.Fatalf("the delete removed %d keys, want %d", got, deletedKeys)
+			}
+
+			c.restart(t)
+			if after := c.contents(t); !maps.Equal(after, deleted) {
+				t.Errorf("after the power loss the store has %d keys, want the %d the delete left",
+					len(after), len(deleted))
+			}
+		})
+	}
+}
+
 // A delete whose write fails, at whatever point, leaves every key of the record
 // as it was: never a record without its name index or its assignments.
 func TestDeleteIsAllOrNothing(t *testing.T) {
-	ctx := context.Background()
-
-	tests := []struct {
-		name   string
-		remove func(*crashStore) error
-	}{
-		{"DeleteMIB", func(c *crashStore) error { return c.DeleteMIB(ctx, c.mibID) }},
-		{"DeleteDeviceProfile", func(c *crashStore) error { return c.DeleteDeviceProfile(ctx, c.profileID) }},
-		{"DeleteDevice", func(c *crashStore) error { return c.DeleteDevice(ctx, c.deviceID) }},
-	}
-	// Each delete covers four keys: the record, its name and two assignments.
-	const keys = 4
-	for _, tt := range tests {
-		for writes := range int64(keys) {
+	for _, tt := range crashDeletes {
+		for writes := range int64(deletedKeys) {
 			t.Run(fmt.Sprintf("%s/power lost after %d writes", tt.name, writes), func(t *testing.T) {
 				c := newCrashStore(t)
 				before := c.contents(t)
 
 				c.cutPowerAfter(writes)
-				if err := tt.remove(c); err != nil {
+				if err := tt.remove(t.Context(), c); err != nil {
 					t.Fatalf("delete: %v", err)
 				}
+				returnedInTime := !c.powerIsOut()
 				deleted := c.contents(t)
-				if got := len(before) - len(deleted); got != keys {
-					t.Fatalf("the delete removed %d keys, want %d", got, keys)
+				if got := len(before) - len(deleted); got != deletedKeys {
+					t.Fatalf("the delete removed %d keys, want %d", got, deletedKeys)
 				}
 
 				c.restart(t)
 				after := c.contents(t)
+				if returnedInTime {
+					if !maps.Equal(after, deleted) {
+						t.Errorf("the store has %d keys, want the %d the returned delete left", len(after), len(deleted))
+					}
+					return
+				}
 				if maps.Equal(after, before) || (writes > 0 && maps.Equal(after, deleted)) {
 					return
 				}
