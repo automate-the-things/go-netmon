@@ -50,6 +50,11 @@ Code behind the `fips` tag is built and tested only by the FIPS jobs; see
 `make ci` does not run `security`, `test-scripts` or `lint-scripts`, which CI
 does. CI does not run `check-tracked` or `validate-mibs`.
 
+No make target, workflow or script may prune Docker data, because jobs and
+deployed stacks share the daemon. `make test-scripts` fails on a command that
+prunes images, volumes, networks, containers, builders or the system, and names
+its file and line.
+
 ## Integration suite
 
 `make test-integration` runs `test/integration/run-tests.sh`. Pass a `-run`
@@ -63,8 +68,9 @@ The script:
 
 1. refuses a compose project that could be a deployed stack;
 2. starts Prometheus and the SNMP simulator under a project name unique to the run;
-3. tries to start a sibling Docker daemon. If the host cannot run a privileged
-   container it prints a warning and the backup tests skip;
+3. starts a sibling Docker daemon and sets `NETMON_REQUIRE_DIND`. If the daemon
+   does not start, for example because the host cannot run a privileged
+   container, the script prints a warning and the backup tests fail;
 4. runs `go test -v -tags=integration` in the test container, over every package
    `test/integration/tagged-packages.sh` finds behind the `integration` tag;
 5. removes its containers, volumes and networks on exit.
@@ -84,6 +90,9 @@ The script:
 The backup tests' helper image is built from the Go builder's own base image; it
 is not pulled. The Prometheus, simulator and `docker:27-dind` base images are
 pulled.
+
+Without the script, `go test -tags=integration ./test/integration/` skips the
+backup tests when `DOCKER_HOST` is unset.
 
 Host ports are ephemeral, so two stacks do not collide. To add a simulated
 object, add an `OID|type|value` line to a `.snmprec` file.
@@ -178,7 +187,8 @@ make integration-down
 With another `NETMON_E2E_PORT`, set `NETMON_URL` to match.
 
 `make test-e2e` runs `scripts/e2e-target-guard.sh`, which fails when a spec names a
-disallowed address, then `npm ci`, then the specs. It does not start the stack.
+address other than the disposable stack's, then `npm ci`, then the specs. No spec
+is exempt. It does not start the stack.
 
 ## Rules
 
@@ -255,20 +265,18 @@ Highest risk first.
 
 | Feature | Level | The test must show |
 |---|---|---|
-| testing | Shell | CI fails when the backup tests cannot reach a Docker daemon |
 | testing | Shell | Tests and deployments use one Prometheus major version |
 | devices | Unit | A renamed device is polled under its new name only |
 | cli | Unit | Every client method reaches a real route |
 | web-ui | Browser | Profiles can be listed, created and deleted |
 | web-ui | Browser | The alarm bell shows that a rule could not be evaluated |
 | snmp-polling | Integration | SNMPv1 and SNMPv3 devices reach Prometheus |
-| docs, ci | Shell | Every page has a banner and is indexed; no job prunes Docker |
+| docs | Shell | Every page has a banner and is indexed |
 
 ### Work that brings its own tests
 
 | Work | Issue |
 |---|---|
-| One sender for all metrics | [#2](../../../../issues/2) |
 | Bounded, cached metric reads | [#3](../../../../issues/3) |
 | FIPS policy and authPriv polling | [#4](../../../../issues/4) |
 | SBOM contents and licence checks | [#15](../../../../issues/15) |
