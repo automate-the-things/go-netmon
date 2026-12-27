@@ -29,7 +29,16 @@ closer.Close() // last; no-op for stdout
 
 `main` owns the closer. `run` returns only when its background goroutines have
 ended, `main` logs the outcome, and then the log file closes, so no line is
-written to a closed file.
+written to a closed file. In the web UI, `api.Server.Serve` ends the WebSocket
+hub and the catalog refresh a MIB import starts before it returns.
+
+Two exceptions can lose a line at the end of a shutdown:
+
+- The web UI waits 5 seconds and the poller 10 seconds for running requests, and
+  the web UI's 5 seconds also cover the hub and the refresh. Work that takes
+  longer is left behind. The web UI logs a line that says so.
+- The web UI does not wait for the read loop of an open WebSocket connection,
+  which logs a malformed message or an abnormal close.
 
 | Function | Purpose |
 |---|---|
@@ -85,6 +94,7 @@ paths and `debug` does.
 `TestThePollerLogsEveryLineAsJSON`, `TestTheWebUILogsEveryLineAsJSON` and the
 tests beside them run each service as a process and read its log file: the
 format, `level: warn`, the last line and a log file that cannot be opened.
+`TestTheHubEndsBeforeTheLogFileCloses` ends the web UI during a live-stream query.
 
 ```bash
 make test-logging
