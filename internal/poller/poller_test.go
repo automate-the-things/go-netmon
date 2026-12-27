@@ -734,21 +734,8 @@ func TestPoller_ContextCancellation(t *testing.T) {
 
 	cancel()
 
-	// Let any poll that was already in flight finish before the counters are
-	// read, so a request that started before the cancellation is not mistaken
-	// for one that started after it.
-	time.Sleep(500 * time.Millisecond)
-	firstAfterCancel, secondAfterCancel := first.Requests(), second.Requests()
-
-	// Two poll intervals is long enough for a surviving worker to speak again.
-	time.Sleep(2500 * time.Millisecond)
-
-	if got := first.Requests(); got != firstAfterCancel {
-		t.Errorf("device1 sent %d more requests after its context was canceled", got-firstAfterCancel)
-	}
-	if got := second.Requests(); got != secondAfterCancel {
-		t.Errorf("device2 sent %d more requests after its context was canceled", got-secondAfterCancel)
-	}
+	// Once every worker has returned, nothing is left that could poll.
+	awaitWorkers(t, p, "a worker kept running after its context was canceled")
 
 	// Stop must still be safe, and must not block: its workers have already
 	// returned, so there is nothing left to wait for.
@@ -759,7 +746,7 @@ func TestPoller_ContextCancellation(t *testing.T) {
 		if err != nil {
 			t.Errorf("Stop after context cancellation: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(eventLimit):
 		t.Fatal("Stop blocked after the context was canceled: a worker never returned")
 	}
 }
