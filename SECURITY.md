@@ -32,10 +32,11 @@ Read this before you expose go-netmon to any network.
   `0.0.0.0:9100`.
 - **Some routes still return SNMP credentials in clear text,** among them
   `GET /api/poller/config`, which returns the communities and SNMPv3
-  passphrases of monitored devices, and `GET /api/config/export` and
-  `POST /api/config/import`, which return communities. Anyone who can reach the
-  web UI can read them, and can add, change or delete devices.
-  The device routes, `/api/devices`, accept credentials and do not return them.
+  passphrases of monitored devices, and `GET /api/config/export`, which returns
+  communities. Anyone who can reach the web UI can read them, and can add, change
+  or delete devices.
+  The device routes, `/api/devices`, and `POST /api/config/import` accept
+  credentials and do not return them.
   The fix is tracked in
   [#1](https://github.com/jeremyhahn/go-netmon/issues/1).
 

@@ -6240,7 +6240,24 @@ class MonitoringApp {
         add(counts.mibs_refreshed, 'MIB refreshed', 'MIBs refreshed');
 
         if (parts.length === 0) return 'No devices or profiles change.';
-        return parts.join(', ') + '.';
+        return [
+            parts.join(', ') + '.',
+            ...this.describeRedactedChanges(report.devices, 'device', 'devices'),
+            ...this.describeRedactedChanges(report.profiles, 'profile', 'profiles'),
+        ].join(' ');
+    }
+
+    // describeRedactedChanges names each field whose values the server withholds,
+    // with the number of records it changes in.
+    describeRedactedChanges(changes, singular, plural) {
+        const records = new Map();
+        for (const change of changes || []) {
+            for (const { field, redacted } of change.fields || []) {
+                if (redacted) records.set(field, (records.get(field) || 0) + 1);
+            }
+        }
+        return Array.from(records, ([field, n]) =>
+            `${field}: changed on ${n.toLocaleString()} ${n === 1 ? singular : plural}.`);
     }
 
     // ========================================

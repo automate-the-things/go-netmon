@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -455,6 +456,112 @@ func TestPlanImportConfigReportsAddUpdateAndDelete(t *testing.T) {
 		"mibs[HOST-RESOURCES-MIB].enabled": {"true", "false"},
 	}
 	assertFieldChanges(t, updated.Fields, want)
+}
+
+func TestImportPlanNamesACommunityChangeWithoutItsValue(t *testing.T) {
+	const oldCommunity, newCommunity = "zq-old-community", "zq-new-community"
+
+	tests := []struct {
+		name          string
+		before, after string
+		update        []ConfigFieldChange
+	}{
+		{
+			name: "a new value", before: oldCommunity, after: newCommunity,
+			update: []ConfigFieldChange{{Field: "community", Redacted: true}},
+		},
+		{
+			name: "a value where there was none", after: newCommunity,
+			update: []ConfigFieldChange{{Field: "community", Redacted: true}},
+		},
+		{
+			name: "no value where there was one", before: oldCommunity,
+			update: []ConfigFieldChange{{Field: "community", Redacted: true}},
+		},
+		{name: "the same value", before: oldCommunity, after: oldCommunity},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, cleanup := setupTestDB(t)
+			defer cleanup()
+			for _, name := range []string{"updated", "deleted"} {
+				device := &Device{
+					Name: name, Address: "192.0.2.20", SNMPVersion: pollableVersion,
+					Community: tt.before, Port: 161,
+				}
+				if err := store.CreateDevice(t.Context(), device); err != nil {
+					t.Fatalf("CreateDevice(%s): %v", name, err)
+				}
+			}
+
+			doc := exportConfig(t, store, ConfigExportOptions{})
+			var kept ConfigDevice
+			for _, d := range doc.Devices {
+				if d.Name == "updated" {
+					kept = d
+				}
+			}
+			kept.Community = tt.after
+			created := kept
+			created.Name = "created"
+			doc.Devices = []ConfigDevice{kept, created}
+
+			plan, err := store.PlanImportConfig(t.Context(), doc, nil)
+			if err != nil {
+				t.Fatalf("PlanImportConfig: %v", err)
+			}
+
+			byName := changesByName(plan.Devices)
+			if got := byName["updated"].Fields; !reflect.DeepEqual(got, tt.update) {
+				t.Errorf("fields of the update = %+v, want %+v", got, tt.update)
+			}
+			for name, action := range map[string]string{
+				"created": ConfigActionCreate, "deleted": ConfigActionDelete,
+			} {
+				if got := byName[name].Action; got != action {
+					t.Errorf("action of %s = %q, want %q", name, got, action)
+				}
+			}
+
+			encoded, err := json.Marshal(plan)
+			if err != nil {
+				t.Fatalf("encode the plan: %v", err)
+			}
+			for _, secret := range []string{oldCommunity, newCommunity} {
+				if strings.Contains(string(encoded), secret) {
+					t.Errorf("the plan carries a community: %s", encoded)
+				}
+			}
+		})
+	}
+}
+
+func TestImportConfigStoresAChangedCommunity(t *testing.T) {
+	store, cleanup := setupTestDB(t)
+	defer cleanup()
+	seedConfig(t, store)
+
+	doc := exportConfig(t, store, ConfigExportOptions{})
+	for i := range doc.Devices {
+		if doc.Devices[i].Name == "core-01" {
+			doc.Devices[i].Community = "zq-new-community"
+		}
+	}
+	plan, err := store.ImportConfig(t.Context(), doc)
+	if err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+	if plan.Counts != (ConfigCounts{DevicesUpdated: 1}) {
+		t.Errorf("plan counts = %+v, want one device updated", plan.Counts)
+	}
+
+	stored, err := store.GetDeviceByName(t.Context(), "core-01")
+	if err != nil {
+		t.Fatalf("GetDeviceByName: %v", err)
+	}
+	if stored.Community != "zq-new-community" {
+		t.Errorf("stored community = %q, want the imported one", stored.Community)
+	}
 }
 
 func TestPlanImportConfigReportsAPerAssignmentFilterChange(t *testing.T) {

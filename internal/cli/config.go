@@ -299,11 +299,19 @@ func renderRecordChanges(out io.Writer, heading string, changes []client.ConfigC
 			fmt.Fprintf(out, "            %s\n", change.Detail)
 		}
 		for _, field := range change.Fields {
-			fmt.Fprintf(out, "            %s: %s -> %s\n",
-				field.Field, blank(field.From), blank(field.To))
+			fmt.Fprintf(out, "            %s: %s\n", field.Field, fieldChangeText(field))
 		}
 	}
 	fmt.Fprintln(out)
+}
+
+// fieldChangeText renders what happens to one field. A redacted field has no
+// values to print.
+func fieldChangeText(field client.ConfigFieldChange) string {
+	if field.Redacted {
+		return "changed"
+	}
+	return blank(field.From) + " -> " + blank(field.To)
 }
 
 // idSuffix names a record's stored ID when it has one.

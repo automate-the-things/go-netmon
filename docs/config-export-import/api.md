@@ -45,11 +45,15 @@ curl --data-binary @netmon-config.tar.gz -H 'Content-Type: application/gzip' \
 | `changed` | `false` when the instance already matches |
 | `counts` | `devices_*` and `profiles_*` `created`, `updated`, `deleted`; `mibs_imported`, `mibs_refreshed`, `mibs_present` |
 | `mibs[]` | `module`, `file`, and `action`: `import`, `refresh` or `present` |
-| `profiles[]`, `devices[]` | `action` (`delete`, `update` or `create`, in that order), `name`, `id`, `fields[]` with `field`, `from` and `to` on an update, `detail` on a create or delete |
+| `profiles[]`, `devices[]` | `action` (`delete`, `update` or `create`, in that order), `name`, `id`, `fields[]` with `field`, `from`, `to` and `redacted` on an update, `detail` on a create or delete |
 | `safety_export` | Path of the safety export, on an apply only |
 
-The plan shows community strings in clear text. It does not show SNMPv3
-credentials: the document holds none, an apply keeps the stored ones of a device
+The plan names a community that changes and does not show it: the entry in
+`fields[]` has `redacted` set to `true` and empty `from` and `to`. `redacted` is
+absent from every other entry. The CLI and the web UI show a redacted field as
+`changed`.
+
+The plan does not show SNMPv3 credentials: the document holds none, an apply keeps the stored ones of a device
 that stays on SNMPv3, and a new SNMPv3 device arrives without them.
 
 ### Errors
