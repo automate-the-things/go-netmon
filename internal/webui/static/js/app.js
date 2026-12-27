@@ -3839,11 +3839,15 @@ class MonitoringApp {
 
     // ---- selection edits -------------------------------------------------
 
-    // maxOidsNeededFor counts the polled or capped objects at or before this one in server order.
+    // maxOidsNeededFor counts what the server's cap counts at or before this object, in server order: each
+    // polled or capped scalar and table, and a column only when no table the raised cap walks returns it.
     maxOidsNeededFor(target) {
+        const { plan, index } = this.objectPicker;
+        const spends = obj => !!obj && obj.kind !== 'entry' && (obj.polled || obj.reason === 'capped-by-max-oids');
         let needed = 0;
-        for (const obj of this.objectPicker.plan.objects || []) {
-            if (obj.polled || obj.reason === 'capped-by-max-oids') needed++;
+        for (const obj of plan.objects || []) {
+            const walked = obj.kind === 'column' && spends(index.get(obj.table_oid));
+            if (spends(obj) && !walked) needed++;
             if (obj.oid === target.oid) break;
         }
         return needed;
