@@ -502,8 +502,10 @@ test_e2e_up_starts_the_poller_and_seeds_only_through_the_config_import() {
     # No spec writes to a MIB endpoint. mib-controls and mib-object-picker are
     # the suites of the assignment controls themselves, and stay as they are.
     local writer
+    compgen -G "$REPO_ROOT/test/e2e/tests/*.spec.ts" >/dev/null \
+        || fail "no browser spec found in test/e2e/tests" || return 1
     writer="$(grep -lE "request\.(post|put|patch|delete)\([^)]*/mibs" \
-        "$REPO_ROOT"/tests/e2e/*.ts "$REPO_ROOT"/tests/e2e/tests/*.ts 2>/dev/null \
+        "$REPO_ROOT"/test/e2e/*.ts "$REPO_ROOT"/test/e2e/tests/*.ts \
         | grep -vE '/(mib-controls|mib-object-picker)\.spec\.ts$' || true)"
     [ -z "$writer" ] || fail "specs write to a MIB endpoint: $writer" || return 1
 }

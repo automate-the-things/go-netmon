@@ -108,7 +108,7 @@ object. The web UI chooses its panel types separately, in
 |---|---|
 | `make test-parser` | the package tests |
 | `make test-parser-enhanced` | the classification tests |
-| `make integration-test-parser` | the package tests with the integration tests, which read `mibs/asr1001/` |
+| `make integration-test-mibs` | the package tests with the integration tests, which read `mibs/`; `RUN=<pattern>` narrows them |
 | `make bench-parser` | the benchmarks |
 | `make coverage-parser` | the coverage report |
 
