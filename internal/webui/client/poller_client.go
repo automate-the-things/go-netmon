@@ -11,7 +11,7 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"net/url"
+	neturl "net/url"
 	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
@@ -185,8 +185,8 @@ func (c *PollerClient) RegisterDevice(
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/api/poller/devices", c.baseURL)
-	if _, err = c.doRequestWithRetry(ctx, http.MethodPost, url, body); err != nil {
+	endpoint := fmt.Sprintf("%s/api/poller/devices", c.baseURL)
+	if _, err = c.doRequestWithRetry(ctx, http.MethodPost, endpoint, body); err != nil {
 		var status *httpError
 		if errors.As(err, &status) && status.statusCode == http.StatusConflict {
 			log.Printf("Device %s is already registered with the poller", device.Name)
@@ -287,8 +287,8 @@ func (c *PollerClient) GetDeviceStatus(ctx context.Context, deviceName string) (
 
 // ListDevices lists all devices from the poller service
 func (c *PollerClient) ListDevices(ctx context.Context) ([]DeviceInfo, error) {
-	url := fmt.Sprintf("%s/api/poller/devices", c.baseURL)
-	respBody, err := c.doRequestWithRetry(ctx, http.MethodGet, url, nil)
+	endpoint := fmt.Sprintf("%s/api/poller/devices", c.baseURL)
+	respBody, err := c.doRequestWithRetry(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list devices: %w", err)
 	}
@@ -311,7 +311,7 @@ var errNoDeviceName = errors.New("device name is empty")
 // against those, so their dots are escaped here. An empty name has no segment to
 // be carried in and is an error.
 func (c *PollerClient) deviceURL(deviceName string) (string, error) {
-	segment := url.PathEscape(deviceName)
+	segment := neturl.PathEscape(deviceName)
 
 	switch deviceName {
 	case "":
@@ -371,7 +371,7 @@ func (c *PollerClient) deviceToRequest(
 }
 
 // doRequestWithRetry performs an HTTP request with exponential backoff retry
-func (c *PollerClient) doRequestWithRetry(ctx context.Context, method, url string, body []byte) ([]byte, error) {
+func (c *PollerClient) doRequestWithRetry(ctx context.Context, method, endpoint string, body []byte) ([]byte, error) {
 	var lastErr error
 
 	for attempt := 0; attempt < c.maxRetries; attempt++ {
@@ -385,7 +385,7 @@ func (c *PollerClient) doRequestWithRetry(ctx context.Context, method, url strin
 			}
 		}
 
-		respBody, err := c.doRequest(ctx, method, url, body)
+		respBody, err := c.doRequest(ctx, method, endpoint, body)
 		if err == nil {
 			return respBody, nil
 		}
@@ -411,13 +411,13 @@ func (c *PollerClient) doRequestWithRetry(ctx context.Context, method, url strin
 }
 
 // doRequest performs a single HTTP request
-func (c *PollerClient) doRequest(ctx context.Context, method, url string, body []byte) ([]byte, error) {
+func (c *PollerClient) doRequest(ctx context.Context, method, endpoint string, body []byte) ([]byte, error) {
 	var reqBody io.Reader
 	if body != nil {
 		reqBody = bytes.NewReader(body)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
