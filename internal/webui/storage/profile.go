@@ -88,13 +88,16 @@ func (s *Storage) ListDeviceProfiles(ctx context.Context) ([]DeviceProfile, erro
 	// Iteration has finished; a close error cannot change the rows already read.
 	defer func() { _ = iter.Close() }()
 
+	var unreadable []string
 	for iter.First(); iter.Valid(); iter.Next() {
 		var p DeviceProfile
 		if err := json.Unmarshal(iter.Value(), &p); err != nil {
-			continue // Skip invalid entries
+			unreadable = append(unreadable, string(iter.Key()))
+			continue
 		}
 		profiles = append(profiles, p)
 	}
+	warnUnreadable("device profile", unreadable)
 
 	if err := iter.Error(); err != nil {
 		return nil, fmt.Errorf("iterator error: %w", err)
