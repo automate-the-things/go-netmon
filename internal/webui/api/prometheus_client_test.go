@@ -133,7 +133,7 @@ func TestPrometheusQueryRange(t *testing.T) {
 		t.Fatalf("results = %d, want 2", len(results))
 	}
 
-	first, ok := results[0].(map[string]interface{})
+	first, ok := results[0].(map[string]any)
 	if !ok {
 		t.Fatalf("result 0 is %T, want a map", results[0])
 	}
@@ -141,7 +141,7 @@ func TestPrometheusQueryRange(t *testing.T) {
 		t.Errorf("range result = %v, want a values series", first)
 	}
 
-	second, ok := results[1].(map[string]interface{})
+	second, ok := results[1].(map[string]any)
 	if !ok {
 		t.Fatalf("result 1 is %T, want a map", results[1])
 	}
