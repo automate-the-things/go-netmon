@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -451,29 +452,60 @@ func TestConfigExportWritesThroughOnlyADescriptor(t *testing.T) {
 	}
 }
 
-// TestConfigExportRefusesAPathThatNamesADirectory covers paths that can only
-// name a directory: the error is the one that opening the path gives.
-// startCopyOfSleep runs a copy of sleep from path until the test ends and
-// returns its directory in /proc.
-func startCopyOfSleep(t *testing.T, path string) string {
+// exportChildEnv makes TestExportChild run as the program of a process.
+const exportChildEnv = "NETMON_TEST_EXPORT_CHILD"
+
+// TestExportChild says that it runs and then waits until its input ends.
+func TestExportChild(t *testing.T) {
+	if os.Getenv(exportChildEnv) == "" {
+		t.Skip("runs only as a child process")
+	}
+	fmt.Println("running")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// startProgram runs the test binary from path until the test ends and returns
+// the directory of the process in /proc. It does not use a program of the
+// machine: one that exits early leaves a process whose exe link names nothing.
+func startProgram(t *testing.T, path string) string {
 	t.Helper()
 	if _, err := os.Stat("/proc/self/exe"); err != nil {
 		t.Skipf("no /proc here: %v", err)
 	}
-	sleep, err := exec.LookPath("sleep")
+	binary, err := os.Executable()
 	if err != nil {
-		t.Skipf("no program to run: %v", err)
+		t.Fatalf("Executable: %v", err)
 	}
-	program, err := os.ReadFile(sleep)
+	// A hard link saves a copy of a large file where the file system allows it.
+	if err = os.Link(binary, path); err != nil {
+		program, readErr := os.ReadFile(binary)
+		if readErr != nil {
+			t.Fatalf("ReadFile: %v", readErr)
+		}
+		if err = os.WriteFile(path, program, 0o700); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+
+	cmd := exec.Command(path, "-test.run=^TestExportChild$")
+	cmd.Env = append(os.Environ(), exportChildEnv+"=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	// The child waits for the end of this pipe, which stays open until Wait.
+	if _, err = cmd.StdinPipe(); err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
+		t.Fatalf("StdoutPipe: %v", err)
 	}
-	if err = os.WriteFile(path, program, 0o700); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	cmd := &exec.Cmd{Path: path, Args: []string{"sleep", "600"}}
 	if err = cmd.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || line != "running\n" {
+		_ = cmd.Process.Kill()
+		t.Fatalf("the child does not run: output %q (%v), %v, stderr %q", line, err, cmd.Wait(), stderr.String())
 	}
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
@@ -490,7 +522,7 @@ func TestConfigExportRefusesAnExecutableLink(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, path occupied %t", through, occupied), func(t *testing.T) {
 				dir := t.TempDir()
 				program := filepath.Join(dir, "program")
-				output := startCopyOfSleep(t, program) + "/exe"
+				output := startProgram(t, program) + "/exe"
 
 				// The upgrade: another file takes the place of the program.
 				upgrade := filepath.Join(dir, "upgrade")
@@ -535,7 +567,7 @@ func TestConfigExportRefusesAnExecutableLink(t *testing.T) {
 }
 
 func TestConfigExportRefusesTheLinkOfARunningProgram(t *testing.T) {
-	process := startCopyOfSleep(t, filepath.Join(t.TempDir(), "program"))
+	process := startProgram(t, filepath.Join(t.TempDir(), "program"))
 	for _, output := range []string{
 		process + "/exe", process + "/task/" + filepath.Base(process) + "/exe", "/proc/self/exe",
 	} {
@@ -689,7 +721,7 @@ func TestConfigExportFollowsALongChainIntoProc(t *testing.T) {
 func TestConfigExportRefusesAnExecutableLinkHoweverNamed(t *testing.T) {
 	dir := t.TempDir()
 	program := filepath.Join(dir, "program")
-	process := startCopyOfSleep(t, program)
+	process := startProgram(t, program)
 	if err := os.Remove(program); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
@@ -729,6 +761,8 @@ func TestIsDescriptorDir(t *testing.T) {
 	}
 }
 
+// TestConfigExportRefusesAPathThatNamesADirectory covers paths that can only
+// name a directory: the error is the one that opening the path gives.
 func TestConfigExportRefusesAPathThatNamesADirectory(t *testing.T) {
 	for _, output := range []string{
 		"config.tar.gz/", "link/", "link-to-slash", "link-to-link", "missing/",
