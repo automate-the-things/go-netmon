@@ -2,8 +2,10 @@ package poller
 
 import (
 	"errors"
+	"net"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -205,6 +207,44 @@ func TestCycleUnreachableWithoutReachingTheThreshold(t *testing.T) {
 	}
 	if !c.unreachable() {
 		t.Error("a device that answered the only operation attempted of it was called reachable")
+	}
+}
+
+// TestCyclesWithNoRouteBackOff covers a device the network cannot deliver to:
+// every operation fails at once instead of timing out, and the device is just
+// as unreachable.
+func TestCyclesWithNoRouteBackOff(t *testing.T) {
+	t.Parallel()
+
+	noRoute := &net.OpError{
+		Op:  "write",
+		Net: "udp",
+		Err: &os.SyscallError{Syscall: "write", Err: syscall.EHOSTUNREACH},
+	}
+
+	const interval = time.Minute
+	r := newReachability(t.Name(), interval)
+	t.Cleanup(r.forget)
+
+	for i, want := range []time.Duration{interval, 2 * interval, 4 * interval} {
+		var c cycle
+		c.record(&snmp.GetError{Count: 3, Err: noRoute})
+		for c.silent < silenceThreshold && c.answered == 0 {
+			c.record(&snmp.WalkError{Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Err: noRoute})
+		}
+
+		if !c.abandoned() {
+			t.Errorf("cycle %d was not abandoned although no operation reached the device", i+1)
+		}
+		if !c.unreachable() {
+			t.Errorf("cycle %d did not judge a device with no route unreachable", i+1)
+		}
+		if got := r.record(!c.unreachable()); got != want {
+			t.Errorf("after %d cycles with no route the wait is %s, want %s", i+1, got, want)
+		}
+	}
+	if !r.unreachable() {
+		t.Error("a device with no route is reported reachable")
 	}
 }
 
