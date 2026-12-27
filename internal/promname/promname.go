@@ -24,6 +24,9 @@ import (
 // It matches metrics.metricNamePrefix.
 const Prefix = "snmp_"
 
+// infoSuffix ends the name of every info metric.
+const infoSuffix = "_info"
+
 // DeviceLabel carries the configured name of the polled device.
 const DeviceLabel = "device"
 
@@ -61,7 +64,7 @@ func NameWithPrefix(prefix, objectName string) string {
 // same. Matching it exactly is the whole point -- a consumer that sanitized
 // where the exporter does not would query a name no series has.
 func InfoMetricName(columnName string) string {
-	return Prefix + strings.ToLower(columnName) + "_info"
+	return Prefix + strings.ToLower(columnName) + infoSuffix
 }
 
 // IndexLabel returns the label the exporter puts an index column's decoded
@@ -87,7 +90,7 @@ func IndexLabel(columnName string) string {
 // Measured on access-01: thirteen of them, including the device's own name and
 // firmware version, drawn as flat lines.
 func IsInfoMetric(metric string) bool {
-	return strings.HasPrefix(metric, Prefix) && strings.HasSuffix(metric, "_info")
+	return strings.HasPrefix(metric, Prefix) && strings.HasSuffix(metric, infoSuffix)
 }
 
 // IdentityLabel returns the label an info metric's value ALSO appears in, on
@@ -105,19 +108,10 @@ func IsInfoMetric(metric string) bool {
 // this derivation exact rather than a guess, and
 // TestIdentityLabelRoundTripsWithTheExporter pins it.
 func IdentityLabel(infoMetric string) string {
-	// Both prefix and suffix must be present.
-	if !strings.HasPrefix(infoMetric, Prefix) || !strings.HasSuffix(infoMetric, "_info") {
+	if !IsInfoMetric(infoMetric) {
 		return ""
 	}
-	return strings.TrimSuffix(strings.TrimPrefix(infoMetric, Prefix), "_info")
-}
-
-// RawOIDMetricName returns the name the exporter falls back to for an instance
-// OID that no loaded MIB describes. It is the only case in which a metric name
-// still carries an OID, and the only case in which one metric name means one
-// table row.
-func RawOIDMetricName(instanceOID string) string {
-	return metrics.SanitizeMetricName(Prefix + instanceOID)
+	return strings.TrimSuffix(strings.TrimPrefix(infoMetric, Prefix), infoSuffix)
 }
 
 // EntitySensorMetricName returns the metric name the exporter publishes
