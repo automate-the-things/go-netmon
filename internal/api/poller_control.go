@@ -1,5 +1,5 @@
 // Package api exposes the poller's own HTTP control surface: device
-// registration, poll status and health.
+// registration and poll status.
 package api
 
 import (
@@ -113,18 +113,13 @@ func (h *PollerControlHandler) HandleRegisterDevice(w http.ResponseWriter, r *ht
 		return
 	}
 
-	// Initialize status tracker
-	pollInterval := fmt.Sprintf("%ds", device.PollInterval)
-	if device.PollInterval == 0 {
-		pollInterval = fmt.Sprintf("%ds", h.config.Global.DefaultPollInterval)
-	}
-	h.statusTracker.InitializeDevice(device.Name, pollInterval, device.Tags)
+	h.initializeStatus(device)
 
 	log.Printf("Successfully registered device: %s (address: %s, profile: %s)",
 		device.Name, device.Address, device.Profile)
 
 	// Return the created device
-	resp := h.deviceToResponse(device, nil)
+	resp := h.deviceToResponse(device)
 	h.respondJSON(w, http.StatusCreated, resp)
 }
 
@@ -181,17 +176,12 @@ func (h *PollerControlHandler) HandleUpdateDevice(w http.ResponseWriter, r *http
 		return
 	}
 
-	// Update status tracker
-	pollInterval := fmt.Sprintf("%ds", device.PollInterval)
-	if device.PollInterval == 0 {
-		pollInterval = fmt.Sprintf("%ds", h.config.Global.DefaultPollInterval)
-	}
-	h.statusTracker.InitializeDevice(device.Name, pollInterval, device.Tags)
+	h.initializeStatus(device)
 
 	log.Printf("Successfully updated device: %s", deviceName)
 
 	// Return the updated device
-	resp := h.deviceToResponse(device, nil)
+	resp := h.deviceToResponse(device)
 	h.respondJSON(w, http.StatusOK, resp)
 }
 
@@ -241,14 +231,6 @@ func (h *PollerControlHandler) HandleListDevices(w http.ResponseWriter, r *http.
 	// Build device list with status
 	devices := make([]DeviceResponse, 0, len(workerStatus))
 	for _, worker := range workerStatus {
-		// Get status from tracker, with the poller's own view of whether the
-		// device is answering merged in.
-		status := h.statusTracker.GetStatus(worker.DeviceName)
-		if status == nil {
-			status = neverPolled(worker)
-		}
-		applyReachability(status, worker)
-
 		// Create device response from worker's device config
 		device := DeviceResponse{
 			Name:         worker.Device.Name,
@@ -259,7 +241,7 @@ func (h *PollerControlHandler) HandleListDevices(w http.ResponseWriter, r *http.
 			Profile:      worker.Device.Profile,
 			Modules:      worker.Device.Modules,
 			Tags:         worker.Device.Tags,
-			Status:       status,
+			Status:       h.workerStatus(worker),
 		}
 
 		devices = append(devices, device)
@@ -297,15 +279,24 @@ func (h *PollerControlHandler) HandleGetDeviceStatus(w http.ResponseWriter, r *h
 	h.respondJSON(w, http.StatusOK, status)
 }
 
-// deviceStatus merges the tracker's last poll with the poller's reachability; nil only when neither knows the device.
-func (h *PollerControlHandler) deviceStatus(deviceName string) *DeviceStatus {
-	status := h.statusTracker.GetStatus(deviceName)
+// initializeStatus starts tracking a device the poller has just taken on.
+// requestToDevice has already given it an interval.
+func (h *PollerControlHandler) initializeStatus(device *config.Device) {
+	h.statusTracker.InitializeDevice(device.Name, fmt.Sprintf("%ds", device.PollInterval), device.Tags)
+}
 
+// deviceStatus returns a device's status; nil only when neither the tracker nor the poller knows the device.
+func (h *PollerControlHandler) deviceStatus(deviceName string) *DeviceStatus {
 	worker, polling := h.poller.WorkerStatus(deviceName)
 	if !polling {
-		return status
+		return h.statusTracker.GetStatus(deviceName)
 	}
+	return h.workerStatus(worker)
+}
 
+// workerStatus merges the tracker's last poll of a device with the poller's reachability.
+func (h *PollerControlHandler) workerStatus(worker poller.WorkerStatus) *DeviceStatus {
+	status := h.statusTracker.GetStatus(worker.DeviceName)
 	if status == nil {
 		status = neverPolled(worker)
 	}
@@ -400,7 +391,7 @@ func (h *PollerControlHandler) requestToDevice(req *RegisterDeviceRequest) *conf
 }
 
 // deviceToResponse converts a config.Device to a DeviceResponse
-func (h *PollerControlHandler) deviceToResponse(device *config.Device, status *DeviceStatus) DeviceResponse {
+func (h *PollerControlHandler) deviceToResponse(device *config.Device) DeviceResponse {
 	return DeviceResponse{
 		Name:         device.Name,
 		Address:      device.Address,
@@ -410,7 +401,6 @@ func (h *PollerControlHandler) deviceToResponse(device *config.Device, status *D
 		Profile:      device.Profile,
 		Modules:      device.Modules,
 		Tags:         device.Tags,
-		Status:       status,
 	}
 }
 
