@@ -59,8 +59,11 @@ branch it would prepare. Without it the target:
    `RELEASE_GIT`, pushes the branch, and prints the `gh pr create` command
    that opens the PR.
 
-It pushes nothing to `main` and creates no tag. If the push is rejected, the
-commit exists only on the local branch; the error prints how to retry or undo.
+It pushes nothing to `main` and creates no tag. If the fold, the check or the
+commit fails, the checkout stays on the unfinished release branch and the error
+prints the command that undoes it; run it before trying again. If the push is
+rejected, the commit exists only on the local branch; the error prints how to
+retry or undo.
 
 | Variable | Default | Meaning |
 |---|---|---|
