@@ -769,7 +769,6 @@ func TestMIBStoreErrors(t *testing.T) {
 	}{
 		{"no loader", nil, "MIB loader not available"},
 		{"loader without storage", &mockMIBLoaderForDashboard{storage: nil}, "MIB storage not available"},
-		{"loader with the wrong storage", &mockMIBLoaderForDashboard{storage: "not a store"}, "unexpected MIB storage type"},
 	}
 
 	for _, tt := range tests {

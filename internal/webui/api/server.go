@@ -23,6 +23,8 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/logging"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
+	mibstorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/promname"
 	"github.com/jeremyhahn/go-netmon/internal/webui/alarm"
 	"github.com/jeremyhahn/go-netmon/internal/webui/client"
@@ -96,8 +98,11 @@ type MIBLoader interface {
 	// what has changed and nothing else.
 	EnsureModuleCurrent(moduleName string) error
 
-	GetParser() interface{}  // Returns *parser.Parser (actual concrete type)
-	GetStorage() interface{} // Returns *storage.Storage (actual concrete type)
+	// GetParser returns the parser modules are read with.
+	GetParser() *parser.Parser
+
+	// GetStorage returns the MIB metadata store.
+	GetStorage() *mibstorage.Storage
 }
 
 // MIBProvider provides MIB information

@@ -18,7 +18,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/logging"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/sdnotify"
 	"github.com/jeremyhahn/go-netmon/internal/webui"
 	"github.com/jeremyhahn/go-netmon/internal/webui/alarm"
@@ -186,9 +185,8 @@ func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) er
 	log.Println("MIB modules loaded successfully")
 
 	// Get MIB storage
-	mibStorageInterface := mibLoader.GetStorage()
-	mibStorage, ok := mibStorageInterface.(*storage.Storage)
-	if !ok || mibStorage == nil {
+	mibStorage := mibLoader.GetStorage()
+	if mibStorage == nil {
 		return fmt.Errorf("MIB loader returned no usable storage")
 	}
 

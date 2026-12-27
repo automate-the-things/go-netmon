@@ -406,13 +406,13 @@ func (l *Loader) clearModule(moduleName string) error {
 	return nil
 }
 
-// GetStorage returns the storage instance as interface{} to avoid import cycles
-func (l *Loader) GetStorage() interface{} {
+// GetStorage returns the MIB metadata store.
+func (l *Loader) GetStorage() *storage.Storage {
 	return l.storage
 }
 
-// GetParser returns the parser instance as interface{} to avoid import cycles
-func (l *Loader) GetParser() interface{} {
+// GetParser returns the parser, which has every configured MIB path on its search list.
+func (l *Loader) GetParser() *parser.Parser {
 	return l.parser
 }
 

@@ -13,7 +13,7 @@ func TestEnsureModuleRetriesAModuleStoredInPart(t *testing.T) {
 	mibs := t.TempDir()
 	writeMIB(t, mibs, "FIXTURE-MIB", fixtureMIB)
 	l, _ := newLoader(t, nil, mibs)
-	store := storeOf(t, l)
+	store := l.GetStorage()
 
 	errStore := errors.New("injected store failure")
 	l.storeOID = func(meta *mib.OIDMetadata) error {
