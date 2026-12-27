@@ -156,12 +156,6 @@ func checkComposeFile(path string) error {
 	return nil
 }
 
-// Project reports the compose project this service operates on.
-func (s *Service) Project() string { return s.cfg.Project }
-
-// RepoRoot reports the repository this service backs up from.
-func (s *Service) RepoRoot() string { return s.cfg.RepoRoot }
-
 // DefaultBackupDir reports where backups are written when no destination is
 // given.
 func (s *Service) DefaultBackupDir() string { return filepath.Join(s.cfg.RepoRoot, "backups") }
@@ -225,8 +219,13 @@ func (s *Service) assertVolumeOwned(ctx context.Context, volume string) error {
 	if !exists {
 		return &VolumeMissingError{Volume: volume}
 	}
-	if project != s.cfg.Project {
-		return &VolumeOwnershipError{Volume: volume, Project: s.cfg.Project, Labeled: project}
+	return s.checkVolumeLabel(volume, project)
+}
+
+// checkVolumeLabel refuses a volume labeled with a project other than the pinned one.
+func (s *Service) checkVolumeLabel(volume, labeled string) error {
+	if labeled != s.cfg.Project {
+		return &VolumeOwnershipError{Volume: volume, Project: s.cfg.Project, Labeled: labeled}
 	}
 	return nil
 }

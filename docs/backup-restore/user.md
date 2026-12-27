@@ -67,8 +67,8 @@ The host directory is read from the compose bind mount whose target is
 - `--mib-tree DIR` names the directory explicitly. The path must be absolute.
 
 Restoring `mibs` empties the destination and then extracts into it. If the
-destination holds files, the restore needs `--allow-tree-overwrite` as well as
-`--apply`, and refuses before it stops anything otherwise. Both backup and
+destination holds anything, also only links or empty directories, the restore
+needs `--allow-tree-overwrite` as well as `--apply`, and refuses before it stops anything otherwise. Both backup and
 restore refuse destinations such as `/`, `/usr`, `$HOME` and the repository
 root.
 
@@ -150,8 +150,13 @@ make stack-verify BEFORE=before.json AFTER=after.json
 ```
 
 The comparison fails if the configuration differs or if the oldest retained
-sample moved forward. It reports metric counts without comparing them, because
-a running stack keeps collecting.
+sample moved forward by more than one hour. When the history fills the searched
+window, the hour counts from the start of the window of the later capture. The
+comparison reports metric counts without comparing them, because a running stack
+keeps collecting.
+
+A capture fails when the web UI does not answer a request for the configuration.
+A failed capture leaves an existing file unchanged.
 
 The web UI serves nothing until its MIB catalog is loaded. On a cold catalog
 the container can report `unhealthy` until then.

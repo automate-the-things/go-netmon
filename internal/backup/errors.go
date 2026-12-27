@@ -7,15 +7,19 @@ import (
 
 // --- containment ----------------------------------------------------------
 
-// PathEscapeError reports a path that cannot be expressed inside a root.
+// PathEscapeError reports a path that cannot be used inside a root, or one that
+// an archive walk met outside the directory it archives.
 //
-// It is returned before any system call is attempted. The kernel-level check in
-// os.Root refuses the same paths; this type exists so the refusal carries the
-// root, its stated purpose and the reason, which a bare syscall error does not.
+// A Root returns it before it attempts any system call. The kernel-level check
+// in os.Root refuses the paths that leave the root too; this type exists so the
+// refusal carries the root, its stated purpose and the reason, which a bare
+// syscall error does not.
 type PathEscapeError struct {
-	// Purpose is the reason the root was opened, as given to Open or Create.
+	// Purpose is the reason the root was opened, as given to Open or Create, or
+	// "archive" for an archive walk.
 	Purpose string
-	// Root is the absolute directory the root is anchored on.
+	// Root is the absolute directory the root is anchored on, or for an archive
+	// walk the archived directory relative to its root.
 	Root string
 	// Path is the offending path, exactly as the caller supplied it.
 	Path string
@@ -393,6 +397,26 @@ func (e *SafetyBackupError) Error() string {
 }
 
 func (e *SafetyBackupError) Unwrap() error { return e.Err }
+
+// RestoreFailedError reports a restore that failed after the safety backup step.
+// It says what state the deployment is in and where the previous data is.
+type RestoreFailedError struct {
+	// State describes what the restore had already changed.
+	State string
+	// SafetyBackup is the backup of the previous data; empty if none was taken.
+	SafetyBackup string
+	Err          error
+}
+
+func (e *RestoreFailedError) Error() string {
+	previous := "no safety backup of the previous data was taken"
+	if e.SafetyBackup != "" {
+		previous = "the previous data is in the safety backup " + e.SafetyBackup
+	}
+	return "backup: restore failed: " + e.State + "; " + previous + ": " + e.Err.Error()
+}
+
+func (e *RestoreFailedError) Unwrap() error { return e.Err }
 
 // --- docker ---------------------------------------------------------------
 
