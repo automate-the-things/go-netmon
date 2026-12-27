@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,14 +66,13 @@ func TestRunServesWithABadLoggingSetting(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, systemd.notifier, time.Now()) }()
+	done := startRun(ctx, t, logs, systemd.notifier)
 	systemd.servingAddress(t)
 	cancel()
 	require.NoError(t, waitForRun(t, done))
 
 	assert.Contains(t, logs.String(), "Warning: failed to load config, using defaults")
-	assert.Contains(t, logs.String(), "Logging initialized (level: info, format: json, output: stdout)")
+	assert.Contains(t, logs.String(), `"level":"INFO","msg":"Listening`, "the default level and format are not in use")
 }
 
 // mainHelperEnv makes TestMainHelper run main in a process of its own.
