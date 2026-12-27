@@ -42,7 +42,7 @@ func TestAModuleReportingNothingTellsTheReaderToWait(t *testing.T) {
 	// The device answers for IF-MIB and says nothing about the KVM. Both are
 	// assigned.
 	s := catalogStub(t,
-		[]map[string]interface{}{
+		[]map[string]any{
 			{catMetric: "snmp_ifInOctets", catModule: "IF-MIB", catKind: "counter",
 				catDescription: "octets in"},
 		},
@@ -95,7 +95,7 @@ func TestUncatalogedMetricsExplainThemselvesWithoutReadingAsAFault(t *testing.T)
 // dashboard. A warning that always appears is a warning nobody reads.
 func TestAFullyDescribedModuleIsSilent(t *testing.T) {
 	s := catalogStub(t,
-		[]map[string]interface{}{
+		[]map[string]any{
 			{catMetric: "snmp_ifInOctets", catModule: "IF-MIB", catKind: "counter",
 				catDescription: "octets in"},
 			{catMetric: "snmp_ifOutOctets", catModule: "IF-MIB", catKind: "counter",
@@ -117,7 +117,7 @@ func TestAFullyDescribedModuleIsSilent(t *testing.T) {
 // TestAModuleTheCatalogCannotLabelIsReportedWithBothCounts checks a module with undescribed panels reports both counts.
 func TestAModuleTheCatalogCannotLabelIsReportedWithBothCounts(t *testing.T) {
 	s := catalogStub(t,
-		[]map[string]interface{}{
+		[]map[string]any{
 			{catMetric: "snmp_ifInOctets", catModule: "IF-MIB", catKind: "counter",
 				catDescription: "octets in"},
 			// Type never resolved: a row, and nothing on it.
@@ -143,7 +143,7 @@ func TestAModuleTheCatalogCannotLabelIsReportedWithBothCounts(t *testing.T) {
 // TestDerivedFamiliesAreNotWarnedAbout checks described families without a module are not flagged as unresolved.
 func TestDerivedFamiliesAreNotWarnedAbout(t *testing.T) {
 	s := catalogStub(t,
-		[]map[string]interface{}{
+		[]map[string]any{
 			{catMetric: "snmp_entity_sensor_dbm", catUnit: "dBm", catKind: "gauge",
 				catDescription: "optical power"},
 		},
@@ -164,7 +164,7 @@ func TestDerivedFamiliesAreNotWarnedAbout(t *testing.T) {
 // really cannot be labeled, and the count is what an operator watches.
 func TestTheUnlabelableOnesAreStillCounted(t *testing.T) {
 	s := catalogStub(t,
-		[]map[string]interface{}{
+		[]map[string]any{
 			{catMetric: "snmp_entity_sensor_dbm", catUnit: "dBm", catKind: "gauge",
 				catDescription: "optical power"},
 		},
