@@ -14,9 +14,10 @@ import (
 
 // Storage provides persistent storage for MIB metadata using PebbleDB
 type Storage struct {
-	db   *pebble.DB
-	path string
-	mu   sync.RWMutex
+	db    *pebble.DB
+	cache *pebble.Cache // the reference pebble.NewCache returned, released by Close
+	path  string
+	mu    sync.RWMutex
 }
 
 // Key prefixes; the module index prefixes sort outside the "mod:" range that ListModules and Count scan.
@@ -45,17 +46,26 @@ var indexedMarker = []byte{1}
 
 // New creates a new MIB storage instance
 func New(path string) (*Storage, error) {
+	return open(path, pebble.NewCache(64<<20)) // 64MB cache
+}
+
+// open opens the store at path and takes over the caller's reference on cache:
+// Close releases it, or open itself when it fails. Pebble holds and releases
+// a reference of its own.
+func open(path string, cache *pebble.Cache) (*Storage, error) {
 	db, err := pebble.Open(path, &pebble.Options{
-		Cache:        pebble.NewCache(64 << 20), // 64MB cache
+		Cache:        cache,
 		MaxOpenFiles: 500,
 	})
 	if err != nil {
+		cache.Unref()
 		return nil, fmt.Errorf("failed to open pebble db: %w", err)
 	}
 
 	return &Storage{
-		db:   db,
-		path: path,
+		db:    db,
+		cache: cache,
+		path:  path,
 	}, nil
 }
 
@@ -67,6 +77,10 @@ func (s *Storage) Close() error {
 	if s.db != nil {
 		err := s.db.Close()
 		s.db = nil // Set to nil to prevent double-close
+		if s.cache != nil {
+			s.cache.Unref()
+			s.cache = nil
+		}
 		return err
 	}
 	return nil
