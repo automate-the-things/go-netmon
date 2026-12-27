@@ -332,28 +332,28 @@ func applyReachability(status *DeviceStatus, worker poller.WorkerStatus) {
 // validateRegisterRequest validates the register device request
 func (h *PollerControlHandler) validateRegisterRequest(req *RegisterDeviceRequest) error {
 	if req.Name == "" {
-		return fmt.Errorf("name is required")
+		return errors.New("name is required")
 	}
 	if req.Address == "" {
-		return fmt.Errorf("address is required")
+		return errors.New("address is required")
 	}
 	if req.SNMPVersion == "" {
-		return fmt.Errorf("snmp_version is required")
+		return errors.New("snmp_version is required")
 	}
 	if req.SNMPVersion != "1" && req.SNMPVersion != "2c" && req.SNMPVersion != "3" {
-		return fmt.Errorf("snmp_version must be '1', '2c' or '3'")
+		return errors.New("snmp_version must be '1', '2c' or '3'")
 	}
 	if err := snmppolicy.Check(req.SNMPVersion, req.AuthProtocol, req.PrivProtocol); err != nil {
 		return err
 	}
 	if (req.SNMPVersion == "1" || req.SNMPVersion == "2c") && req.Community == "" {
-		return fmt.Errorf("community is required for SNMPv1 and SNMPv2c")
+		return errors.New("community is required for SNMPv1 and SNMPv2c")
 	}
 	if req.SNMPVersion == "3" && req.Username == "" {
-		return fmt.Errorf("username is required for SNMPv3")
+		return errors.New("username is required for SNMPv3")
 	}
 	if req.PollInterval < 0 {
-		return fmt.Errorf("poll_interval must be non-negative")
+		return errors.New("poll_interval must be non-negative")
 	}
 
 	return nil
@@ -423,7 +423,7 @@ func (h *PollerControlHandler) extractDeviceName(path string) string {
 }
 
 // respondJSON sends a JSON response
-func (h *PollerControlHandler) respondJSON(w http.ResponseWriter, status int, data interface{}) {
+func (h *PollerControlHandler) respondJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 

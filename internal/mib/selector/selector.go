@@ -3,9 +3,9 @@
 package selector
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
-	"strings"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
@@ -40,7 +40,7 @@ func New(store *storage.Storage) *Selector {
 // SelectOIDs selects OIDs to poll for a device based on its profile
 func (s *Selector) SelectOIDs(profile *DeviceProfile) ([]*mib.OIDMetadata, error) {
 	if profile == nil {
-		return nil, fmt.Errorf("profile cannot be nil")
+		return nil, errors.New("profile cannot be nil")
 	}
 
 	var allOIDs []*mib.OIDMetadata
@@ -122,58 +122,4 @@ func matchesAny(s string, patterns []*regexp.Regexp) bool {
 		}
 	}
 	return false
-}
-
-// GetStatistics returns statistics about selected OIDs
-func (s *Selector) GetStatistics(profile *DeviceProfile) (*SelectionStats, error) {
-	oids, err := s.SelectOIDs(profile)
-	if err != nil {
-		return nil, err
-	}
-
-	stats := &SelectionStats{
-		TotalOIDs: len(oids),
-		ByModule:  make(map[string]int),
-		ByType:    make(map[string]int),
-	}
-
-	for _, oid := range oids {
-		stats.ByModule[oid.Module]++
-		stats.ByType[oid.Type]++
-
-		switch {
-		case oid.IsCounter():
-			stats.Counters++
-		case oid.IsGauge():
-			stats.Gauges++
-		case oid.IsString():
-			stats.Strings++
-		}
-	}
-
-	return stats, nil
-}
-
-// SelectionStats holds statistics about OID selection
-type SelectionStats struct {
-	TotalOIDs int
-	Counters  int
-	Gauges    int
-	Strings   int
-	ByModule  map[string]int
-	ByType    map[string]int
-}
-
-// String returns a human-readable representation of statistics
-func (s *SelectionStats) String() string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Total OIDs: %d\n", s.TotalOIDs)
-	fmt.Fprintf(&sb, "  Counters: %d\n", s.Counters)
-	fmt.Fprintf(&sb, "  Gauges: %d\n", s.Gauges)
-	fmt.Fprintf(&sb, "  Strings: %d\n", s.Strings)
-	fmt.Fprintf(&sb, "By Module:\n")
-	for module, count := range s.ByModule {
-		fmt.Fprintf(&sb, "  %s: %d\n", module, count)
-	}
-	return sb.String()
 }

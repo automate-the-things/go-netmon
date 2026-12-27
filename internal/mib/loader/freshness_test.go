@@ -113,7 +113,7 @@ func TestFileNameDifferingFromModuleNameLoadsAndStaysCached(t *testing.T) {
 	if !cold.HasModule("FIXTURE-MIB") {
 		t.Fatal("the module is not stored under the name it declares")
 	}
-	oids, err := storeOf(t, cold).ListModuleOIDs("FIXTURE-MIB")
+	oids, err := cold.GetStorage().ListModuleOIDs("FIXTURE-MIB")
 	if err != nil || len(oids) == 0 {
 		t.Fatalf("objects of the declared module not resolved: %d, %v", len(oids), err)
 	}
@@ -141,7 +141,7 @@ func TestRestartReparsesAnEditedFile(t *testing.T) {
 	if err := first.Load(); err != nil {
 		t.Fatalf("first Load: %v", err)
 	}
-	if _, err := storeOf(t, first).GetOIDByName("FIXTURE-MIB", "fixtureSecondScalar"); err == nil {
+	if _, err := first.GetStorage().GetOIDByName("FIXTURE-MIB", "fixtureSecondScalar"); err == nil {
 		t.Fatal("the unedited module already defines fixtureSecondScalar")
 	}
 	closeFirst()
@@ -159,7 +159,7 @@ func TestRestartReparsesAnEditedFile(t *testing.T) {
 	if second.Revision() == 0 {
 		t.Fatal("an edited MIB file was not reparsed on restart")
 	}
-	if _, err := storeOf(t, second).GetOIDByName("FIXTURE-MIB", "fixtureSecondScalar"); err != nil {
+	if _, err := second.GetStorage().GetOIDByName("FIXTURE-MIB", "fixtureSecondScalar"); err != nil {
 		t.Errorf("the edit did not reach the store: %v", err)
 	}
 	closeSecond()

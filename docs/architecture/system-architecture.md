@@ -1,6 +1,6 @@
 # System architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How the go-netmon processes fit together. Ports and volumes are those of `docker-compose.yml`.
 
 ## Processes
@@ -63,7 +63,7 @@ select. Results get their labels and go to Prometheus in batches. See
 [export ordering](../metrics/architecture.md#export-ordering).
 
 **Metric catalog.** One poller per fleet publishes what each metric means as
-series in Prometheus. See [metric catalog](../metrics/architecture.md).
+series in Prometheus. See [metric catalog](../metrics/architecture.md#the-metric-catalog).
 
 **Reading.** The web UI builds dashboards from Prometheus and streams live values
 to browsers. See [web UI](../web-ui/architecture.md) and
