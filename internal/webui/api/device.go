@@ -118,9 +118,8 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, HandlerBudget)
 		defer cancel()
-		if err := s.detachFromPoller(ctx, stored.Name); err != nil {
-			// The wrapper's text is about a delete, so only its cause is logged.
-			log.Printf("Warning: failed to remove the old name %q of a renamed device from poller: %v", stored.Name, errors.Unwrap(err))
+		if err := s.detachFromPoller(ctx, stored.Name, true); err != nil {
+			log.Printf("Warning: %v", err)
 		}
 	}
 	s.pushDevice(ctx, &device, "update device in poller", PollerClient.UpdateDevice)
@@ -180,7 +179,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 
 	// Stop the polling before touching the record. A failure here deletes
 	// nothing, which is the point: the device stays whole rather than half.
-	if err := s.detachFromPoller(r.Context(), device.Name); err != nil {
+	if err := s.detachFromPoller(r.Context(), device.Name, false); err != nil {
 		s.log().WarnContext(r.Context(), "a device was not deleted because the poller is still polling it",
 			"device", device.Name, "error", err)
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -195,8 +194,8 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// detachFromPoller stops the poller polling a device within PollerSyncBudget; no poller, or a 404 from it, counts as detached.
-func (s *Server) detachFromPoller(ctx context.Context, name string) error {
+// detachFromPoller stops the poller polling a device within PollerSyncBudget; no poller, or a 404 from it, counts as detached. renamed says the request is a rename, for the error text.
+func (s *Server) detachFromPoller(ctx context.Context, name string, renamed bool) error {
 	if s.pollerClient == nil {
 		return nil
 	}
@@ -205,7 +204,7 @@ func (s *Server) detachFromPoller(ctx context.Context, name string) error {
 	defer cancel()
 
 	if err := s.pollerClient.RemoveDevice(callCtx, name); err != nil {
-		return &PollerDetachError{Device: name, Err: err}
+		return &PollerDetachError{Device: name, Renamed: renamed, Err: err}
 	}
 	return nil
 }
