@@ -1,12 +1,17 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -118,7 +123,7 @@ func newConfigExportCommand(env *Env) *cobra.Command {
 
 			// An export carries community strings, so it is written for its
 			// owner only rather than with the process umask.
-			if err := os.WriteFile(output, body, 0o600); err != nil {
+			if err := writeExport(output, bytes.NewReader(body)); err != nil {
 				return &ConfigFileError{Op: "write", Path: output, Err: err}
 			}
 			return env.reportExport(output, len(body))
@@ -141,6 +146,133 @@ func (e *Env) reportExport(path string, size int) error {
 	}
 	fmt.Fprintf(e.Out, "Wrote %s (%d bytes)\n", path, size)
 	return nil
+}
+
+// exportFileMode lets only the owner read an export.
+const exportFileMode = 0o600
+
+// maxExportLinks bounds the symbolic links followed from --output.
+const maxExportLinks = 40
+
+// writeExport writes an export to path. A regular file is replaced as a whole,
+// so it has exportFileMode from its first byte and a failed write keeps the old
+// one. Anything else, such as a pipe or /dev/stdout, is written through.
+func writeExport(path string, content io.Reader) error {
+	target, replace, err := exportTarget(path)
+	if err != nil {
+		return exportPathError(path, err)
+	}
+	if !replace {
+		return writeThrough(path, content)
+	}
+	return exportPathError(path, replaceExport(target, content))
+}
+
+// exportTarget follows the symbolic links of path to the file they name, and
+// reports whether that file can be replaced: it is a regular file or absent,
+// and it is not reached through an open descriptor.
+func exportTarget(path string) (target string, replace bool, err error) {
+	target = path
+	for range maxExportLinks {
+		dir, name := filepath.Split(target)
+		if dir == "" {
+			dir = "."
+		}
+		dir, err = filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", false, err
+		}
+		if dir == "/dev/fd" || strings.HasPrefix(dir, "/proc/") {
+			return path, false, nil
+		}
+		target = filepath.Join(dir, name)
+
+		info, statErr := os.Lstat(target)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return target, true, nil
+		}
+		if statErr != nil {
+			return "", false, statErr
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return target, info.Mode().IsRegular(), nil
+		}
+
+		link, linkErr := os.Readlink(target)
+		if linkErr != nil {
+			return "", false, linkErr
+		}
+		if !filepath.IsAbs(link) {
+			// Not filepath.Join: it would drop a ".." that follows a link.
+			link = dir + string(filepath.Separator) + link
+		}
+		target = link
+	}
+	return "", false, &fs.PathError{Op: "open", Path: path, Err: syscall.ELOOP}
+}
+
+// writeThrough writes content to something that cannot be replaced.
+func writeThrough(path string, content io.Reader) error {
+	// path is the file the operator named on the command line.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, exportFileMode) // #nosec G304 -- the export file named on the command line
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// replaceExport writes content beside target and renames it into place.
+func replaceExport(target string, content io.Reader) error {
+	// A rename would also replace a file its owner made read-only.
+	existing, err := os.OpenFile(target, os.O_WRONLY, 0) // #nosec G304 -- the export file named on the command line
+	if err == nil {
+		err = existing.Close()
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	// CreateTemp gives the file mode 0600 at most.
+	temp, err := os.CreateTemp(filepath.Dir(target), ".netmon-export-*")
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(temp, content)
+	if err == nil {
+		err = temp.Chmod(exportFileMode)
+	}
+	if err == nil {
+		err = temp.Sync()
+	}
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(temp.Name(), target)
+	}
+	if err != nil {
+		// The write error is the one to report.
+		_ = os.Remove(temp.Name())
+	}
+	return err
+}
+
+// exportPathError names the file the operator asked for instead of the
+// temporary file or the directory that failed.
+func exportPathError(path string, err error) error {
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) {
+		return err
+	}
+	op := pathErr.Op
+	if op == "lstat" {
+		op = "open"
+	}
+	return &fs.PathError{Op: op, Path: path, Err: pathErr.Err}
 }
 
 func newConfigImportCommand(env *Env) *cobra.Command {
