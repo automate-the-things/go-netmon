@@ -9,3 +9,4 @@
 - **mibs**: A module of which some objects could not be stored is reported as failed and loaded again on the next request, instead of being recorded as complete. ([#36](../../issues/36))
 - **mibs**: Closing a MIB store, or failing to open one, releases its block cache of up to 64 MB instead of holding it. ([#36](../../issues/36))
 - **mibs**: A MIB upload that is refused or cannot be stored leaves the previously stored file and its objects as they were, instead of keeping the new file. ([#36](../../issues/36))
+- **mibs**: MIB imports run one at a time, so a failed one no longer undoes the file of another. It reloads the previous objects from the stored file itself, and says so when that file is missing or declares another module. ([#36](../../issues/36))
