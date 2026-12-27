@@ -282,13 +282,14 @@ func (p *Poller) Stop() error {
 	for _, c := range creds {
 		_ = c.Destroy()
 	}
+
+	// Close the result channel whatever happened to the connections: a second
+	// Stop does nothing, so its reader would wait for good.
+	close(p.resultChan)
+
 	if closeErr != nil {
 		return fmt.Errorf("error closing SNMP connections: %w", closeErr)
 	}
-
-	// Close result channel
-	close(p.resultChan)
-
 	return nil
 }
 
