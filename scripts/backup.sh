@@ -150,7 +150,12 @@ if selection_has mibs "${selected[@]}"; then
     [ -d "$NETMON_MIB_TREE" ] ||
         die "MIB source tree not found: $NETMON_MIB_TREE ($NETMON_MIB_TREE_SOURCE)"
     mib_tree_files="$(tree_file_count "$NETMON_MIB_TREE")"
-    [ "$mib_tree_files" -gt 0 ] ||
+    # restore.sh sets NETMON_TREE_ALLOW_NO_FILES for its safety backup: whatever
+    # it is about to delete is worth keeping, also links and empty directories.
+    mib_tree_kept="$mib_tree_files"
+    [ "${NETMON_TREE_ALLOW_NO_FILES:-0}" = 1 ] &&
+        mib_tree_kept="$(tree_entry_count "$NETMON_MIB_TREE")"
+    [ "$mib_tree_kept" -gt 0 ] ||
         die "MIB source tree holds no files: $NETMON_MIB_TREE"
     info "mib tree:   $NETMON_MIB_TREE ($mib_tree_files files, $NETMON_MIB_TREE_SOURCE)"
 fi
@@ -185,15 +190,27 @@ fetch_json() {
     curl -fsS --max-time 60 "$1" 2>/dev/null
 }
 
+# fetch_assignment prints the assignment record at the URL $1, or null when the
+# web UI answers 404: the MIB is not assigned. Any other failure is an error.
+fetch_assignment() {
+    local answer
+    answer="$(curl -sS --max-time 60 -w '\n%{http_code}' "$1" 2>/dev/null)" || return 1
+    case "${answer##*$'\n'}" in
+    200) printf '%s' "${answer%$'\n'*}" ;;
+    404) printf 'null' ;;
+    *) return 1 ;;
+    esac
+}
+
 # mib_assignments prints the assignment records of the MIB ids on stdin, read
-# from the "<url>/<id>/assignment" endpoints below $1. A record that cannot be
-# read is null.
+# from the "<url>/<id>/assignment" endpoints below $1. The record of a MIB that
+# is not assigned is null; a record that cannot be read is an error.
 mib_assignments() {
     local base="$1" assignments='[]' mid rec
     while read -r mid; do
         [ -z "$mid" ] && continue
-        rec="$(fetch_json "$base/$mid/assignment")" || rec='null'
-        assignments="$(jq -c --argjson m "$mid" --argjson r "${rec:-null}" \
+        rec="$(fetch_assignment "$base/$mid/assignment")" || return 1
+        assignments="$(jq -c --argjson m "$mid" --argjson r "$rec" \
             '. + [{mib_id: $m, assignment: $r}]' <<<"$assignments")" || return 1
     done
     printf '%s' "$assignments"
@@ -243,10 +260,10 @@ export_logical() {
         [ -z "$id" ] && continue
         local dm dp
         dm="$(fetch_json "$NETMON_WEBUI_URL/api/devices/$id/mibs")" || return 1
-        dp="$(fetch_json "$NETMON_WEBUI_URL/api/devices/$id/profiles")" || dp='null'
+        dp="$(fetch_json "$NETMON_WEBUI_URL/api/devices/$id/profiles")" || return 1
         ids="$(jq -r '.direct_mibs[]?.id // empty' <<<"$dm")" || return 1
         assignments="$(mib_assignments "$NETMON_WEBUI_URL/api/devices/$id/mibs" <<<"$ids")" || return 1
-        out="$(jq -c --argjson i "$id" --argjson m "$dm" --argjson p "${dp:-null}" \
+        out="$(jq -c --argjson i "$id" --argjson m "$dm" --argjson p "$dp" \
             --argjson a "$assignments" \
             '. + [{device_id: $i, mibs: $m, profiles: $p, direct_assignments: $a}]' <<<"$out")" || return 1
     done < <(jq -r '.devices[]?.id // empty' <<<"$devices")

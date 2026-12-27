@@ -397,6 +397,16 @@ tree_file_count() {
     find "$1" -type f | wc -l | tr -d ' '
 }
 
+# tree_entry_count counts everything below a host directory: files, directories
+# and links. Prints 0 for a directory that does not exist.
+tree_entry_count() {
+    [ -d "$1" ] || {
+        printf '0'
+        return 0
+    }
+    find "$1" -mindepth 1 -printf '.' | wc -c | tr -d ' '
+}
+
 # tree_bytes reports the apparent size of a host directory's contents.
 tree_bytes() {
     [ -d "$1" ] || {
