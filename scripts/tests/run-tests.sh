@@ -1826,6 +1826,73 @@ test_lint_early_exit_pipes_passes_a_clean_file() {
     fi
 }
 
+# docker_prune_sites prints file:line of each command in the given files that
+# prunes Docker data. A command split with backslashes is read as one, quotes
+# and commas count as blanks, and a line that is only a comment is ignored.
+docker_prune_sites() {
+    awk '
+        function check(cmd) {
+            gsub(/["\047,]/, " ", cmd)
+            if (cmd ~ /(docker|DOCKER|podman)[^|;&]*[ \t]prune([^A-Za-z0-9_-]|$)/ ||
+                cmd ~ /(^|[^A-Za-z0-9_-])(image|volume|network|container|builder|buildx|system)([ \t]+-[^ \t]+)*[ \t]+prune([^A-Za-z0-9_-]|$)/)
+                print file ":" start
+        }
+        FNR == 1 { if (held != "") check(held); held = ""; file = FILENAME }
+        /^[ \t]*#/ { next }
+        {
+            if (held == "") start = FNR
+            line = $0
+            more = sub(/\\$/, " ", line)
+            held = held line
+            if (!more) { check(held); held = "" }
+        }
+        END { if (held != "") check(held) }' "$@"
+}
+
+# The daemon is shared with other jobs and with deployed stacks, so no make
+# target, workflow or script may prune it.
+test_no_ci_path_prunes_docker() {
+    local root="$SCRIPTS_DIR/.." files sites
+    mapfile -t files < <(cd "$root" && git ls-files \
+        'Makefile' '*/Makefile' '*.mk' '.github/*.yml' '.github/*.yaml' '*.sh' 'scripts/tests/fake-docker')
+    # The list reached each kind of file.
+    assert_contains "scans the Makefile" " ${files[*]} " " Makefile " || return 1
+    assert_contains "scans the workflows" " ${files[*]} " " .github/workflows/ci.yml " || return 1
+    assert_contains "scans the scripts" " ${files[*]} " " scripts/deploy.sh " || return 1
+    assert_contains "scans the integration scripts" " ${files[*]} " " test/integration/run-tests.sh " || return 1
+
+    sites="$(cd "$root" && docker_prune_sites "${files[@]}")" || fail "the scan failed" || return 1
+    [ -z "$sites" ] || fail "these commands prune Docker: $sites" || return 1
+}
+
+test_a_planted_docker_prune_is_found() {
+    # The word is spliced in from $p so this file does not hold the commands.
+    local p=prune src f cmd lines sites
+    for src in Makefile .github/workflows/ci.yml scripts/deploy.sh; do
+        f="$TEST_TMP/$(basename "$src")"
+        # shellcheck disable=SC2016 # the commands are script text, written unexpanded
+        for cmd in "docker image $p -af" "docker volume $p -f" "docker network $p -f" \
+            "docker container $p -f" "docker builder $p -af" "docker buildx --builder x $p -f" \
+            "docker system $p --volumes" "docker --context ci system $p -f" \
+            '$(DOCKER) system '"$p" '"$cli" volume '"$p" "[\"docker\", \"system\", \"$p\"]" \
+            $'docker system \\\n        '"$p -f"; do
+            cp "$SCRIPTS_DIR/../$src" "$f" || fail "cannot copy $src" || return 1
+            lines="$(wc -l <"$f")"
+            printf '\t%s\n' "$cmd" >>"$f"
+            sites="$(docker_prune_sites "$f")"
+            assert_eq "$src with: $cmd" "$sites" "$f:$((lines + 1))" || return 1
+        done
+    done
+}
+
+test_other_prunes_are_not_docker_prunes() {
+    local f="$TEST_TMP/clean.sh" p=prune
+    printf '%s\n' "# never run docker system $p here" \
+        "find . -path ./docker/log -$p -o -type f -print" \
+        "git worktree $p" 'docker volume rm -f one' >"$f"
+    assert_eq "a file that prunes no Docker data" "$(docker_prune_sites "$f")" ""
+}
+
 # --- runner ---------------------------------------------------------------
 
 run_test() {
