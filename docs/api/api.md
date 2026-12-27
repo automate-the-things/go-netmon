@@ -62,7 +62,7 @@ answers `400`. `GET /api/devices/status` differs: an `offset` past the end answe
 
 **Time limits.** The web UI server's read and write timeouts are 15 s
 (`internal/webui/api/server.go:499`). Configuration import extends its own
-deadline to 10 minutes. SNMP walk does not extend it: see [SNMP](#snmp-test-and-walk).
+deadline to 10 minutes. SNMP walk extends its own to 55 seconds: see [SNMP](#snmp-test-and-walk).
 
 ## Management API
 
@@ -165,7 +165,7 @@ An entry may also carry `poll_interval` and `error`. This endpoint reports
 | `POST /api/devices/{id}/test-snmp` | 200 test result | 400, 404, 500, 502, 504 | live SNMP | 356 | `snmp_tester.go:91` |
 | `POST /api/snmp/test` | 200 test result | 400, 502, 504 | live SNMP | 357 | `snmp_tester.go:120` |
 | `GET /api/devices/{id}/walk?oid=&limit=` | 200 walk result | 400, 404, 500, 502, 504 | live SNMP | 360 | `snmp_walk.go:84` |
-| `POST /api/snmp/walk` | 200 walk result | 400, 502, 504 | live SNMP | 361 | `snmp_walk.go:114` |
+| `POST /api/snmp/walk` | 200 walk result | 400, 502, 504 | live SNMP | 361 | `snmp_walk.go:115` |
 
 These endpoints contact the device by design. `400` means the request or
 credentials were rejected before a reply was possible, `504` that the device did
@@ -194,9 +194,9 @@ Walk result: `{"success", "message"?, "device"?, "address"?, "root", "count",
 The root must be numeric.
 The default limit is 500 and values above 20000 are clamped to 20000. In the
 query of the `GET` route, a `limit` that is not a positive whole number answers
-`400`. The walk budget is
-60 s (`snmp_walk.go:43`), but the server's 15 s write timeout ends the connection
-first. Narrow the root or the limit for a slow device.
+`400`. A walk may
+take 50 s (`internal/webui/api/timeouts.go:69`). A longer one is stopped and answers
+`504` with `timed_out: true`. Narrow the root or the limit for a slow device.
 
 ### Device MIBs
 
@@ -242,24 +242,25 @@ first. Narrow the root or the limit for a slow device.
 
 | Method and path | Success | Errors | Source | Route | Handler |
 |---|---|---|---|---|---|
-| `GET /api/profiles` | 200 `{"profiles": [Profile]}` | 500 | storage | 378 | `profile.go:14` |
-| `POST /api/profiles` | 201 Profile | 400, 500 | storage | 379 | `profile.go:27` |
-| `GET /api/profiles/{id}` | 200 Profile | 400, 404 | storage | 380 | `profile.go:49` |
-| `PUT /api/profiles/{id}` | 200 Profile | 400, 500 | storage | 381 | `profile.go:67` |
-| `DELETE /api/profiles/{id}` | 204 | 400, 500 | storage | 382 | `profile.go:98` |
-| `GET /api/profiles/{id}/mibs` | 200 `{"mibs"}` | 400, 500 | storage | 385 | `profile.go:116` |
-| `POST /api/profiles/{id}/mibs` | 204 | 400, 500 | storage | 386 | `profile.go:147` |
-| `DELETE /api/profiles/{id}/mibs/{mibId}` | 204 | 400, 500 | storage | 387 | `profile.go:177` |
+| `GET /api/profiles` | 200 `{"profiles": [Profile]}` | 500 | storage | 378 | `profile.go:15` |
+| `POST /api/profiles` | 201 Profile | 400, 500 | storage | 379 | `profile.go:28` |
+| `GET /api/profiles/{id}` | 200 Profile | 400, 404 | storage | 380 | `profile.go:50` |
+| `PUT /api/profiles/{id}` | 200 Profile | 400, 500 | storage | 381 | `profile.go:68` |
+| `DELETE /api/profiles/{id}` | 204 | 400, 500 | storage, then poller | 382 | `profile.go:99` |
+| `GET /api/profiles/{id}/mibs` | 200 `{"mibs"}` | 400, 500 | storage | 385 | `profile.go:130` |
+| `POST /api/profiles/{id}/mibs` | 204 | 400, 500 | storage, then poller | 386 | `profile.go:161` |
+| `DELETE /api/profiles/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | 387 | `profile.go:193` |
 | `GET /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | 388 | `assignment.go:272` |
 | `PUT /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | 389 | `assignment.go:289` |
-| `GET /api/profiles/{id}/devices` | 200 `{"devices"}` | 400, 500 | storage | 390 | `profile.go:200` |
+| `GET /api/profiles/{id}/devices` | 200 `{"devices"}` | 400, 500 | storage | 390 | `profile.go:227` |
 
 - Profile: `{"id", "name", "description", "created_at"}`. Names are unique. A
   duplicate name, and an unknown ID on update or delete, answer `500`.
 - `POST .../mibs` takes `{"mib_id"}`.
-- Only the assignment `PUT` pushes to the poller. Adding or removing a profile's
-  MIB, and deleting a profile, reach the poller at the next change to the device
-  or the next poller or web UI start.
+- Adding or removing a profile's MIB, changing its assignment and deleting a
+  profile push the new module list to the poller for every device with the
+  profile. A push failure is only logged. Updating the profile itself pushes
+  nothing.
 - The devices listing returns stored records, without `effective_poll_interval` or `warnings`.
 
 ### MIBs
@@ -267,12 +268,12 @@ first. Narrow the root or the limit for a slow device.
 | Method and path | Success | Errors | Source | Route | Handler |
 |---|---|---|---|---|---|
 | `POST /api/mibs/import` | 201, or 200 when replaced | 400, 409, 500 | storage; live Prometheus in the background, to refresh the metric catalog | 396 | `mib_import.go:146` |
-| `GET /api/mibs` | 200 `{"mibs", "page"?}` | 400, 500 | storage; live Prometheus and poller state with `filter=available` | 397 | `mib_handler.go:21` |
-| `GET /api/mibs/{id}` | 200 MIB with objects | 400, 404 | storage | 400 | `mib_handler.go:68` |
-| `DELETE /api/mibs/{id}` | 204 | 400, 500 | storage | 401 | `mib_handler.go:125` |
+| `GET /api/mibs` | 200 `{"mibs", "page"?}` | 400, 500 | storage; live Prometheus and poller state with `filter=available` | 397 | `mib_handler.go:24` |
+| `GET /api/mibs/{id}` | 200 MIB with objects | 400, 404 | storage | 400 | `mib_handler.go:71` |
+| `DELETE /api/mibs/{id}` | 204 | 400, 500 | storage | 401 | `mib_handler.go:128` |
 | `PUT /api/mibs/{id}/tags` | 200 `{"mib", "message"}` | 400, 500 | storage | 402 | `mib_import.go:516` |
-| `GET /api/mibs/{id}/tables` | 200 `{"tables"}` | 400, 404, 500 | storage | 403 | `mib_handler.go:152` |
-| `GET /api/mibs/{id}/dashboard?device=` | 200 Dashboard | 400, 404 | storage, live Prometheus | 404 | `mib_handler.go:302` |
+| `GET /api/mibs/{id}/tables` | 200 `{"tables"}` | 400, 404, 500 | storage | 403 | `mib_handler.go:155` |
+| `GET /api/mibs/{id}/dashboard?device=` | 200 Dashboard | 400, 404 | storage, live Prometheus | 404 | `mib_handler.go:289` |
 | `GET /api/mibs/{name}` | 200 module detail | 404 | storage | 407 | `server.go:608` |
 
 - MIB: `{"id", "name", "file_path", "description", "object_count", "tags"?,
@@ -294,14 +295,15 @@ first. Narrow the root or the limit for a slow device.
   An unknown ID answers `500`.
 - **Tags** takes `{"tags": []}` and replaces the list. An unknown ID answers `500`.
 - **Tables**: `{"table_oid", "table_name", "entry_oid", "entry_name",
-  "index_column"?, "columns": [MIBObject]}`. The order of tables is not defined.
+  "index_column"?, "columns": [MIBObject]}`. Tables and
+  their columns are in OID order.
 
 ### Dashboards
 
 | Method and path | Success | Errors | Source | Route | Handler |
 |---|---|---|---|---|---|
-| `POST /api/dashboards/generate` | 200 Dashboard | 400, 404 | storage, live Prometheus | 410 | `dashboard_gen.go:125` |
-| `GET /api/devices/{id}/dashboard` | 200 Dashboard | 400, 404, 500 | storage, live Prometheus | 411 | `dashboard_gen.go:168` |
+| `POST /api/dashboards/generate` | 200 Dashboard | 400, 404 | storage, live Prometheus | 410 | `dashboard_gen.go:123` |
+| `GET /api/devices/{id}/dashboard` | 200 Dashboard | 400, 404, 500 | storage, live Prometheus | 411 | `dashboard_gen.go:166` |
 
 `generate` takes `{"device_id", "mib_ids": [], "title"?}`. The device route covers
 every assigned MIB and answers `400` when there is none.
@@ -315,8 +317,9 @@ Dashboard: `{"device", "mib"?, "title", "panels", "tables"?, "mibs", "warnings",
   `query`, and optionally `module`, `object`, `oid`, `kind`, `unit`,
   `description`, `series_labels`, `index_labels`, `enum`, `value_label`.
 - Table: `id`, `module`?, `index_labels`, `columns`. Column: `panel_id`, `metric`,
-  `kind`?, `value_label`?, `varies`, `value`?, `default`. Only the dashboard of a
-  single module has `tables`.
+  `kind`?, `value_label`?, `varies`, `value`?, `default`. `tables` groups
+  the panels that share a module and index labels, and is omitted when no panel
+  has an index.
 - MIB entry: `mib`, `reporting`, `charts`, `undescribed`?, `note`?.
 
 ### Metrics
@@ -366,7 +369,7 @@ empty `tables` and the reason in `stats.message`.
 |---|---|---|---|---|---|
 | `GET /api/config/export` | 200 attachment | 400, 500 | storage | 338 | `config.go:63` |
 | `POST /api/config/import` | 200 import report | 400, 409, 500 | storage, then poller when applied; live Prometheus in the background, to refresh the metric catalog | 339 | `config.go:145` |
-| `GET /api/poller/config` | 200 poller configuration | 500 | storage | 334 | `poller_config.go:96` |
+| `GET /api/poller/config` | 200 poller configuration | 500 | storage | 334 | `poller_config.go:69` |
 
 - **Export** accepts `format=bundle` (default, gzip tar) or `json`, and
   `mibs=all` (default) or `referenced`. The header
