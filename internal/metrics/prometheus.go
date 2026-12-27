@@ -373,7 +373,7 @@ func (e *PrometheusExporter) Export(_ context.Context, samples []*Sample) error 
 
 	e.firstAppendUnixNano.CompareAndSwap(0, time.Now().UnixNano())
 
-	// The buffer cap is enforced by Flush on retried batches, not on arriving samples.
+	// Nothing is dropped here: boundQueueLocked caps what is held, once a batch is queued.
 	e.buffer = append(e.buffer, samples...)
 
 	// Detach and queue under one hold of bufferLock so batches reach the sender in order.
@@ -500,7 +500,7 @@ func (e *PrometheusExporter) post(ctx context.Context, writeRequest *prompb.Writ
 	return nil
 }
 
-// recordSuccessLocked updates health signals after a successful flush and logs recovery from a failure or stall.
+// recordSuccess updates health signals after a successful flush and logs recovery from a failure or stall.
 func (e *PrometheusExporter) recordSuccess(sampleCount int) {
 	now := time.Now()
 	e.lastSuccessUnixNano.Store(now.UnixNano())
@@ -523,7 +523,7 @@ func (e *PrometheusExporter) recordSuccess(sampleCount int) {
 	log.Printf("[metrics] flushed %d samples to %s", sampleCount, e.remoteWriteURL)
 }
 
-// recordFailureLocked updates health signals after a failed flush and logs it; the buffer is kept for retry.
+// recordFailure updates health signals after a failed flush and logs it; the caller decides whether the batch is retried.
 func (e *PrometheusExporter) recordFailure(sampleCount int, cause error) error {
 	failures := e.consecutiveFailures.Add(1)
 	exportConsecutiveFailures.Set(float64(failures))

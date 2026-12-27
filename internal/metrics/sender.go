@@ -35,7 +35,7 @@ func retryable(err error) bool {
 	return refused.StatusCode >= 500
 }
 
-// minSampleAgeHorizon floors how long a sample may wait to be written.
+// minSampleAgeHorizon is the smallest value sampleAgeHorizon returns.
 const minSampleAgeHorizon = time.Minute
 
 // sampleAgeMultiplier x flushInterval is the horizon when that is the larger.
@@ -48,8 +48,8 @@ const sampleAgeMultiplier = 6
 // from stalling the one sender behind it.
 const sendTimeout = 30 * time.Second
 
-// sampleAgeHorizon is how long a sample may wait to be written, derived from
-// how often writing is attempted.
+// sampleAgeHorizon is the greatest age, by its own timestamp, at which a queued
+// sample is still written. It is derived from how often writing is attempted.
 func sampleAgeHorizon(flushInterval time.Duration) time.Duration {
 	horizon := flushInterval * sampleAgeMultiplier
 	if horizon < minSampleAgeHorizon {
@@ -124,7 +124,7 @@ func (p *pending) finishBarrier() {
 	p.finish(&DroppedError{Samples: total, Reason: reason})
 }
 
-// enqueue hands a batch to the sender without blocking on the network and reports whether it was accepted.
+// enqueue hands a batch to the sender without blocking on the network.
 func (e *PrometheusExporter) enqueue(batch *pending) {
 	e.enqueueAll(batch)
 }

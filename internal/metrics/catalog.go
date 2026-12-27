@@ -64,7 +64,8 @@ const (
 	// module parsed but gosmi resolved no type node -- which happens when a
 	// module the MIB IMPORTS from is absent, and which silently costs the
 	// object its units, display hint and enumeration in the same stroke
-	// (internal/mib/parser/parser.go:314). Measured at 730 of 9,638 pollable
+	// (parseNode in internal/mib/parser/parser.go reads all of them from the
+	// resolved type). Measured at 730 of 9,638 pollable
 	// objects across 198 modules, entirely from modules with unresolved
 	// imports. Publishing it as a countable value is how that becomes
 	// visible rather than being papered over with a guess.
@@ -378,7 +379,7 @@ func sortedSensorTypes() []SensorType {
 	return types
 }
 
-// sensorCatalogUnit is the unit a sensor type's readings are published in.
+// sensorCatalogUnits is the unit each sensor type's readings are published in.
 // It is the collector's own answer rather than the MIB's, because the
 // collector is what scaled the reading into that unit.
 var sensorCatalogUnits = map[SensorType]string{

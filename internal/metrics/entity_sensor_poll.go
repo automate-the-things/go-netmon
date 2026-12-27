@@ -12,7 +12,7 @@ import (
 
 // Entity sensor metadata and names come only from the poll the reading arrived in; nothing is cached across polls.
 
-// Column OIDs (no leading dot) of the two sensor tables and the entity table; all are INDEX { entPhysicalIndex }.
+// Entry OIDs (no leading dot) of the two sensor tables and the entity table; all are INDEX { entPhysicalIndex }.
 const (
 	// entPhySensorEntry, ENTITY-SENSOR-MIB (RFC 3433), mib-2 99.
 	entPhySensorEntryOID = "1.3.6.1.2.1.99.1.1.1"
@@ -108,7 +108,7 @@ type pollSensors struct {
 	descrs   map[string]string
 }
 
-// empty reports whether the poll carries nothing worth publishing or caching.
+// empty reports whether the poll carries nothing worth publishing.
 func (p *pollSensors) empty() bool {
 	return p == nil || (len(p.metadata) == 0 && len(p.names) == 0 && len(p.descrs) == 0)
 }
