@@ -516,14 +516,14 @@ func TestBuildPollerDeviceConfigCarriesAssignments(t *testing.T) {
 			t.Fatalf("failed to assign MIB: %v", err)
 		}
 	}
-	if err := server.storage.SetDeviceMIBAssignment(ctx, deviceID, filteredID, storage.MIBAssignment{
+	if err := server.storage.SetDeviceMIBAssignment(deviceID, filteredID, storage.MIBAssignment{
 		Enabled:      true,
 		IncludeNames: []string{"^ifHC"},
 		MaxOIDs:      12,
 	}); err != nil {
 		t.Fatalf("failed to set assignment: %v", err)
 	}
-	if err := server.storage.SetDeviceMIBAssignment(ctx, deviceID, pausedID, storage.MIBAssignment{Enabled: false}); err != nil {
+	if err := server.storage.SetDeviceMIBAssignment(deviceID, pausedID, storage.MIBAssignment{Enabled: false}); err != nil {
 		t.Fatalf("failed to disable MIB: %v", err)
 	}
 
@@ -573,7 +573,7 @@ func TestHandleGetPollerConfigSerializesModuleFilters(t *testing.T) {
 	if err := server.storage.AssignMIBToDevice(ctx, deviceID, mibID); err != nil {
 		t.Fatalf("failed to assign MIB: %v", err)
 	}
-	if err := server.storage.SetDeviceMIBAssignment(ctx, deviceID, mibID, storage.MIBAssignment{
+	if err := server.storage.SetDeviceMIBAssignment(deviceID, mibID, storage.MIBAssignment{
 		Enabled:     true,
 		ExcludeOIDs: []string{"^1\\.3\\.6\\.1\\.2\\.1\\.2\\.2\\.1\\.1"},
 	}); err != nil {

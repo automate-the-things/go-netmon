@@ -183,8 +183,9 @@ actually polls is decided by the selection rules in section 5.
 
 `Storage` wraps a PebbleDB directory opened with a 64 MB cache and
 `MaxOpenFiles` 500. A `sync.RWMutex` gives writers the exclusive lock and readers
-the shared lock. Errors are `*ModuleRequiredError`, `*WriteError` and
-`*IndexError`.
+the shared lock. The typed errors are `*ModuleRequiredError`, `*WriteError` and
+`*IndexError`. A record that does not exist and a record that cannot be read both come
+back as untyped errors, so a caller can only tell them apart by the text.
 
 ### 3.1 Key schema
 
@@ -263,6 +264,15 @@ your hardware.
 | `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used for `mib.auto_load`, and by the web UI at startup |
 | `HasModule(name)` | Reports whether the store holds the module |
 | `Revision()` | A counter that increases after each load that wrote to the store |
+| `SetProgress(p)` | Installs a function that `Load` calls after each module. Call it before `Load` |
+| `GetStorage()`, `GetParser()` | Return the concrete `*storage.Storage` and `*parser.Parser` |
+| `GetProfileManager()` | Returns the `*profiles.Manager` with the built-in profiles |
+| `ListLoadedModules()` | Returns the names of the stored modules |
+| `Close()` | Closes the parser and the store |
+
+The web UI depends on the `MIBLoader` interface in `internal/webui/api/server.go`:
+`LoadModule`, `EnsureModuleCurrent`, `GetParser` and `GetStorage`. `GetStorage().ListModules()`
+lists the stored modules with their metadata.
 
 `LoadModule` parses the module and its tables first, then clears the old module
 and stores each object, each table and last the `ModuleInfo`, then increases the
@@ -332,10 +342,11 @@ poller and the web UI therefore use one rule. Highlights:
   `not-accessible` in practice, so readability is not the test for it.
 - Columns and entry nodes are redundant once their table is walked
   (`covered-by-table-walk`).
-- Per-module filters (include and exclude patterns, `max_oids`) narrow further.
+- Per-module filters (include and exclude patterns, `max_oids`) narrow further. The
+  columns of a table that the patterns reject are judged one by one.
 - `max_oids` is spent in the order of the objects, and a walked table counts as
   one. A table the cap drops is not walked: its entry node and the readable
-  columns after it are `capped-by-max-oids` too.
+  columns after it that pass the patterns are `capped-by-max-oids` too.
 - Objects without an OID are rejected as `unresolved-oid`.
 
 The reasons are `polled`, `module-disabled`, `not-accessible`, `not-current`,
