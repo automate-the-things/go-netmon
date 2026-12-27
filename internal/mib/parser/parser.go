@@ -199,7 +199,7 @@ func (p *Parser) ParseModuleWithReport(
 	// The retry reads the file the module came from, which need not be named for the module.
 	if len(objects) == 0 && report.UnresolvedCount() > 0 {
 		if module, getErr := gosmi.GetModule(moduleName); getErr == nil && module.Path != "" {
-			if _, loadErr := p.loadExactFileLocked(module.Path); loadErr != nil {
+			if _, loadErr := p.loadExactFileLocked(module.Path, filepath.Base(module.Path)); loadErr != nil {
 				return nil, nil, loadErr
 			}
 		} else {
@@ -866,6 +866,23 @@ func (p *Parser) LoadModuleFromFile(path string) (*mib.ModuleInfo, error) {
 	return p.loadModuleLocked(moduleName)
 }
 
+// LoadUploadedFile loads the module in the file at path, whatever other files on
+// the search path share its base name or the name of its module. Every loaded
+// module is discarded only when one of the declared name was already loaded, so
+// a module new to the parser can import one whose file is not called after it.
+func (p *Parser) LoadUploadedFile(path string) (*mib.ModuleInfo, error) {
+	gosmiLibrary.Lock()
+	defer gosmiLibrary.Unlock()
+
+	path = filepath.Clean(path)
+	loaded := gosmi.GetLoadedModules()
+	info, err := p.readFileLocked(path, fileModuleName(path))
+	if err == nil && !slices.ContainsFunc(loaded, func(m gosmi.SmiModule) bool { return m.Name == info.Name }) {
+		return info, nil
+	}
+	return p.loadExactFileLocked(path, fileModuleName(path))
+}
+
 // LoadExactFile discards every loaded module and loads the one in the file at
 // path, whatever other files on the search path share its base name. The module
 // stays loaded under the name it declares, so a later load by that name uses it.
@@ -873,14 +890,30 @@ func (p *Parser) LoadExactFile(path string) (*mib.ModuleInfo, error) {
 	gosmiLibrary.Lock()
 	defer gosmiLibrary.Unlock()
 
-	return p.loadExactFileLocked(path)
+	return p.loadExactFileLocked(path, filepath.Base(path))
 }
 
 // loadExactFileLocked is LoadExactFile for a caller already holding the lock.
-func (p *Parser) loadExactFileLocked(path string) (*mib.ModuleInfo, error) {
-	path = filepath.Clean(path)
+// It asks gosmi for the file by the given name.
+func (p *Parser) loadExactFileLocked(path, name string) (*mib.ModuleInfo, error) {
 	p.reloadLocked()
 
+	info, err := p.readFileLocked(filepath.Clean(path), name)
+	if err != nil {
+		p.reloadLocked()
+		return nil, err
+	}
+	return info, nil
+}
+
+// fileModuleName is the name gosmi finds the file at path by.
+func fileModuleName(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+// readFileLocked asks gosmi for name with the file at path ahead of the search
+// path. It fails when gosmi answers with a module of another file.
+func (p *Parser) readFileLocked(path, name string) (*mib.ModuleInfo, error) {
 	// Search the file's directory for this load only, after the configured
 	// ones, so IMPORTS resolve as they do for any other load.
 	saved := gosmi.GetPath()
@@ -891,13 +924,13 @@ func (p *Parser) loadExactFileLocked(path string) (*mib.ModuleInfo, error) {
 	}
 	gosmi.PrependFS(smi.NamedFS{Name: dir, FS: &singleFileFS{path: path}})
 
-	info, err := p.loadModuleLocked(filepath.Base(path))
-	if err == nil && info.Path != path {
-		err = fmt.Errorf("failed to load %s: read %s instead", path, info.Path)
-	}
+	info, err := p.loadModuleLocked(name)
 	if err != nil {
-		p.reloadLocked()
 		return nil, err
+	}
+	if info.Path != path {
+		// The import response carries this text, so it names no directory.
+		return nil, fmt.Errorf("failed to load %s: another file was read instead", filepath.Base(path))
 	}
 	return info, nil
 }

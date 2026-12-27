@@ -1025,6 +1025,93 @@ func TestFailedReimportReloadsTheRecordedFile(t *testing.T) {
 
 // TestFailedReimportWithoutTheRecordedFile checks an undo that cannot read the
 // recorded module replaces no objects and says so.
+// unresolvedSensorMIB is sensorMIB hanging off a parent no module defines, so
+// none of its objects has an OID.
+var unresolvedSensorMIB = strings.NewReplacer(
+	"Integer32, enterprises\n        FROM SNMPv2-SMI;",
+	"Integer32\n        FROM SNMPv2-SMI\n    testAbsentRoot\n        FROM TEST-ABSENT-SMI;",
+	"{ enterprises 99999 }", "{ testAbsentRoot 99999 }",
+).Replace(sensorMIB)
+
+// TestReimportReadsTheUploadedFile checks a refresh stores the objects of the
+// uploaded file while the parser still holds an earlier parse of the module.
+func TestReimportReadsTheUploadedFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		first    string
+		fileName string
+	}{
+		{name: "unresolved module under another file name", first: unresolvedSensorMIB, fileName: "vendor.my"},
+		{name: "resolved module under another file name", first: storedSensorMIB, fileName: "vendor.my"},
+		{name: "resolved module under the same file name", first: storedSensorMIB, fileName: sensorFile},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newReimportFixture(t)
+			if w := f.upload(t, tt.fileName, []byte(tt.first), ""); w.Code != http.StatusCreated {
+				t.Fatalf("first import status %d, want 201; body: %s", w.Code, w.Body.String())
+			}
+
+			w := f.upload(t, sensorFile, []byte(sensorMIB), "?replace=true")
+			if w.Code != http.StatusOK {
+				t.Fatalf("refresh status %d, want 200; body: %s", w.Code, w.Body.String())
+			}
+
+			got := decodeImportResponse(t, w).MIB
+			if want := filepath.Join(f.uploadedDir, sensorFile); got.FilePath != want {
+				t.Errorf("record names file %q, want %q", got.FilePath, want)
+			}
+			module, err := f.objects.GetModule(sensorModule)
+			if err != nil {
+				t.Fatalf("read the stored module: %v", err)
+			}
+			if module.Path != got.FilePath {
+				t.Errorf("objects were read from %q, want %q", module.Path, got.FilePath)
+			}
+			object, err := f.objects.GetOID(sensorUpdateRateOID)
+			if err != nil {
+				t.Fatalf("read the refreshed object: %v", err)
+			}
+			if object.Units != "milliseconds" {
+				t.Errorf("Units = %q, want %q from the uploaded file", object.Units, "milliseconds")
+			}
+		})
+	}
+}
+
+// TestCheckUploadedModule checks a module the parser holds from another file is
+// refused before anything is stored.
+func TestCheckUploadedModule(t *testing.T) {
+	f := newReimportFixture(t)
+	loaderParser := f.server.mibLoader.GetParser()
+	uploaded := filepath.Join(f.uploadedDir, "vendor.my")
+	writeMIB(t, uploaded, sensorMIB)
+	writeMIB(t, filepath.Join(f.uploadedDir, sensorFile), storedSensorMIB)
+
+	if _, err := loaderParser.LoadUploadedFile(uploaded); err != nil {
+		t.Fatalf("load the uploaded file: %v", err)
+	}
+	if err := checkUploadedModule(loaderParser, sensorModule, uploaded); err != nil {
+		t.Errorf("module of the uploaded file refused: %v", err)
+	}
+
+	// The parser now finds the module by name, in the other file.
+	loaderParser.Reload()
+	err := checkUploadedModule(loaderParser, sensorModule, uploaded)
+	var source *MIBUploadSourceError
+	if !errors.As(err, &source) || source.Module != sensorModule {
+		t.Fatalf("module of another file: err = %v, want a MIBUploadSourceError", err)
+	}
+	if strings.Contains(err.Error(), f.uploadedDir) {
+		t.Errorf("the error names a server path: %v", err)
+	}
+
+	if err := checkUploadedModule(loaderParser, "TEST-ABSENT-MIB", uploaded); err == nil {
+		t.Error("a module the parser cannot find was accepted")
+	}
+}
+
 func TestFailedReimportWithoutTheRecordedFile(t *testing.T) {
 	tests := []struct {
 		name     string

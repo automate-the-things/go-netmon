@@ -74,6 +74,16 @@ func (e *MIBModuleMismatchError) Error() string {
 		", want " + strconv.Quote(e.Module)
 }
 
+// MIBUploadSourceError reports an import whose module the parser took from a
+// file other than the uploaded one.
+type MIBUploadSourceError struct {
+	Module string
+}
+
+func (e *MIBUploadSourceError) Error() string {
+	return "module " + strconv.Quote(e.Module) + " was not read from the uploaded file"
+}
+
 // MIBUndoError reports an import that failed with Err after it may have replaced
 // the objects of a stored module, and whose undo could not reload them. The
 // message leaves Undo out, which can name a server path: it is logged.
@@ -334,7 +344,7 @@ func (s *Server) importMIBSource(
 	// every path below is past that point once this returns.
 	defer upload.close()
 
-	moduleInfo, err := loaderParser.LoadModuleFromFile(upload.path)
+	moduleInfo, err := loaderParser.LoadUploadedFile(upload.path)
 	if err != nil {
 		undoUpload(upload, "parse")
 		return nil, &MIBParseError{Stage: "file", Name: fileName, Err: err}
@@ -342,7 +352,11 @@ func (s *Server) importMIBSource(
 
 	oids, report, err := loaderParser.ParseModuleWithReport(moduleInfo.Name)
 	if err != nil {
-		undoUpload(upload, "parse")
+		undoParse(upload, loaderParser)
+		return nil, &MIBParseError{Stage: "module", Name: moduleInfo.Name, Err: err}
+	}
+	if err = checkUploadedModule(loaderParser, moduleInfo.Name, upload.path); err != nil {
+		undoParse(upload, loaderParser)
 		return nil, &MIBParseError{Stage: "module", Name: moduleInfo.Name, Err: err}
 	}
 	if unresolved := report.UnresolvedCount(); unresolved > 0 {
@@ -447,6 +461,26 @@ func undoUpload(upload *mibUpload, stage string) {
 // undoStore rolls back an upload that parsed but could not be stored. A non-nil
 // previous is the stored module whose objects the failed store may have
 // replaced; an error means they could not be reloaded.
+// undoParse rolls back an upload whose module the parser already holds, and
+// makes the parser drop it.
+func undoParse(upload *mibUpload, loaderParser *parser.Parser) {
+	undoUpload(upload, "parse")
+	loaderParser.Reload()
+}
+
+// checkUploadedModule checks that a load by module name, which is how the loader
+// stores the objects, uses the module of the uploaded file at path.
+func checkUploadedModule(loaderParser *parser.Parser, module, path string) error {
+	info, err := loaderParser.LoadModule(module)
+	if err != nil {
+		return err
+	}
+	if info.Name != module || info.Path != filepath.Clean(path) {
+		return &MIBUploadSourceError{Module: module}
+	}
+	return nil
+}
+
 func (s *Server) undoStore(upload *mibUpload, loaderParser *parser.Parser, previous *storage.MIB) error {
 	undoUpload(upload, "store")
 

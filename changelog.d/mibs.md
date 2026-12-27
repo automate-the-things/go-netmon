@@ -10,3 +10,4 @@
 - **mibs**: Closing a MIB store, or failing to open one, releases its block cache of up to 64 MB instead of holding it. ([#36](../../issues/36))
 - **mibs**: A MIB upload that is refused or cannot be stored leaves the previously stored file and its objects as they were, instead of keeping the new file. ([#36](../../issues/36))
 - **mibs**: MIB imports run one at a time, so a failed one no longer undoes the file of another. It reloads the previous objects from the stored file itself, and says so when that file is missing or declares another module. ([#36](../../issues/36))
+- **mibs**: A MIB import stores the objects of the uploaded file, instead of those of an earlier version or of another file that declares the same module. A restart of the web UI is no longer needed before an edited file is refreshed. ([#36](../../issues/36))
