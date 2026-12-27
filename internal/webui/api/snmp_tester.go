@@ -317,6 +317,12 @@ func (s *Server) performSNMPTest(ctx context.Context, probe snmpProbe) *SNMPTest
 
 	// Connect
 	if connectErr := snmpConn.Connect(); connectErr != nil {
+		// A probe that is canceled or out of budget is classified the same here as during the GET.
+		if ctx.Err() != nil {
+			return probe.timeout(startTime, &SNMPUnreachableError{
+				Device: probe.Device, Address: probe.Address, Budget: budget, Err: connectErr,
+			})
+		}
 		return probe.fail(startTime, &SNMPProbeError{
 			Device: probe.Device, Address: probe.Address, Reason: "connect failed", Err: connectErr,
 		})
