@@ -953,9 +953,9 @@ func (f *reimportFixture) seedAliasedFile(t *testing.T, fileName string) {
 	}
 }
 
-// failRefresh refreshes the sensor module under its own file name and fails
-// after its objects were replaced. It returns the response body.
-func (f *reimportFixture) failRefresh(t *testing.T) string {
+// failRefresh refreshes the sensor module from a file of the given name and
+// fails after its objects were replaced. It returns the response body.
+func (f *reimportFixture) failRefresh(t *testing.T, fileName string) string {
 	t.Helper()
 
 	f.server.mibLoader.GetParser().Reload()
@@ -963,7 +963,7 @@ func (f *reimportFixture) failRefresh(t *testing.T) string {
 		MIBLoader: f.server.mibLoader,
 		interrupt: func() error { return errors.New("disk full") },
 	}
-	w := f.upload(t, sensorFile, []byte(sensorMIB), "?replace=true")
+	w := f.upload(t, fileName, []byte(sensorMIB), "?replace=true")
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status %d, want 500; body: %s", w.Code, w.Body.String())
 	}
@@ -1014,7 +1014,7 @@ func TestFailedReimportReloadsTheRecordedFile(t *testing.T) {
 			}
 			writeMIB(t, filepath.Join(dir, tt.fileName), powerMIB)
 
-			body := f.failRefresh(t)
+			body := f.failRefresh(t, sensorFile)
 			f.assertUnits(t, "seconds")
 			if strings.Contains(body, "could not be reloaded") {
 				t.Errorf("body reports a failed undo:\n%s", body)
@@ -1027,8 +1027,10 @@ func TestFailedReimportReloadsTheRecordedFile(t *testing.T) {
 // recorded module replaces no objects and says so.
 func TestFailedReimportWithoutTheRecordedFile(t *testing.T) {
 	tests := []struct {
-		name   string
-		change func(t *testing.T, path string)
+		name     string
+		change   func(t *testing.T, path string)
+		fileName string
+		decoy    bool
 	}{
 		{
 			name: "file is missing",
@@ -1037,10 +1039,18 @@ func TestFailedReimportWithoutTheRecordedFile(t *testing.T) {
 					t.Fatalf("remove the stored file: %v", err)
 				}
 			},
+			fileName: sensorFile,
 		},
 		{
-			name:   "file declares another module",
-			change: func(t *testing.T, path string) { writeMIB(t, path, powerMIB) },
+			name:     "file declares another module",
+			change:   func(t *testing.T, path string) { writeMIB(t, path, powerMIB) },
+			fileName: sensorFile,
+		},
+		{
+			name:     "file declares another module and another file has the module name",
+			change:   func(t *testing.T, path string) { writeMIB(t, path, powerMIB) },
+			fileName: "refresh.my",
+			decoy:    true,
 		},
 	}
 
@@ -1051,8 +1061,11 @@ func TestFailedReimportWithoutTheRecordedFile(t *testing.T) {
 			f.seedAliasedFile(t, "vendor.mib")
 			writeMIB(t, filepath.Join(earlier, "vendor.my"), powerMIB)
 			tt.change(t, filepath.Join(f.uploadedDir, "vendor.mib"))
+			if tt.decoy {
+				writeMIB(t, filepath.Join(earlier, sensorFile), storedSensorMIB)
+			}
 
-			body := f.failRefresh(t)
+			body := f.failRefresh(t, tt.fileName)
 			f.assertUnits(t, "milliseconds")
 			if !strings.Contains(body, "could not be reloaded") {
 				t.Errorf("body does not report the failed undo:\n%s", body)
