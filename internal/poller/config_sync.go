@@ -253,11 +253,12 @@ func ApplyConfiguration(ctx context.Context, p *Poller, syncedConfig *ConfigResp
 		}
 	}
 
-	enabledCount := 0
+	var added, failed, disabled int
 	for i := range syncedConfig.Devices {
 		device := &syncedConfig.Devices[i]
 		if !device.Enabled {
 			log.Printf("Skipping disabled device: %s", device.Name)
+			disabled++
 			continue
 		}
 
@@ -268,21 +269,23 @@ func ApplyConfiguration(ctx context.Context, p *Poller, syncedConfig *ConfigResp
 		// Validate device
 		if err := configDevice.Validate(); err != nil {
 			log.Printf("Warning: invalid device configuration for %s: %v", device.Name, err)
+			failed++
 			continue
 		}
 
 		// Add device to poller
 		if err := p.AddDevice(ctx, configDevice); err != nil {
 			log.Printf("Warning: failed to add device %s: %v", device.Name, err)
+			failed++
 			continue
 		}
 
-		enabledCount++
+		added++
 		log.Printf("Added device %s (address: %s, profile: %s)", device.Name, device.Address, device.Profile)
 	}
 
-	log.Printf("Successfully applied configuration: %d/%d devices enabled and added",
-		enabledCount, len(syncedConfig.Devices))
+	log.Printf("Applied configuration from WebUI: %d devices added, %d failed, %d disabled",
+		added, failed, disabled)
 
 	return nil
 }

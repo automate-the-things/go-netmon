@@ -153,11 +153,13 @@ Starting configuration synchronization with WebUI at http://webui:8080
 Successfully synchronized configuration: 3 devices, 5 MIB modules (version: 1730000000)
 Applying synchronized configuration to poller...
 Added device router1 (address: 203.0.113.1:161, profile: cisco)
-Successfully applied configuration: 3/3 devices enabled and added
-Successfully synchronized 3 devices from WebUI
+Applied configuration from WebUI: 3 devices added, 0 failed, 0 disabled
 No enabled devices to poll - poller will wait for devices to be added via API
 Poller started successfully with 0 enabled devices
 ```
+
+The `Successfully synchronized configuration` line counts what the web UI sent, and
+the `Applied configuration` line what became of it.
 
 The `Loaded configuration` line and the last two lines count the devices of the
 local file only. They do not mean that the synced devices are missing.
