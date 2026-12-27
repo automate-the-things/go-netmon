@@ -120,10 +120,7 @@ func (s *Storage) GetDevice(ctx context.Context, id int64) (*Device, error) {
 	key := []byte(PrefixDevice + formatID(id))
 	var d Device
 	if err := s.getJSON(key, &d); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return nil, fmt.Errorf("device not found")
-		}
-		return nil, fmt.Errorf("failed to get device: %w", err)
+		return nil, recordError(err, ErrDeviceNotFound, "failed to get device")
 	}
 
 	return &d, nil
@@ -138,7 +135,7 @@ func (s *Storage) GetDeviceByName(ctx context.Context, name string) (*Device, er
 	nameKey := []byte(PrefixNameIndex + "device:" + name)
 	idData, closer, err := s.db.Get(nameKey)
 	if err == pebble.ErrNotFound {
-		return nil, fmt.Errorf("device not found")
+		return nil, ErrDeviceNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get device name index: %w", err)
@@ -209,7 +206,7 @@ func (s *Storage) UpdateDevice(ctx context.Context, d *Device) error {
 	key := []byte(PrefixDevice + formatID(d.ID))
 	var existing Device
 	if err := s.getJSON(key, &existing); err != nil {
-		return fmt.Errorf("device not found")
+		return ErrDeviceNotFound
 	}
 
 	// If name changed, update name index
@@ -256,7 +253,7 @@ func (s *Storage) DeleteDevice(ctx context.Context, id int64) error {
 	key := []byte(PrefixDevice + formatID(id))
 	var d Device
 	if err := s.getJSON(key, &d); err != nil {
-		return fmt.Errorf("device not found")
+		return ErrDeviceNotFound
 	}
 
 	// Delete device
@@ -369,7 +366,7 @@ func (s *Storage) AssignMIBToDevice(ctx context.Context, deviceID, mibID int64) 
 		return fmt.Errorf("failed to check device: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("device not found")
+		return ErrDeviceNotFound
 	}
 
 	// Check if MIB exists
@@ -379,7 +376,7 @@ func (s *Storage) AssignMIBToDevice(ctx context.Context, deviceID, mibID int64) 
 		return fmt.Errorf("failed to check MIB: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("MIB not found")
+		return ErrMIBNotFound
 	}
 
 	// Create the association, leaving an existing row and its filters untouched.
@@ -406,7 +403,7 @@ func (s *Storage) RemoveMIBFromDevice(ctx context.Context, deviceID, mibID int64
 		return fmt.Errorf("failed to check association: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("MIB not assigned to device")
+		return ErrMIBNotAssignedToDevice
 	}
 
 	return s.deleteKey(key)
@@ -424,7 +421,7 @@ func (s *Storage) AssignProfileToDevice(ctx context.Context, deviceID, profileID
 		return fmt.Errorf("failed to check device: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("device not found")
+		return ErrDeviceNotFound
 	}
 
 	// Check if profile exists
@@ -434,7 +431,7 @@ func (s *Storage) AssignProfileToDevice(ctx context.Context, deviceID, profileID
 		return fmt.Errorf("failed to check profile: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("profile not found")
+		return ErrProfileNotFound
 	}
 
 	// Create association
@@ -453,7 +450,7 @@ func (s *Storage) RemoveProfileFromDevice(ctx context.Context, deviceID, profile
 		return fmt.Errorf("failed to check association: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("profile not assigned to device")
+		return ErrProfileNotAssignedToDevice
 	}
 
 	return s.deleteKey(key)
