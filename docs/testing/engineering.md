@@ -15,6 +15,12 @@ Contributor setup is in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 | `make test` | `go test -v -race -coverprofile=coverage.out ./...` | Go |
 | `make vet-tags` | `go vet` with the `integration` build tag | Go |
 | `make coverage` | The unit tests, failing when total coverage is below `COVERAGE_MIN` (82 percent) | Go |
+| `make coverage-report` | The same report, with no minimum | Go |
+| `make vuln` | `govulncheck` alone | `govulncheck` |
+| `make gosec` | The `gosec` linter alone, with the settings in `.golangci.yml` | golangci-lint |
+| `make integration-test-mibs` | The MIB parser tests against the files in `mibs/`. `RUN=<pattern>` narrows them | Go |
+| `make docker-run CMD="<command>"` | A command in the local `go-netmon:latest` image. Without `CMD`, the poller | Docker, `make docker-build` |
+| `make toolchain-image` | Builds the integration-test image as `go-netmon-toolchain:latest` | Docker |
 | `make security` | `govulncheck`, then `trivy fs` for vulnerabilities and secrets | both tools on `PATH` |
 | `make test-scripts`, `make lint-scripts` | The shell suites and `shellcheck` | `shellcheck` for the second |
 | `make test-integration` (alias `make integration-test`) | The integration suite | Docker |
@@ -96,8 +102,8 @@ Never remove a test stack with a bare `docker compose down -v`: without `-p` it
 acts on the deployed stack. Use `make integration-down`.
 
 `make integration-test-ordering` runs only the remote-write ordering tests.
-`make integration-test-parser` runs the MIB parser tests against the MIB files in
-`mibs/`. It needs Go, not Docker.
+`make integration-test-mibs` runs the MIB parser tests against the MIB files in
+`mibs/`. It needs Go, not Docker. `RUN=<pattern>` is passed to `go test -run`.
 
 ## Browser specs
 

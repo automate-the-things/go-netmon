@@ -11,7 +11,7 @@ The integration tests verify that the MIB parser correctly handles real-world MI
 ### Run All Integration Tests
 
 ```bash
-make integration-test-parser
+make integration-test-mibs
 ```
 
 Or directly:
@@ -24,14 +24,14 @@ go test -v -tags=integration -timeout=10m ./internal/mib/parser/...
 
 #### CISCO-BGP4-MIB Empty OID Bug Test
 ```bash
-make integration-test-parser-cisco-bgp
+make integration-test-mibs RUN=TestIntegration_CISCO_BGP4_MIB_NoEmptyOIDs
 ```
 
 This test specifically checks for the empty OID bug documented in the bug report. If OIDs have empty numeric OID fields, the test will FAIL with detailed output.
 
 #### Critical MIBs Test
 ```bash
-make integration-test-parser-critical
+make integration-test-mibs RUN=TestIntegration_CriticalMIBs
 ```
 
 Tests a curated list of critical MIBs required for production network monitoring.
@@ -254,7 +254,7 @@ These tests should be run as part of CI/CD to catch regressions:
 # Example GitHub Actions
 - name: Run Integration Tests
   run: |
-    make integration-test-parser
+    make integration-test-mibs
   timeout-minutes: 10
 ```
 
