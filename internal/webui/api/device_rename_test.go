@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,6 +85,29 @@ func TestARenameSurvivesAPollerFailure(t *testing.T) {
 	}
 	if got := poller.calls(&poller.updated); !slices.Equal(got, []string{"gateway"}) {
 		t.Errorf("poller updates = %v, want [gateway]", got)
+	}
+}
+
+// TestAFailedDetachOfARenameIsLoggedAsARename: the warning says the device was renamed, not that it was not deleted.
+func TestAFailedDetachOfARenameIsLoggedAsARename(t *testing.T) {
+	s := newTestServer(t)
+	s.pollerClient = &recordingPoller{err: errors.New("poller is down")}
+	id := storeDevice(t, s, "bastion", "192.0.2.14")
+
+	var logged bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(previous)
+	rec := do(t, s, http.MethodPut, "/api/devices/"+itoa(id), updateBody("gateway"))
+	log.SetOutput(previous)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	want := `poller: device "bastion" was renamed but may still be polled under this name` +
+		` because the poller could not be told to stop polling it: poller is down`
+	if got := logged.String(); !strings.Contains(got, want) {
+		t.Errorf("log = %q, want it to contain %q", got, want)
 	}
 }
 
