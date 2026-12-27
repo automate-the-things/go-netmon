@@ -190,6 +190,8 @@ func (r *ConfigResponse) ToConfig(baseConfig *config.Config) *config.Config {
 func (d DeviceConfig) toConfigDevice() config.Device {
 	snmpVersion := d.SNMPVersion
 	switch snmpVersion {
+	case "v1":
+		snmpVersion = "1"
 	case "v2c":
 		snmpVersion = "2c"
 	case "v3":
