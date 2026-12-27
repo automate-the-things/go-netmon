@@ -1,6 +1,6 @@
 # Configuration export and import — engineering contract
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Code
@@ -55,12 +55,15 @@
 
 | Check | Error type |
 |---|---|
+| The upload is a gzipped tar or a JSON document, within the [limits](#limits-and-deadlines). The archive holds only `config.json` and files directly under `mibs/`. | `BundleFormatError`, `BundleEntryError` |
 | Schema version | `ConfigSchemaError` |
-| Names non-empty and unique, address set, port 0–65535, SNMP version one of `1`, `2c`, `3`, `v1`, `v2c`, `v3`, poll interval at least 1, filters compile, `max_oids` not negative, no module assigned twice, profiles defined | `ConfigValidationError`, listing every problem |
+| Names and assigned modules non-empty, names unique, address set, port 0–65535, SNMP version one of `1`, `2c`, `3`, `v1`, `v2c`, `v3` and permitted by the build, poll interval at least 1, filters compile, `max_oids` not negative, no module or profile assigned twice, profiles defined | `ConfigValidationError`, listing the problems of every record |
 | Sources present and matching their SHA-256 | `BundleEntryError`, `BundleChecksumError` |
 | Every assigned module is in the archive or on the target | `ConfigMIBMissingError`, naming every one |
 
-A module in `mibs[]` that nothing assigns and the target lacks is not an error.
+- A FIPS build does not permit SNMPv1 and SNMPv2c.
+- A module in `mibs[]` that nothing assigns and the target lacks is not an error.
+- A v1 or v2c device without a community passes. The poller refuses it.
 
 ## Limits and deadlines
 
@@ -71,16 +74,17 @@ A module in `mibs[]` that nothing assigns and the target lacks is not an error.
 | Files in the archive | 8192 |
 | One file | 10 MB |
 | Server deadline for an import request | 10 minutes |
-| CLI deadline | 15 minutes, unless `--timeout` is given |
+| CLI deadline | `--timeout`, 1 minute by default |
 | Each push to the poller | 5 seconds |
 
 ## Safety export
 
-An apply first writes the current configuration to
+An apply first writes the current configuration, with every MIB source it can
+read, to
 `<directory of the -db file>/config-backups/pre-import-<UTC timestamp>.tar.gz`,
-mode 0600. With the shipped `docker-compose.yml` that is
-`/app/data/webui/config-backups/`, inside the `webui-data` volume. Nothing prunes
-these files. `api.Config.ConfigBackupDir` overrides the directory for an embedder.
+mode 0600. It does so even when the plan is empty. With the shipped
+`docker-compose.yml` that is `/app/data/webui/config-backups/`, inside the
+`webui-data` volume. Nothing prunes these files. `api.Config.ConfigBackupDir` overrides the directory for an embedder.
 
 ## Known gaps
 
