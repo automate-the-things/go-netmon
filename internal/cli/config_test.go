@@ -388,6 +388,184 @@ func TestWriteExportKeepsTheOldFileWhenTheWriteFails(t *testing.T) {
 	assertOnlyFile(t, dir, "config.tar.gz")
 }
 
+// procPaths returns paths through /proc that name the file name in dir. The
+// working directory becomes dir.
+func procPaths(t *testing.T, dir, name string) map[string]string {
+	t.Helper()
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skipf("no /proc here: %v", err)
+	}
+	t.Chdir(dir)
+	opened, err := os.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = opened.Close() })
+	return map[string]string{
+		"working directory":    "/proc/self/cwd/" + name,
+		"root directory":       "/proc/self/root" + filepath.Join(dir, name),
+		"directory descriptor": fmt.Sprintf("/proc/self/fd/%d/%s", opened.Fd(), name),
+	}
+}
+
+func TestConfigExportReplacesAFileReachedThroughProc(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.tar.gz")
+	for name, path := range procPaths(t, dir, "config.tar.gz") {
+		t.Run(name, func(t *testing.T) {
+			writeOldExport(t, file, 0o644)
+			err := writeExport(path, &exportProbe{t: t, dir: dir, old: "config.tar.gz"})
+			if err == nil {
+				t.Error("a failed write returned no error")
+			}
+			assertFile(t, file, []byte("old"), 0o644)
+			assertOnlyFile(t, dir, "config.tar.gz")
+
+			if err := exportTo(t, path); err != nil {
+				t.Fatalf("config export: %v", err)
+			}
+			assertFile(t, file, configBundleBytes, 0o600)
+			assertOnlyFile(t, dir, "config.tar.gz")
+		})
+	}
+}
+
+// TestConfigExportWritesThroughOnlyADescriptor covers a file of /proc that is
+// not a descriptor: it is not written to.
+func TestConfigExportWritesThroughOnlyADescriptor(t *testing.T) {
+	const path = "/proc/self/comm"
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Skipf("no /proc here: %v", err)
+	}
+	if err = exportTo(t, path); err == nil {
+		t.Error("the export was written to a file that cannot be replaced")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Errorf("%s = %q, want %q", path, after, before)
+	}
+}
+
+// TestConfigExportRefusesAPathThatNamesADirectory covers paths that can only
+// name a directory: the error is the one that opening the path gives.
+func TestIsDescriptorDir(t *testing.T) {
+	if _, err := os.Stat("/proc/thread-self/fd"); err != nil {
+		t.Skipf("no /proc here: %v", err)
+	}
+	for dir, want := range map[string]bool{
+		"/dev/fd/":              true,
+		"/proc/self/fd/":        true,
+		"/proc/self/fd":         true,
+		"/proc/thread-self/fd/": true,
+		"/proc/self/":           false,
+		"/proc/self/cwd/":       false,
+		"/proc/self/fdinfo/":    false,
+		"/dev/":                 false,
+		"":                      false,
+	} {
+		if got := isDescriptorDir(dir); got != want {
+			t.Errorf("isDescriptorDir(%q) = %t, want %t", dir, got, want)
+		}
+	}
+}
+
+func TestConfigExportRefusesAPathThatNamesADirectory(t *testing.T) {
+	for _, output := range []string{
+		"config.tar.gz/", "link/", "link-to-slash", "link-to-link", "missing/",
+		"sub", "sub/", "sub/.", "sub/..", ".", "..", "link-to-sub",
+	} {
+		t.Run(output, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			writeOldExport(t, "config.tar.gz", 0o644)
+			if err := os.Mkdir("sub", 0o700); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			for link, target := range map[string]string{
+				"link":          "config.tar.gz",
+				"link-to-slash": "config.tar.gz/",
+				"link-to-link":  "link-to-slash",
+				"link-to-sub":   "sub",
+			} {
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+			}
+			before, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("ReadDir: %v", err)
+			}
+
+			got := exportTo(t, output)
+			assertFile(t, "config.tar.gz", []byte("old"), 0o644)
+			after, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("ReadDir: %v", err)
+			}
+			if len(after) != len(before) {
+				t.Errorf("directory holds %v, want %v", after, before)
+			}
+
+			opened, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+			if err == nil {
+				_ = opened.Close()
+				t.Fatalf("%s can be opened as a file", output)
+			}
+			var want syscall.Errno
+			if !errors.As(err, &want) || !errors.Is(got, want) {
+				t.Errorf("error = %v, want %v", got, err)
+			}
+		})
+	}
+}
+
+// TestConfigExportReplacesTheFileThePathNames covers relative paths, and ".."
+// after a symbolic link, which leads to the parent of the link's target.
+func TestConfigExportReplacesTheFileThePathNames(t *testing.T) {
+	for _, output := range []string{
+		"config.tar.gz", "./config.tar.gz", "sub/../config.tar.gz",
+		"other/dir-link/../config.tar.gz", "other/file-link", "dangling",
+	} {
+		t.Run(output, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			for _, sub := range []string{"sub", "other"} {
+				if err := os.Mkdir(sub, 0o700); err != nil {
+					t.Fatalf("Mkdir: %v", err)
+				}
+			}
+			for link, target := range map[string]string{
+				"other/dir-link":  "../sub",
+				"other/file-link": "dir-link/../config.tar.gz",
+				"dangling":        "config.tar.gz",
+			} {
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+			}
+			if output != "dangling" {
+				writeOldExport(t, "config.tar.gz", 0o644)
+			}
+
+			if err := exportTo(t, output); err != nil {
+				t.Fatalf("config export: %v", err)
+			}
+			assertFile(t, filepath.Join(dir, "config.tar.gz"), configBundleBytes, 0o600)
+			info, err := os.Lstat("config.tar.gz")
+			if err != nil {
+				t.Fatalf("Lstat: %v", err)
+			}
+			if !info.Mode().IsRegular() {
+				t.Errorf("the export is a %v, want a regular file", info.Mode())
+			}
+		})
+	}
+}
+
 func TestConfigExportRefusesAReadOnlyFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores file modes")
