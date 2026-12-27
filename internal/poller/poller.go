@@ -158,6 +158,12 @@ func (w *worker) awaitCommit() {
 	w.commitMu.Unlock() //nolint:gocritic,staticcheck // a barrier: the wait IS the point
 }
 
+// awaitClient waits until no client is being created for the worker.
+func (w *worker) awaitClient() {
+	w.clientMu.Lock()
+	w.clientMu.Unlock() //nolint:gocritic,staticcheck // a barrier: the wait IS the point
+}
+
 // retired reports whether this worker's device has been removed; a poll in flight is not interrupted.
 func (w *worker) retired() bool {
 	select {
@@ -459,10 +465,21 @@ func (w *worker) ensureClient() error {
 		return nil
 	}
 
+	if w.retired() {
+		return errDeviceRemoved
+	}
+
 	// Create SNMP client
 	client, err := w.pool.GetOrCreateWithCredentials(w.device, w.creds)
 	if err != nil {
 		return fmt.Errorf("failed to create SNMP client: %w", err)
+	}
+
+	// RemoveDevice waits for clientMu before it frees the name, so the client
+	// dropped here is this worker's and not a replacement's.
+	if w.retired() {
+		_ = w.pool.Remove(w.device.Name)
+		return errDeviceRemoved
 	}
 
 	w.client = client
@@ -889,8 +906,11 @@ func (p *Poller) RemoveDevice(deviceName string) error {
 	// the map and keeps polling a device nobody asked for any more.
 	w.stop()
 
+	// Wait out a client being created, which the connect timeout bounds. A later
+	// ensureClient sees the removal and creates none.
+	w.awaitClient()
+
 	// Wait out a commit in progress (bounded, no network I/O), not the poll itself.
-	//
 	w.awaitCommit()
 
 	// Now that nothing more can be published for this device, its series goes.
