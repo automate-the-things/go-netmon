@@ -52,8 +52,9 @@ netmon device update router-1 --address 198.51.100.20 --community public
 Prefer the CLI when a device has its own poll interval: saving the web UI form resets it
 to the default.
 
-To rename a device, delete it and add it again. A renamed device keeps being polled
-under its old name as well until the poller restarts.
+You can rename a device. The poller stops polling the old name and starts polling the
+new one. If the poller cannot be reached during the rename, the new name is still saved,
+but the poller can go on polling the old name until it restarts.
 
 ## Remove a device
 
