@@ -390,8 +390,9 @@ fi
 
 # --- stage 5: safety backup ----------------------------------------------
 
-# Read before the safety backup: a service that backup could not start again may
-# still come up, and must be stopped before its data is replaced.
+# Read before the safety backup, and again after it: a service that backup could
+# not start again may still come up, and one may have started in the meantime.
+# Both must be stopped before their data is replaced.
 mapfile -t running_services < <(compose_running_services)
 
 safety_dir=""
@@ -438,6 +439,13 @@ fi
 
 # --- stage 6: apply -------------------------------------------------------
 
+while read -r svc; do
+    [ -n "$svc" ] || continue
+    case " ${running_services[*]} " in
+    *" $svc "*) ;;
+    *) running_services+=("$svc") ;;
+    esac
+done < <(compose_running_services)
 if [ "${#running_services[@]}" -gt 0 ]; then
     info "stopping services: ${running_services[*]}"
     compose stop "${running_services[@]}" >/dev/null

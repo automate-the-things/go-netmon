@@ -22,6 +22,8 @@
 #   inspect-status            if present, "docker inspect" fails with this code
 #   start-status              if present, "compose start" starts only the first
 #                             service named and fails with this exit code
+#   late-service              if present, the service it names starts right after
+#                             the next "compose ps" has answered
 #   compose-volumes           logical volume names the compose file defines
 #   services.json             compose service -> image mapping
 #   images                    images this daemon has, one per line; a name not
@@ -207,7 +209,13 @@ cmd_compose() {
         [ "$cps_services" -eq 1 ] || die "compose ps: this stub models only the --services listing"
         cps_status="$compose_ps_status"
         case "$cps_status" in
-        running) cat "$root/running" 2>/dev/null || true ;;
+        running)
+            cat "$root/running" 2>/dev/null || true
+            if [ -f "$root/late-service" ]; then
+                cat "$root/late-service" >>"$root/running"
+                rm -f "$root/late-service"
+            fi
+            ;;
         "") die "compose ps: no status filter given; this stub refuses to answer an
   unfiltered listing, because the caller that drops its filter gets the same
   answer as the caller that keeps it" ;;
