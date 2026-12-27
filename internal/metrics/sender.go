@@ -58,18 +58,26 @@ func sampleAgeHorizon(flushInterval time.Duration) time.Duration {
 	return horizon
 }
 
+// detachLocked empties the buffer into a batch for the queue, or returns nil when nothing is buffered; caller holds bufferLock.
+func (e *PrometheusExporter) detachLocked() *pending {
+	if len(e.buffer) == 0 {
+		return nil
+	}
+	batch := &pending{samples: e.buffer}
+	e.buffer = nil
+	return batch
+}
+
 // submit hands the buffer to the sender without waiting and always wakes it, so refused batches are retried each interval.
 func (e *PrometheusExporter) submit() {
 	e.bufferLock.Lock()
-	handed := len(e.buffer) > 0
-	if handed {
-		batch := e.buffer
-		e.buffer = nil
-		e.enqueue(&pending{samples: batch})
+	batch := e.detachLocked()
+	if batch != nil {
+		e.enqueue(batch)
 	}
 	e.bufferLock.Unlock()
 
-	if !handed {
+	if batch == nil {
 		e.signal()
 	}
 	e.publishBacklog()
@@ -446,7 +454,7 @@ func (e *PrometheusExporter) sender() {
 			e.drain()
 		case <-e.stopChan:
 			// One last attempt at whatever is queued, bounded by Close's deadline.
-			e.drainUntil(time.Time{})
+			e.drain()
 
 			// Whatever survives is discarded and reported, including after a retryable refusal.
 			e.giveUp()
@@ -517,23 +525,12 @@ func (e *PrometheusExporter) writeCatalog(entry *pending) {
 	entry.finish(err)
 }
 
-// drain writes queued batches until the queue is empty or one is refused.
+// drain writes queued batches until the queue is empty, one is refused, or the
+// shutdown deadline passes.
 func (e *PrometheusExporter) drain() {
-	e.drainUntil(time.Time{})
-}
-
-// drainUntil is drain with a deadline. A zero deadline means no bound, which is
-// the ordinary case: the sender is not in anyone's way.
-func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 	for {
-		// The shutdown deadline also bounds a drain already running.
-		if at := e.shutdownAt.Load(); at != 0 {
-			if closing := time.Unix(0, at); deadline.IsZero() || closing.Before(deadline) {
-				deadline = closing
-			}
-		}
-
-		if !deadline.IsZero() && !e.now().Before(deadline) {
+		// Read each time round, so Close also bounds a drain already running.
+		if at := e.shutdownAt.Load(); at != 0 && !e.now().Before(time.Unix(0, at)) {
 			e.giveUp()
 			return
 		}
@@ -607,7 +604,7 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 
 			log.Printf("[metrics] ERROR: discarding %d sample(s) %s refused for a reason that cannot be retried: %v",
 				len(batch.samples), e.remoteWriteURL, err)
-			_ = e.recordFailure(len(batch.samples), err)
+			e.recordFailure(len(batch.samples), err)
 			batch.finish(err)
 			continue
 		}
@@ -620,7 +617,7 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 		e.queueMu.Unlock()
 
 		e.publishBacklog()
-		_ = e.recordFailure(len(batch.samples), err)
+		e.recordFailure(len(batch.samples), err)
 		batch.finish(err)
 		if released > 0 {
 			log.Printf("[metrics] %d caller(s) waiting behind the refused batch were told it failed", released)

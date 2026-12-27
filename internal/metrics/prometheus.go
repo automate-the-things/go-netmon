@@ -378,9 +378,7 @@ func (e *PrometheusExporter) Export(_ context.Context, samples []*Sample) error 
 
 	// Detach and queue under one hold of bufferLock so batches reach the sender in order.
 	if len(e.buffer) >= e.batchSize {
-		batch := e.buffer
-		e.buffer = nil
-		e.enqueue(&pending{samples: batch})
+		e.enqueue(e.detachLocked())
 	}
 	e.bufferLock.Unlock()
 
@@ -409,10 +407,8 @@ func (e *PrometheusExporter) Flush(ctx context.Context) error {
 	done := make(chan error, 1)
 	barrier := &pending{done: done}
 
-	if len(e.buffer) > 0 {
-		batch := e.buffer
-		e.buffer = nil
-		e.enqueueAll(&pending{samples: batch}, barrier)
+	if batch := e.detachLocked(); batch != nil {
+		e.enqueueAll(batch, barrier)
 	} else {
 		e.enqueueAll(barrier)
 	}
@@ -524,15 +520,13 @@ func (e *PrometheusExporter) recordSuccess(sampleCount int) {
 }
 
 // recordFailure updates health signals after a failed flush and logs it; the caller decides whether the batch is retried.
-func (e *PrometheusExporter) recordFailure(sampleCount int, cause error) error {
+func (e *PrometheusExporter) recordFailure(sampleCount int, cause error) {
 	failures := e.consecutiveFailures.Add(1)
 	exportConsecutiveFailures.Set(float64(failures))
 	e.counts.exports.WithLabelValues(exportError).Inc()
 
 	log.Printf("[metrics] ERROR: flush failed (%d consecutive failure(s), %d samples buffered for retry): %v",
 		failures, sampleCount, cause)
-
-	return cause
 }
 
 // counters are the counters one exporter increments; tests may hold their own set.
@@ -555,15 +549,13 @@ func sharedCounters() *counters {
 
 // samplesToTimeSeries converts samples to Prometheus TimeSeries
 func (e *PrometheusExporter) samplesToTimeSeries(samples []*Sample) []prompb.TimeSeries {
-	// Group samples by metric name and label set
-	type key struct {
-		name   string
-		labels string // serialized labels for uniqueness
-	}
-
-	grouped := make(map[key]*prompb.TimeSeries)
+	// Group samples by series
+	grouped := make(map[string]*prompb.TimeSeries)
 
 	for _, sample := range samples {
+		// Lexicographical order is required by the Prometheus remote write spec.
+		labelNames := sortedLabelNames(sample)
+
 		// Create label set with __name__ first
 		labels := make([]prompb.Label, 0, len(sample.Labels)+1)
 		labels = append(labels, prompb.Label{
@@ -571,29 +563,21 @@ func (e *PrometheusExporter) samplesToTimeSeries(samples []*Sample) []prompb.Tim
 			Value: sample.Name,
 		})
 
-		// Sort label names to ensure lexicographical order (required by Prometheus remote write spec)
-		labelNames := make([]string, 0, len(sample.Labels))
-		for k := range sample.Labels {
-			labelNames = append(labelNames, k)
-		}
-		sort.Strings(labelNames)
-
 		for _, k := range labelNames {
 			labels = append(labels, prompb.Label{
 				Name:  k,
 				Value: sample.Labels[k],
 			})
 		}
-		labelKey := seriesKey(sample)
 
 		// Create or get TimeSeries
-		k := key{name: sample.Name, labels: labelKey}
-		ts, exists := grouped[k]
+		key := seriesKeyOf(sample, labelNames)
+		ts, exists := grouped[key]
 		if !exists {
 			ts = &prompb.TimeSeries{
 				Labels: labels,
 			}
-			grouped[k] = ts
+			grouped[key] = ts
 		}
 
 		// Add sample
@@ -626,12 +610,21 @@ func sameValue(a, b float64) bool {
 
 // seriesKey identifies a series by name and labels, length-prefixed because label values are device-supplied.
 func seriesKey(sample *Sample) string {
+	return seriesKeyOf(sample, sortedLabelNames(sample))
+}
+
+// sortedLabelNames returns the names of a sample's labels in ascending order.
+func sortedLabelNames(sample *Sample) []string {
 	names := make([]string, 0, len(sample.Labels))
 	for name := range sample.Labels {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	return names
+}
 
+// seriesKeyOf is seriesKey for a caller that already holds the sample's sorted label names.
+func seriesKeyOf(sample *Sample, names []string) string {
 	var key strings.Builder
 	key.WriteString(strconv.Itoa(len(sample.Name)))
 	key.WriteByte(':')
