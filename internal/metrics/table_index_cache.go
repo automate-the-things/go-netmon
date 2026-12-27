@@ -529,14 +529,8 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 
 	// Address types are OCTET STRING with their own rendering; InetAddress has a leading length or family sub-identifier.
 	switch column.Type {
-	case "InetAddress":
-		// A fixed SIZE leaves no prefix to read the format from.
-		if column.FixedLength == 4 || column.FixedLength == 16 {
-			return renderAddress(parts, 0, column.FixedLength)
-		}
-		return parseIndexValue(parts, column.Type)
-	case "IpAddress", "InetAddressIPv4", "InetAddressIPv6", "InetAddressIPv4z", "InetAddressIPv6z":
-		return parseIndexValue(parts, column.Type)
+	case "IpAddress", "InetAddress", "InetAddressIPv4", "InetAddressIPv6", "InetAddressIPv4z", "InetAddressIPv6z":
+		return decodeAddressColumn(parts, column)
 	}
 
 	switch column.BaseType {
@@ -577,6 +571,15 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 		indexType = inferTypeFromName(column.Name)
 	}
 	return parseIndexValue(parts, indexType)
+}
+
+// decodeAddressColumn decodes a column of an address type.
+func decodeAddressColumn(parts []string, column mib.IndexColumn) (string, int) {
+	// A fixed SIZE leaves no prefix to read the format from.
+	if column.Type == "InetAddress" && (column.FixedLength == 4 || column.FixedLength == 16) {
+		return renderAddress(parts, 0, column.FixedLength)
+	}
+	return parseIndexValue(parts, column.Type)
 }
 
 // subIDLength reads the length prefix of a variable-length index and reports
