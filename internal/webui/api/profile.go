@@ -19,7 +19,7 @@ func (s *Server) handleListProfiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, http.StatusOK, map[string]any{
 		"profiles": profiles,
 	})
 }
@@ -147,7 +147,7 @@ func (s *Server) handleGetProfileMIBs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, http.StatusOK, map[string]any{
 		"mibs": mibAssignmentViews(mibs, func(mibID int64) storage.MIBAssignment {
 			if a, ok := assignments[mibID]; ok {
 				return a

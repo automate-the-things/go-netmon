@@ -38,8 +38,8 @@ type prometheusResponse struct {
 		ResultType string `json:"resultType"`
 		Result     []struct {
 			Metric map[string]string `json:"metric"`
-			Value  []interface{}     `json:"value,omitempty"`  // For instant queries
-			Values [][]interface{}   `json:"values,omitempty"` // For range queries
+			Value  []any             `json:"value,omitempty"`  // For instant queries
+			Values [][]any           `json:"values,omitempty"` // For range queries
 		} `json:"result"`
 	} `json:"data"`
 	Error     string `json:"error,omitempty"`
@@ -142,7 +142,7 @@ func (p *PrometheusClient) QueryReportingDiscards(ctx context.Context, query str
 }
 
 // QueryRange executes a range query and returns raw Prometheus result
-func (p *PrometheusClient) QueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) ([]interface{}, error) {
+func (p *PrometheusClient) QueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) ([]any, error) {
 	u := fmt.Sprintf("%s/api/v1/query_range", p.baseURL)
 
 	params := url.Values{}
@@ -178,10 +178,10 @@ func (p *PrometheusClient) QueryRange(ctx context.Context, query string, start, 
 		return nil, fmt.Errorf("prometheus error: %s (%s)", promResp.Error, promResp.ErrorType)
 	}
 
-	// Convert to []interface{} with full time-series data
-	results := make([]interface{}, 0, len(promResp.Data.Result))
+	// Convert to []any with full time-series data
+	results := make([]any, 0, len(promResp.Data.Result))
 	for _, result := range promResp.Data.Result {
-		resultMap := map[string]interface{}{
+		resultMap := map[string]any{
 			"metric": result.Metric,
 		}
 

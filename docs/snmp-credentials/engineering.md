@@ -1,6 +1,6 @@
 # SNMP credentials engineering
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The packages that hold SNMP credentials in the poller. The design and its limits
@@ -37,7 +37,7 @@ every seal.
 | `NewClient` (:34) | a client that seals its own copy of a device's secrets |
 | `CredentialError` | names the device and the field; wraps the cause |
 
-`poller.WithSealer` (`internal/poller/poller.go:89`) injects a sealer.
+`poller.WithSealer` (`internal/poller/poller.go:90`) injects a sealer.
 
 ## Invariants
 
@@ -62,12 +62,14 @@ There is no setting. The locked-memory limit comes from the environment:
 
 | Test | Guards |
 |---|---|
-| `TestPollerPollsV2cAndV3WithSealedCredentials` | polling works, and no secret is reachable from the poller |
+| `TestPollerPollsV3WithSealedCredentials` | SNMPv3 polling works, and no secret is reachable from the poller |
+| `TestPollerPollsV2cAndV3WithSealedCredentials` | the same with an SNMPv2c device beside it; not in a FIPS build |
 | `TestRemovingADeviceDestroysItsSealedCredentials` | removal destroys the credentials |
 | `TestAddDeviceFailsWhenItsCredentialsCannotBeSealed` | there is no clear-text fallback |
 | `TestSealCredentialsTakesTheSecretsOffTheDevice` | the clear-text fields are blanked |
 | `TestDestroyedCredentialsRefuseTheRequest` | nothing is sent after destruction |
 
-The tests are in `internal/poller/credentials_test.go` and
+The tests are in `internal/poller/credentials_test.go`,
+`internal/poller/credentials_legacy_test.go` and
 `internal/snmp/credentials_test.go`. The locked-memory rules are tested in
 `internal/snmp/credentials_budget_test.go`.

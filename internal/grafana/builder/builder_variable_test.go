@@ -117,14 +117,14 @@ func TestBuilder_Generate_VariableQueries(t *testing.T) {
 func TestBuilder_convertToTemplateVariable_Query(t *testing.T) {
 	tests := []struct {
 		name  string
-		query interface{}
+		query any
 		want  string
 	}{
 		{"value", grafana.VariableQuery{Query: "q"}, "q"},
 		{"pointer", &grafana.VariableQuery{Query: "q"}, "q"},
 		{"nil pointer", (*grafana.VariableQuery)(nil), ""},
 		{"string", "q", "q"},
-		{"map", map[string]interface{}{"query": "q"}, "q"},
+		{"map", map[string]any{"query": "q"}, "q"},
 		{"none", nil, ""},
 	}
 

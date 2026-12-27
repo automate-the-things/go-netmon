@@ -223,16 +223,16 @@ func TestLabelSetKeyDoesNotDependOnMapOrder(t *testing.T) {
 // drawn in: in map order the legend and the colors change on every identical
 // query.
 func TestConvertToTimeSeriesIsDeterministic(t *testing.T) {
-	metrics := make([]interface{}, 0, 4)
+	metrics := make([]any, 0, 4)
 	for _, iface := range []string{"Gi0/0/3", "Gi0/0/1", "Gi0/0/4", "Gi0/0/2"} {
-		metrics = append(metrics, map[string]interface{}{
-			"metric": map[string]interface{}{
+		metrics = append(metrics, map[string]any{
+			"metric": map[string]any{
 				"__name__": "ifHCInOctets",
 				"device":   "core-01",
 				"ifname":   iface,
 			},
-			"values": []interface{}{
-				[]interface{}{float64(1), "17"},
+			"values": []any{
+				[]any{float64(1), "17"},
 			},
 		})
 	}
@@ -258,7 +258,7 @@ func TestConvertToTimeSeriesWithNothingToConvert(t *testing.T) {
 	if got := convertToTimeSeries(nil, nil); len(got) != 0 {
 		t.Errorf("no metrics produced %d series", len(got))
 	}
-	if got := convertToTimeSeries([]interface{}{"not a metric", 42}, nil); len(got) != 0 {
+	if got := convertToTimeSeries([]any{"not a metric", 42}, nil); len(got) != 0 {
 		t.Errorf("unusable entries produced %d series", len(got))
 	}
 }
@@ -277,7 +277,7 @@ func seriesNamesOf(t *testing.T, series []TimeSeriesData) []string {
 
 // TestPanelsArriveInTheOrderTheirTitlesRead checks panels sort alphabetically by displayed title.
 func TestPanelsArriveInTheOrderTheirTitlesRead(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		// Metric name sorts first, title sorts last.
 		{catMetric: "snmp_aaa_zulu", catModule: "ZZZ-MIB", catObject: "zulu",
 			catKind: "gauge", catDescription: "sorts last by title, first by metric"},

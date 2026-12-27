@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
+	mibstorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
 
@@ -29,11 +31,11 @@ func (m *mockMIBLoaderWithTracking) EnsureModuleCurrent(moduleName string) error
 	return m.LoadModule(moduleName)
 }
 
-func (m *mockMIBLoaderWithTracking) GetParser() interface{} {
+func (m *mockMIBLoaderWithTracking) GetParser() *parser.Parser {
 	return nil
 }
 
-func (m *mockMIBLoaderWithTracking) GetStorage() interface{} {
+func (m *mockMIBLoaderWithTracking) GetStorage() *mibstorage.Storage {
 	return nil
 }
 
