@@ -1,10 +1,14 @@
 package builder
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-netmon/internal/grafana/template"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 )
 
@@ -73,6 +77,77 @@ func TestBuilder_GenerateAll_QueriesOwnMetrics(t *testing.T) {
 		}
 		if got := variableQueries(spec.Variables); !maps.Equal(got, wantVariables) {
 			t.Errorf("%s variables = %q, want %q", spec.Module.Name, got, wantVariables)
+		}
+	}
+}
+
+// TestBuilder_Generate_SameOutputEachTime checks a module gives the same
+// dashboard each time, from a new builder and from one that is used again.
+func TestBuilder_Generate_SameOutputEachTime(t *testing.T) {
+	const (
+		moduleName = "ORDER-MIB"
+		runs       = 50
+	)
+
+	store := newTestStore(t)
+	oids := []*mib.OIDMetadata{
+		{OID: "1.3.6.1.4.1.9.1", Name: "orderLoad", Type: "Gauge32", IsScalar: true, Pollable: true},
+		{OID: "1.3.6.1.4.1.9.2", Name: "orderRequests", Type: "Counter32", IsScalar: true, Pollable: true},
+	}
+	var wantTables []string
+	for i := 1; i <= 6; i++ {
+		tableOID := fmt.Sprintf("1.3.6.1.4.1.9.%d", 10+i)
+		table := &mib.TableInfo{OID: tableOID, Name: fmt.Sprintf("order%dTable", i), Module: moduleName}
+		wantTables = append(wantTables, table.Name)
+		for j, columnType := range []string{"Counter32", "Counter32", "Gauge32", "Gauge32", "OctetString", "OctetString"} {
+			column := &mib.OIDMetadata{
+				OID:      fmt.Sprintf("%s.1.%d", tableOID, j+1),
+				Name:     fmt.Sprintf("order%dColumn%d", i, j+1),
+				Type:     columnType,
+				IsColumn: true,
+				Pollable: true,
+			}
+			table.Columns = append(table.Columns, column.OID)
+			oids = append(oids, column)
+		}
+		if err := store.StoreTable(table); err != nil {
+			t.Fatalf("store table %s: %v", table.Name, err)
+		}
+	}
+	storeModule(t, store, moduleName, oids...)
+
+	generate := func(b *Builder) (spec *template.Spec, output string) {
+		t.Helper()
+		spec, err := b.Generate(moduleName)
+		if err != nil {
+			t.Fatalf("Generate() error = %v", err)
+		}
+		data, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatalf("marshal the dashboard: %v", err)
+		}
+		return spec, string(data)
+	}
+
+	reused := New(nil, store)
+	spec, want := generate(reused)
+
+	var tables []string
+	for i := range spec.Panels {
+		if name, _, ok := strings.Cut(spec.Panels[i].Title, " - "); ok {
+			tables = append(tables, name)
+		}
+	}
+	if got := slices.Compact(tables); !slices.Equal(got, wantTables) {
+		t.Errorf("tables = %q, want %q", got, wantTables)
+	}
+
+	for run := 2; run <= runs; run++ {
+		if _, got := generate(New(nil, store)); got != want {
+			t.Fatalf("run %d with a new builder gives another dashboard", run)
+		}
+		if _, got := generate(reused); got != want {
+			t.Fatalf("run %d with the same builder gives another dashboard", run)
 		}
 	}
 }
