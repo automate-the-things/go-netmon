@@ -144,7 +144,7 @@ func TestBuilder_Generate_SameFileEachTime(t *testing.T) {
 			t.Fatalf("Generate() error = %v", err)
 		}
 		outputDir := t.TempDir()
-		if err := template.NewWriter(outputDir).WriteSpec(spec, "order-mib.json"); err != nil {
+		if err = template.NewWriter(outputDir).WriteSpec(spec, "order-mib.json"); err != nil {
 			t.Fatalf("WriteSpec() error = %v", err)
 		}
 		got, err := os.ReadFile(filepath.Join(outputDir, "order-mib.json"))
