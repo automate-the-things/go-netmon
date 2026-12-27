@@ -286,6 +286,47 @@ test('a refused save shows the reason the server gave', async () => {
     assert.deepStrictEqual(notices, ['Failed to update device: credentials missing']);
 });
 
+// neededFor asks what max_oids the object picker raises the cap to for one
+// object. A row is [oid, kind, reason, table_oid], in the server's order.
+function neededFor(rows, oid) {
+    const app = loadWithElement(null);
+    const objects = rows.map(([id, kind, reason, table]) =>
+        ({ oid: id, kind, reason, table_oid: table, polled: reason === 'polled' }));
+    app.objectPicker = { plan: { objects }, index: new Map(objects.map(o => [o.oid, o])) };
+    return app.maxOidsNeededFor(app.objectPicker.index.get(oid));
+}
+
+test('raising the cap past a dropped table counts the table once', () => {
+    const capped = 'capped-by-max-oids';
+    const plan = [
+        ['1.1', 'scalar', 'polled'],
+        ['1.2', 'table', capped],
+        ['1.2.1', 'entry', capped],
+        ['1.2.1.1', 'column', 'not-accessible', '1.2'],
+        ['1.2.1.2', 'column', capped, '1.2'],
+        ['1.2.1.3', 'column', capped, '1.2'],
+        ['1.3', 'scalar', capped],
+    ];
+    assert.strictEqual(neededFor(plan, '1.2'), 2);
+    // The walk of the table returns the column, so the table is enough.
+    assert.strictEqual(neededFor(plan, '1.2.1.3'), 2);
+    assert.strictEqual(neededFor(plan, '1.3'), 3);
+});
+
+test('raising the cap counts a column that is polled on its own', () => {
+    const capped = 'capped-by-max-oids';
+    const plan = [
+        ['1.2', 'table', 'excluded-by-filter'],
+        ['1.2.1', 'entry', 'covered-by-table-walk'],
+        ['1.2.1.1', 'column', 'polled', '1.2'],
+        ['1.2.1.2', 'column', capped, '1.2'],
+        ['1.4.1.1', 'column', capped, '1.4'],
+        ['1.5', 'scalar', capped],
+    ];
+    assert.strictEqual(neededFor(plan, '1.2.1.2'), 2);
+    assert.strictEqual(neededFor(plan, '1.5'), 4);
+});
+
 (async () => {
     let failed = 0;
     for (const { name, fn } of tests) {
