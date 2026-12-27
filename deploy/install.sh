@@ -15,7 +15,8 @@ share_dir="${SHARE_DIR:-/usr/local/share/go-netmon}"
 unit_dir="${UNIT_DIR:-/etc/systemd/system}"
 force_config="${FORCE_CONFIG:-}"
 with_prometheus="${WITH_PROMETHEUS:-}"
-start_services="${START_SERVICES:-1}"
+# Unset means start; empty, which deploy.sh --no-start passes, means do not.
+start_services="${START_SERVICES-1}"
 
 log() { printf '  %s\n' "$*"; }
 
