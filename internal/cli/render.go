@@ -183,7 +183,8 @@ func untilTime(t time.Time) string {
 	return d.Truncate(time.Second).String()
 }
 
-// untilPhrase renders the wait as a sentence fragment ("in 5s" or "now").
+// untilPhrase renders the wait as a sentence fragment ("in 5s" or "now"). A
+// zero time is "at the next poll".
 func untilPhrase(t time.Time) string {
 	if t.IsZero() {
 		return "at the next poll"
