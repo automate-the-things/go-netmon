@@ -1,13 +1,17 @@
 # Backup and restore architecture
 
-> **Status: NORMATIVE** · Scope: `cmd/netmon-backup`, `internal/backup` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/netmon-backup`, `internal/backup` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Design
 
 **Backups are cold.** A backup stops every service in the compose project,
 copies the volumes, and starts the services that were running. It starts them
-again on every exit path. Downtime is the length of the copy.
+again on every exit path, also after an error or an interruption, unless
+`--keep-stopped` is given. Downtime is the length of the copy.
+
+A start that fails is a warning, `could not start services again`, and does not
+change the exit status. Start the services by hand then.
 
 There is no hot mode. A live copy of a Pebble store or of a Prometheus TSDB can
 be corrupt without showing it. Stopping the whole project also gives one
