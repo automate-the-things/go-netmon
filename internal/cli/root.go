@@ -30,7 +30,7 @@ type Options struct {
 	// instead of printing once.
 	Refresh float64
 
-	// Timeout bounds a single API call.
+	// Timeout bounds a single API call; zero means no limit.
 	Timeout time.Duration
 }
 
@@ -50,7 +50,8 @@ type Env struct {
 
 	// oidIndexes caches the per-device MIB index the monitor view resolves
 	// metric names with, keyed by device ID. MIB definitions do not change
-	// while the process runs, so a --refresh loop builds each index once.
+	// while the process runs, so a --refresh loop builds each index once;
+	// only a complete index is kept.
 	oidIndexes map[int64]*oidIndex
 }
 
@@ -116,7 +117,7 @@ func NewRootCommand(version, commit, buildDate string) *cobra.Command {
 	flags.Float64Var(&opts.Refresh, "refresh", 0,
 		"redraw every N seconds (e.g. 2, 0.5); 0 prints once")
 	flags.DurationVar(&opts.Timeout, "timeout", client.DefaultTimeout,
-		"timeout for a single API request")
+		"timeout for a single API request; 0 for no limit")
 
 	root.AddCommand(
 		newDeviceCommand(env),

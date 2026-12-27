@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 )
 
 // renderFunc produces one frame of a command's output.
@@ -16,7 +17,7 @@ type renderFunc func(ctx context.Context, out io.Writer) error
 // runWithRefresh prints once, or every --refresh interval measured from frame start, like watch(1).
 func (e *Env) runWithRefresh(render renderFunc) error {
 	if e.Opts.Refresh <= 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), e.Opts.Timeout)
+		ctx, cancel := withTimeout(context.Background(), e.Opts.Timeout)
 		defer cancel()
 		return render(ctx, e.Out)
 	}
@@ -48,7 +49,7 @@ func (e *Env) runWithRefresh(render renderFunc) error {
 			}
 		}
 
-		frameCtx, cancel := context.WithTimeout(ctx, e.Opts.Timeout)
+		frameCtx, cancel := withTimeout(ctx, e.Opts.Timeout)
 		err := render(frameCtx, e.Out)
 		cancel()
 		if err != nil {
@@ -76,6 +77,15 @@ func (e *Env) runWithRefresh(render renderFunc) error {
 	}
 }
 
+// withTimeout bounds ctx by the --timeout value. Zero means no limit, as it does
+// to the HTTP client, where context.WithTimeout would expire at once.
+func withTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout == 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
 // minRefreshInterval keeps a stray "--refresh 0.001" from hammering the API.
 const minRefreshInterval = 100 * time.Millisecond
 
@@ -84,6 +94,17 @@ func writeJSON(out io.Writer, v any) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+// lookupErrors adds a "<name>_error" field to a JSON document for each lookup
+// that failed, so its null is not read as an empty result.
+func lookupErrors(document map[string]any, lookups map[string]error) map[string]any {
+	for name, err := range lookups {
+		if err != nil {
+			document[name+"_error"] = err.Error()
+		}
+	}
+	return document
 }
 
 // table accumulates rows and writes them as aligned columns.
@@ -121,14 +142,14 @@ func keyValues(out io.Writer, pairs ...[2]string) error {
 	return w.Flush()
 }
 
-// truncate shortens s for table display, marking that it was cut.
+// truncate shortens s to width characters for table display, marking that it was cut.
 func truncate(s string, width int) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.TrimSpace(s)
-	if width <= 3 || len(s) <= width {
+	if width <= 3 || utf8.RuneCountInString(s) <= width {
 		return s
 	}
-	return s[:width-3] + "..."
+	return string([]rune(s)[:width-3]) + "..."
 }
 
 // yesNo renders a boolean for a table cell.
@@ -149,7 +170,8 @@ func dash(s string) string {
 
 // untilTime renders how long there is to wait until t, which is what a
 // scheduled retry needs: relativeTime would render a time in the future as a
-// negative age. The result is a bare value, suited to a table cell.
+// negative age. A zero time is "unscheduled". The result is a bare value, suited
+// to a table cell.
 func untilTime(t time.Time) string {
 	if t.IsZero() {
 		return "unscheduled"
@@ -174,7 +196,6 @@ func untilPhrase(t time.Time) string {
 
 // relativeTime renders a timestamp as an age, which is what an operator
 // scanning a status table actually wants to know.
-
 func relativeTime(t time.Time) string {
 	if t.IsZero() {
 		return "never"
