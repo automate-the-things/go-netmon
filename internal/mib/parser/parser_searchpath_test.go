@@ -1,6 +1,10 @@
 package parser
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
@@ -57,6 +61,164 @@ func untypedAccessible(oids []*mib.OIDMetadata) []string {
 		}
 	}
 	return untyped
+}
+
+// TestLoadExactFile checks the file at the path is read, not one of the same
+// base name earlier on the search path, and that a missing file is an error.
+func TestLoadExactFile(t *testing.T) {
+	earlier, dir, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	p := New(standardMIBs(t), earlier, dir)
+	if err := p.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(p.Close)
+
+	write := func(dir, name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		return path
+	}
+	for _, name := range []string{"vendor", "vendor.mib", "vendor.my", "gone.mib", "gone"} {
+		write(earlier, name, rootModule)
+	}
+
+	for _, path := range []string{
+		write(dir, "vendor.my", leafModule),
+		write(dir, "vendor.mib", leafModule),
+		write(dir, "vendor", leafModule),
+		write(outside, "vendor.mib", leafModule),
+		// The leaf imports SNMPv2-SMI, which is still the standard one.
+		write(dir, "SNMPv2-SMI.mib", leafModule),
+	} {
+		info, err := p.LoadExactFile(path, nil)
+		if err != nil {
+			t.Errorf("LoadExactFile(%s): %v", path, err)
+			continue
+		}
+		if info.Name != "TEST-LEAF-MIB" || info.Path != path {
+			t.Errorf("LoadExactFile(%s) read module %s from %s", path, info.Name, info.Path)
+		}
+		again, err := p.LoadModule("TEST-LEAF-MIB")
+		if err != nil {
+			t.Errorf("load the module of %s by name: %v", path, err)
+		} else if again.Path != path {
+			t.Errorf("load by name read %s, want %s", again.Path, path)
+		}
+	}
+
+	for _, name := range []string{"gone.mib", "gone"} {
+		if info, err := p.LoadExactFile(filepath.Join(dir, name), nil); err == nil {
+			t.Errorf("LoadExactFile of a missing %s read %s", name, info.Path)
+		}
+	}
+}
+
+// TestLoadUploadedFile checks the file at the path is read when the parser holds
+// the module from another file, and that a module new to the parser can import
+// one loaded from a file not called after it.
+func TestLoadUploadedFile(t *testing.T) {
+	earlier, dir := t.TempDir(), t.TempDir()
+	p := New(standardMIBs(t), earlier, dir)
+	if err := p.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(p.Close)
+
+	load := func(path, module string) {
+		t.Helper()
+		info, err := p.LoadUploadedFile(path, nil)
+		if err != nil {
+			t.Fatalf("LoadUploadedFile(%s): %v", path, err)
+		}
+		if info.Name != module || info.Path != path {
+			t.Errorf("LoadUploadedFile(%s) read module %s from %s", path, info.Name, info.Path)
+		}
+	}
+	resolved := func(want bool) {
+		t.Helper()
+		objects, _, err := p.ParseModuleWithReport("TEST-LEAF-MIB")
+		if err != nil {
+			t.Fatalf("parse the leaf: %v", err)
+		}
+		if (len(objects) > 0) != want {
+			t.Errorf("the leaf has %d resolved objects, want resolved = %t", len(objects), want)
+		}
+	}
+
+	writeModule(t, earlier, "vendor", rootModule)
+	load(writeModule(t, dir, "root-alias", rootModule), "TEST-ROOT-SMI")
+	load(writeModule(t, dir, "vendor", leafModule), "TEST-LEAF-MIB")
+	resolved(true)
+
+	// The leaf is loaded, so this one discards it and reads the aliased root again.
+	load(writeModule(t, dir, "TEST-LEAF-MIB", leafModule), "TEST-LEAF-MIB")
+	resolved(true)
+
+	// The dependency can be called what the uploaded file is called.
+	p.Reload()
+	named := writeModule(t, earlier, "TEST-ROOT-SMI", rootModule)
+	other := writeModule(t, earlier, "root-other", rootModule)
+	load(other, "TEST-ROOT-SMI")
+	upload := writeModule(t, dir, "TEST-ROOT-SMI", leafModule)
+	load(upload, "TEST-LEAF-MIB")
+	resolved(true)
+
+	// Without its file, the root is found by its name or not at all.
+	for _, path := range []string{named, other, upload} {
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("remove %s: %v", path, err)
+		}
+	}
+	load(writeModule(t, dir, "TEST-LEAF-MIB", leafModule), "TEST-LEAF-MIB")
+	resolved(false)
+	if missing := p.MissingDependencies("TEST-LEAF-MIB"); !slices.Equal(missing, []string{"TEST-ROOT-SMI"}) {
+		t.Errorf("missing dependencies = %v, want [TEST-ROOT-SMI]", missing)
+	}
+
+	writeModule(t, dir, "TEST-ROOT-SMI", rootModule)
+	resolved(true)
+
+	// gosmi does not know this extension, so it finds the earlier file.
+	path := filepath.Join(dir, "vendor.upload")
+	if err := os.WriteFile(path, []byte(leafModule), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	info, err := p.LoadUploadedFile(path, nil)
+	if err == nil {
+		t.Fatalf("LoadUploadedFile(%s) read %s", path, info.Path)
+	}
+	if strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), earlier) {
+		t.Errorf("the error names a directory: %v", err)
+	}
+}
+
+// TestLoadUploadedFileWithACycle checks modules that import each other, from
+// files not called after them, are loaded again.
+func TestLoadUploadedFileWithACycle(t *testing.T) {
+	dir := t.TempDir()
+	p := New(standardMIBs(t), dir)
+	if err := p.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(p.Close)
+
+	const back = "enterprises FROM SNMPv2-SMI testReading FROM TEST-LEAF-MIB;"
+	root := strings.Replace(rootModule, "enterprises FROM SNMPv2-SMI;", back, 1)
+	files := map[string]string{
+		"TEST-ROOT-SMI": writeModule(t, dir, "root-alias", root),
+		"TEST-LEAF-MIB": writeModule(t, dir, "leaf-alias", leafModule),
+	}
+	// The first load reads the root from the recorded file, the second from the held one.
+	for _, recorded := range []ModuleFiles{func(module string) string { return files[module] }, nil} {
+		if _, err := p.LoadUploadedFile(files["TEST-LEAF-MIB"], recorded); err != nil {
+			t.Fatalf("load the leaf: %v", err)
+		}
+		if objects, err := p.ParseModule("TEST-LEAF-MIB"); err != nil || len(objects) == 0 {
+			t.Errorf("the leaf has %d objects, err = %v", len(objects), err)
+		}
+	}
 }
 
 // TestUnitsSurviveAcrossAWholeModule pins the UNITS clause of every IP-MIB object that declares one.

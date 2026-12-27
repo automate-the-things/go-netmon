@@ -28,6 +28,16 @@ func refused() error {
 	}
 }
 
+// noPath is the error for a request the network could not deliver, in the shape
+// a socket reports it.
+func noPath(errno syscall.Errno) error {
+	return &net.OpError{
+		Op:  "write",
+		Net: "udp",
+		Err: &os.SyscallError{Syscall: "write", Err: errno},
+	}
+}
+
 // credentialFailure is a credential error whose text says "timeout" only because
 // the device's name does.
 func credentialFailure() error {
@@ -93,12 +103,33 @@ func TestUnanswered(t *testing.T) {
 		}, true},
 		{"nothing listening on the port", refused(), true},
 		{"a budget that ran out", context.DeadlineExceeded, true},
+		{"no route to the host, bare", syscall.EHOSTUNREACH, true},
+		{"no route to the network, bare", syscall.ENETUNREACH, true},
+		{"the host is down, bare", syscall.EHOSTDOWN, true},
+		{"a GET with no route to the host", &GetError{Count: 25, Err: noPath(syscall.EHOSTUNREACH)}, true},
+		{"a GET with no route to the network", &GetError{Count: 25, Err: noPath(syscall.ENETUNREACH)}, true},
+		{"a GET to a host that is down", &GetError{Count: 25, Err: noPath(syscall.EHOSTDOWN)}, true},
+		{"a walk with no route to the host", &WalkError{
+			Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Err: noPath(syscall.EHOSTUNREACH),
+		}, true},
+		{"a walk with no route to the network", &WalkError{
+			Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Err: noPath(syscall.ENETUNREACH),
+		}, true},
+		{"a walk to a host that is down", &WalkError{
+			Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Err: noPath(syscall.EHOSTDOWN),
+		}, true},
 
 		{"no error at all", nil, false},
 		{"the agent refused the request", &ResponseError{Status: gosnmp.NoSuchName, Count: 4}, false},
 		{"the agent cannot fit one varbind in a response", &TooBigError{Count: 1, OID: "1.3.6.1.2.1.1.1.0"}, false},
 		{"a table that delivered rows before it stopped", &WalkError{
 			Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Received: 42, Err: gosnmpTimeout(),
+		}, false},
+		{"a table that delivered rows before its route went away", &WalkError{
+			Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Received: 42, Err: noPath(syscall.EHOSTUNREACH),
+		}, false},
+		{"a credential backend with no route to it", &CredentialError{
+			Device: "sw1", Err: noPath(syscall.EHOSTUNREACH),
 		}, false},
 		{"a request that named no OIDs", &NoOIDsError{}, false},
 		{"a local credential error on a device named after a timeout", credentialFailure(), false},

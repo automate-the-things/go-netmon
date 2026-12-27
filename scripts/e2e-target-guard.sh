@@ -7,9 +7,6 @@ ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 E2E="$ROOT/test/e2e"
 TARGET="$E2E/target.ts"
 
-EXEMPT_FILES=(tests/mib-controls.spec.ts tests/mib-object-picker.spec.ts tests/ui-scale.spec.ts)
-EXEMPT_ORIGIN='198.51.100.91:8082'
-
 die() {
     echo "e2e-target-guard: $*" >&2
     exit 2
@@ -37,14 +34,6 @@ origin_of() {
         esac
     fi
     printf '%s:%s\n' "$host" "$port"
-}
-
-is_exempt() {
-    local f
-    for f in "${EXEMPT_FILES[@]}"; do
-        [ "$f" = "$1" ] && return 0
-    done
-    return 1
 }
 
 disposable=""
@@ -80,9 +69,6 @@ for f in "${files[@]}"; do
         url="${hit#*:}"
         origin="$(origin_of "$url")"
         [ -n "$allowed" ] && [ "$origin" = "$allowed" ] && continue
-        if is_exempt "$f" && [ "$origin" = "$EXEMPT_ORIGIN" ]; then
-            continue
-        fi
         offences+=("test/e2e/$f:$line names $url, which is not the disposable stack (${disposable:-unset})")
     done < <(grep -noE '(https?|wss?)://[A-Za-z0-9._-]+(:[0-9]+)?' "$path")
 done

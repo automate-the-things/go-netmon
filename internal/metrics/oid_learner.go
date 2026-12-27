@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -222,25 +223,37 @@ func (l *OIDLearner) indexTypes(module string, indexNames []string) []string {
 	return types
 }
 
-// GetLearnedTable retrieves learned information for a table entry OID.
+// clone returns a copy that shares nothing with t, or nil for a nil t.
+func (t *LearnedTableInfo) clone() *LearnedTableInfo {
+	if t == nil {
+		return nil
+	}
+	table := *t
+	table.IndexNames = slices.Clone(t.IndexNames)
+	table.IndexTypes = slices.Clone(t.IndexTypes)
+	table.ColumnOIDs = slices.Clone(t.ColumnOIDs)
+	return &table
+}
+
+// GetLearnedTable retrieves a copy of the learned information for a table entry OID.
 // Only tests call it, some of them from other packages.
 func (l *OIDLearner) GetLearnedTable(entryOID string) *LearnedTableInfo {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
 	entryOID = snmpoid.TrimOID(entryOID)
-	return l.learnedTables[entryOID]
+	return l.learnedTables[entryOID].clone()
 }
 
-// GetAllLearnedTables returns all discovered tables
+// GetAllLearnedTables returns copies of all discovered tables
 func (l *OIDLearner) GetAllLearnedTables() map[string]*LearnedTableInfo {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	// Return a copy to avoid race conditions
+	// The learner goes on changing its tables, so the caller gets copies.
 	result := make(map[string]*LearnedTableInfo, len(l.learnedTables))
 	for k, v := range l.learnedTables {
-		result[k] = v
+		result[k] = v.clone()
 	}
 	return result
 }

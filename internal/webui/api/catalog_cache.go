@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -143,8 +143,7 @@ func (c *catalogCache) fill(ctx context.Context, reading *catalogReading) metric
 		c.primed = true
 	case c.primed:
 		// An unreadable catalog is not an empty one: keep what is held.
-		log.Printf("WARNING: the metric catalog could not be re-read; keeping %d entries",
-			len(c.held.entries))
+		slog.WarnContext(ctx, "Failed to re-read the metric catalog; keeping the previous one", "entries", len(c.held.entries))
 		fresh = c.held
 	}
 	// A failed first read is not held: the next load must ask again.

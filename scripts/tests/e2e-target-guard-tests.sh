@@ -126,22 +126,17 @@ test_node_modules_is_not_scanned() {
     expect_status 0 "installed packages naming their own URLs"
 }
 
-test_the_exempt_specs_may_keep_only_the_old_disposable_stack() {
-    new_tree
-    printf "const BASE = process.env.NETMON_URL || 'http://198.51.100.91:8082';\n" \
-        >"$WORK/test/e2e/tests/ui-scale.spec.ts"
-    run_guard "$WORK"
-    expect_status 0 "an exempt spec on 198.51.100.91:8082" || return 1
-
-    printf "const BASE = process.env.NETMON_URL || 'http://198.51.100.91:9999';\n" \
-        >"$WORK/test/e2e/tests/ui-scale.spec.ts"
-    run_guard "$WORK"
-    expect_status 1 "an exempt spec on any other address" || return 1
-
-    printf "const BASE = process.env.NETMON_URL || 'http://198.51.100.50:8080';\n" \
-        >"$WORK/test/e2e/tests/ui-scale.spec.ts"
-    run_guard "$WORK"
-    expect_status 1 "an exempt spec defaulting to production"
+test_no_spec_is_exempt() {
+    local spec
+    for spec in mib-controls mib-object-picker ui-scale; do
+        new_tree
+        printf "const BASE = process.env.NETMON_URL || 'http://198.51.100.91:8082';\n" \
+            >"$WORK/test/e2e/tests/$spec.spec.ts"
+        run_guard "$WORK"
+        rm -rf "${WORK:?}"
+        expect_status 1 "$spec.spec.ts on another stack" || return 1
+        expect_output "$spec.spec.ts:1 names http://198.51.100.91:8082" || return 1
+    done
 }
 
 test_a_missing_target_fails() {
