@@ -271,31 +271,12 @@ func (s *Storage) DeleteMIB(ctx context.Context, id int64) error {
 		return fmt.Errorf("failed to find profile-MIB associations: %w", err)
 	}
 
-	// Delete MIB
-	if err := s.deleteKey(key); err != nil {
+	keys := []string{string(key), PrefixNameIndex + "mib:" + m.Name}
+	keys = append(keys, devMIBKeys...)
+	keys = append(keys, profMIBKeys...)
+	if err := s.deleteKeys(keys); err != nil {
 		return fmt.Errorf("failed to delete MIB: %w", err)
 	}
-
-	// Delete name index
-	nameKey := []byte(PrefixNameIndex + "mib:" + m.Name)
-	if err := s.deleteKey(nameKey); err != nil {
-		return fmt.Errorf("failed to delete name index: %w", err)
-	}
-
-	// Delete all device-MIB associations
-	for _, k := range devMIBKeys {
-		if err := s.deleteKey([]byte(k)); err != nil {
-			return fmt.Errorf("failed to delete device-MIB association: %w", err)
-		}
-	}
-
-	// Delete all profile-MIB associations
-	for _, k := range profMIBKeys {
-		if err := s.deleteKey([]byte(k)); err != nil {
-			return fmt.Errorf("failed to delete profile-MIB association: %w", err)
-		}
-	}
-
 	return nil
 }
 
