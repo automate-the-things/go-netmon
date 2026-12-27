@@ -281,10 +281,7 @@ func TestEndpointCostAgainstPrometheus(t *testing.T) {
 	if err := mibLoader.Load(); err != nil {
 		t.Fatalf("load MIBs: %v", err)
 	}
-	mibStorage, ok := mibLoader.GetStorage().(*storage.Storage)
-	if !ok {
-		t.Fatal("the MIB loader has no MIB store")
-	}
+	mibStorage := mibLoader.GetStorage()
 
 	pollSimulatorOnce(t, prometheusURL, mibLoader, mibStorage)
 

@@ -23,7 +23,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/metrics"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/poller"
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
 )
@@ -231,11 +230,7 @@ func TestEndToEndIntegration(t *testing.T) {
 
 	// Create Prometheus exporter
 	t.Log("Creating Prometheus exporter...")
-	mibStorageInterface := mibLoader.GetStorage()
-	mibStorage, ok := mibStorageInterface.(*storage.Storage)
-	if !ok {
-		t.Fatal("Failed to get MIB storage")
-	}
+	mibStorage := mibLoader.GetStorage()
 	exporter, err := metrics.NewPrometheusExporter(
 		prometheusURL+"/api/v1/write",
 		100,           // smaller batch for faster testing
