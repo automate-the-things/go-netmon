@@ -4,6 +4,7 @@ package poller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -238,7 +239,15 @@ func (p *Poller) Start(ctx context.Context) error {
 			// OIDs can be selected.
 			p.hydrateModules(ctx, device)
 
-			if err := p.startWorker(device); err != nil {
+			// The startup sync runs before Start and may have added this name.
+			// Its device stays, and the local one is not polled beside it.
+			err := p.whenFree(ctx, device.Name, func() error { return p.startWorker(device) })
+			var exists *DeviceExistsError
+			if errors.As(err, &exists) {
+				log.Printf("Device %s is already polled; skipping the one in the local configuration", device.Name)
+				continue
+			}
+			if err != nil {
 				return fmt.Errorf("failed to start worker for device %s: %w", device.Name, err)
 			}
 		}

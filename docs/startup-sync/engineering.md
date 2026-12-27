@@ -34,8 +34,8 @@ not contact the web UI.
 | MIB modules | the local file and the web UI |
 
 The local `devices` list is not replaced. Keep it empty (`devices: []`, as in
-`deploy/config.yaml`) when the web UI holds the devices. **Do not name one device
-in both places**: it is then polled twice.
+`deploy/config.yaml`) when the web UI holds the devices. A device named in both
+places is polled once, with the web UI's settings.
 
 If the sync fails, only the local devices are polled.
 
@@ -46,7 +46,8 @@ If the sync fails, only the local devices are polled.
 2. `syncConfigurationFromWebUI` (`cmd/go-netmon/main.go`) fetches the
    configuration and applies it. Each synced device is polled from the moment it
    is added.
-3. `Poller.Start` starts the enabled devices of the local file.
+3. `Poller.Start` starts the enabled devices of the local file. It skips, and logs,
+   a name that is already polled.
 
 ## Client
 
