@@ -125,8 +125,8 @@ func TestDebugTracingIsSilentAtInfo(t *testing.T) {
 func TestConvertToTimeSeriesTracingIsGated(t *testing.T) {
 	// A metric whose values are in none of the shapes the converter knows,
 	// which is the branch that logs the map's keys.
-	metrics := []interface{}{
-		map[string]interface{}{"metric": map[string]string{"__name__": "x"}, "unexpected": 1},
+	metrics := []any{
+		map[string]any{"metric": map[string]string{"__name__": "x"}, "unexpected": 1},
 		"not a map at all",
 	}
 
@@ -164,10 +164,10 @@ func TestConvertToTimeSeriesTracingIsGated(t *testing.T) {
 // TestConvertToTimeSeriesWithoutALogger keeps the converter usable by callers
 // that have none.
 func TestConvertToTimeSeriesWithoutALogger(t *testing.T) {
-	series := convertToTimeSeries([]interface{}{
-		map[string]interface{}{
+	series := convertToTimeSeries([]any{
+		map[string]any{
 			"metric": map[string]string{"__name__": "snmp_if_in", "ifindex": "1"},
-			"values": [][]interface{}{{1.0, "5"}},
+			"values": [][]any{{1.0, "5"}},
 		},
 	}, nil)
 
