@@ -35,12 +35,11 @@ import (
 const WalkDefaultRoot = "1.3.6.1"
 
 // Walk bounds. A walk runs inside an HTTP handler against a device that may hold
-// tens of thousands of objects, so it is capped in both dimensions: the caller
-// gets a truncated answer with Truncated set rather than a closed connection.
+// tens of thousands of objects, so it is capped in objects here and in time by
+// WalkBudget: the caller gets an answer saying so, not a closed connection.
 const (
 	WalkDefaultLimit = 500
 	WalkMaxLimit     = 20000
-	WalkBudget       = 60 * time.Second
 )
 
 // SNMPWalkVarbind is one object a device answered with.
@@ -104,6 +103,7 @@ func (s *Server) handleWalkDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	extendDeadlines(w, WalkWriteTimeout)
 	response := s.performSNMPWalk(r.Context(), probeForDevice(device), root, limit)
 	respondJSON(w, statusForWalk(response), response)
 }
@@ -147,6 +147,7 @@ func (s *Server) handleWalkDirect(w http.ResponseWriter, r *http.Request) {
 		PrivProtocol: req.PrivProtocol,
 		PrivPassword: req.PrivPassword,
 	}
+	extendDeadlines(w, WalkWriteTimeout)
 	response := s.performSNMPWalk(r.Context(), probe, root, limit)
 	respondJSON(w, statusForWalk(response), response)
 }
