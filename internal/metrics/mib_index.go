@@ -5,6 +5,8 @@ import (
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // Gauges for how much metadata the MIB index holds and when it last changed.
@@ -99,7 +101,7 @@ func (ix *mibIndex) tableFor(oid string) *TableIndexInfo {
 		return nil
 	}
 
-	normalized := normalizeOID(oid)
+	normalized := snmpoid.DotOID(oid)
 
 	ix.tableForOIDMu.RLock()
 	cached, memoized := ix.tableForOID[normalized]
@@ -140,7 +142,7 @@ func (ix *mibIndex) statusColumnsFor(tableInfo *TableIndexInfo) []statusColumnIn
 	if ix == nil || tableInfo == nil {
 		return nil
 	}
-	return ix.statusColumns[normalizeOID(tableInfo.EntryOID)]
+	return ix.statusColumns[snmpoid.DotOID(tableInfo.EntryOID)]
 }
 
 // tableSet is a group of tables together with the column OIDs that map into
@@ -161,7 +163,7 @@ func newTableSet() *tableSet {
 // add records a table and the columns that belong to it, keyed by normalized
 // OID. It reports whether the table was new.
 func (s *tableSet) add(tableInfo *TableIndexInfo, columnOIDs []string) bool {
-	entryOID := normalizeOID(tableInfo.EntryOID)
+	entryOID := snmpoid.DotOID(tableInfo.EntryOID)
 	if _, exists := s.tables[entryOID]; exists {
 		return false
 	}
@@ -169,7 +171,7 @@ func (s *tableSet) add(tableInfo *TableIndexInfo, columnOIDs []string) bool {
 	tableInfo.EntryOID = entryOID
 	s.tables[entryOID] = tableInfo
 	for _, columnOID := range columnOIDs {
-		s.columnToTable[normalizeOID(columnOID)] = entryOID
+		s.columnToTable[snmpoid.DotOID(columnOID)] = entryOID
 	}
 
 	return true
@@ -180,7 +182,7 @@ func (s *tableSet) has(oid string) bool {
 	if s == nil {
 		return false
 	}
-	_, exists := s.tables[normalizeOID(oid)]
+	_, exists := s.tables[snmpoid.DotOID(oid)]
 	return exists
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/webui/websocket"
@@ -37,8 +38,8 @@ type prometheusResponse struct {
 		ResultType string `json:"resultType"`
 		Result     []struct {
 			Metric map[string]string `json:"metric"`
-			Value  []interface{}     `json:"value,omitempty"`  // For instant queries
-			Values [][]interface{}   `json:"values,omitempty"` // For range queries
+			Value  []any             `json:"value,omitempty"`  // For instant queries
+			Values [][]any           `json:"values,omitempty"` // For range queries
 		} `json:"result"`
 	} `json:"data"`
 	Error     string `json:"error,omitempty"`
@@ -141,7 +142,7 @@ func (p *PrometheusClient) QueryReportingDiscards(ctx context.Context, query str
 }
 
 // QueryRange executes a range query and returns raw Prometheus result
-func (p *PrometheusClient) QueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) ([]interface{}, error) {
+func (p *PrometheusClient) QueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) ([]any, error) {
 	u := fmt.Sprintf("%s/api/v1/query_range", p.baseURL)
 
 	params := url.Values{}
@@ -177,10 +178,10 @@ func (p *PrometheusClient) QueryRange(ctx context.Context, query string, start, 
 		return nil, fmt.Errorf("prometheus error: %s (%s)", promResp.Error, promResp.ErrorType)
 	}
 
-	// Convert to []interface{} with full time-series data
-	results := make([]interface{}, 0, len(promResp.Data.Result))
+	// Convert to []any with full time-series data
+	results := make([]any, 0, len(promResp.Data.Result))
 	for _, result := range promResp.Data.Result {
-		resultMap := map[string]interface{}{
+		resultMap := map[string]any{
 			"metric": result.Metric,
 		}
 
@@ -223,11 +224,7 @@ func (p *PrometheusClient) QueryLabelValues(ctx context.Context, labelName strin
 
 	if len(matchers) > 0 {
 		// Build PromQL selector: {device="core-01"}
-		matchParts := make([]string, 0, len(matchers))
-		for k, v := range matchers {
-			matchParts = append(matchParts, fmt.Sprintf("%s=%q", k, v))
-		}
-		selector := "{" + joinStrings(matchParts, ",") + "}"
+		selector := "{" + strings.Join(matcherParts(matchers), ",") + "}"
 		params.Add("match[]", selector)
 	}
 
@@ -267,86 +264,4 @@ func (p *PrometheusClient) QueryLabelValues(ctx context.Context, labelName strin
 	}
 
 	return labelResp.Data, nil
-}
-
-// SeriesResponse represents a Prometheus series API response
-type seriesResponse struct {
-	Status string `json:"status"`
-	Data   []struct {
-		Metric map[string]string `json:"metric"`
-	} `json:"data"`
-	Error     string `json:"error,omitempty"`
-	ErrorType string `json:"errorType,omitempty"`
-}
-
-// QuerySeries queries the Prometheus series endpoint to get metric metadata
-// This is useful for populating dropdowns with info metrics that may not appear in instant queries
-func (p *PrometheusClient) QuerySeries(ctx context.Context, matchers map[string]string, start, end time.Time) ([]map[string]string, error) {
-	u := fmt.Sprintf("%s/api/v1/series", p.baseURL)
-
-	params := url.Values{}
-
-	// Build match[]; the series endpoint needs a matcher, and only info metrics are queried for friendly names.
-	if len(matchers) > 0 {
-		matchParts := make([]string, 0, len(matchers))
-		for k, v := range matchers {
-			matchParts = append(matchParts, fmt.Sprintf("%s=%q", k, v))
-		}
-		// Query specifically for info metrics with the matchers
-		params.Add("match[]", "{__name__=~\"snmp.*_info\","+joinStrings(matchParts, ",")+"}")
-	} else {
-		// If no matchers provided, query for info metrics by default
-		params.Add("match[]", "{__name__=~\"snmp.*_info\"}")
-	}
-
-	// Add time range (required by series endpoint)
-	params.Add("start", strconv.FormatInt(start.Unix(), 10))
-	params.Add("end", strconv.FormatInt(end.Unix(), 10))
-
-	req, err := http.NewRequestWithContext(ctx, "GET", u+"?"+params.Encode(), http.NoBody)
-	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
-	}
-
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("executing request: %w", err)
-	}
-	// Closing the body only returns the connection to the pool; the call's
-	// outcome is already determined by what was read above.
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-
-	var seriesResp seriesResponse
-	if err := json.Unmarshal(body, &seriesResp); err != nil {
-		return nil, fmt.Errorf("unmarshaling response: %w", err)
-	}
-
-	if seriesResp.Status != "success" {
-		return nil, fmt.Errorf("prometheus error: %s (%s)", seriesResp.Error, seriesResp.ErrorType)
-	}
-
-	// Extract metric labels
-	results := make([]map[string]string, 0, len(seriesResp.Data))
-	for _, series := range seriesResp.Data {
-		results = append(results, series.Metric)
-	}
-
-	return results, nil
-}
-
-// joinStrings joins strings with a separator (helper function)
-func joinStrings(strs []string, sep string) string {
-	result := ""
-	for i, s := range strs {
-		if i > 0 {
-			result += sep
-		}
-		result += s
-	}
-	return result
 }
