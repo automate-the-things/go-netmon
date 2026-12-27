@@ -818,12 +818,12 @@ func (p *Poller) UpdateDevice(ctx context.Context, device *config.Device) error 
 	}
 
 	// The last point at which the caller can give up. From here the update runs to its end.
-	if err := ctx.Err(); err != nil {
+	if err = ctx.Err(); err != nil {
 		_ = replacement.creds.Destroy()
 		return fmt.Errorf("update device %s: %w", device.Name, err)
 	}
 
-	if err := p.RemoveDevice(device.Name); err != nil {
+	if err = p.RemoveDevice(device.Name); err != nil {
 		log.Printf("Warning: failed to remove old device %s: %v", device.Name, err)
 	}
 
