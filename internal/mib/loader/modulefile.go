@@ -74,8 +74,8 @@ func (m *moduleFiles) find(module, preferred string) string {
 func (m *moduleFiles) candidates(module string) (paths []string, named bool) {
 	// gosmi opens the first file of a name, so a later one with the same name is out of reach.
 	taken := make(map[string]bool)
-	for _, dir := range filepath.SplitList(strings.Join(m.paths, string(os.PathListSeparator))) {
-		dir, err := searchDir(dir)
+	for _, listed := range filepath.SplitList(strings.Join(m.paths, string(os.PathListSeparator))) {
+		dir, err := searchDir(listed)
 		if err != nil {
 			continue
 		}
@@ -163,32 +163,46 @@ func nextWord(br *bufio.Reader) string {
 		switch {
 		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
 		case c == '-':
-			if next, err := br.ReadByte(); err != nil || next != '-' {
+			if !skipComment(br) {
 				return ""
 			}
-			// As in gosmi, a comment ends only with its line.
-			for c != '\n' {
-				if c, err = br.ReadByte(); err != nil {
-					return ""
-				}
-			}
 		case isLetter(c):
-			word := []byte{c}
-			for {
-				c, err = br.ReadByte()
-				if err != nil {
-					return string(word)
-				}
-				if !isLetter(c) && (c < '0' || c > '9') && c != '-' && c != '_' {
-					// The byte just read can always be put back.
-					_ = br.UnreadByte()
-					return string(word)
-				}
-				word = append(word, c)
-			}
+			return string(c) + restOfWord(br)
 		default:
 			return ""
 		}
+	}
+}
+
+// skipComment reads past a comment whose first dash is already read, and reports whether text may follow it.
+func skipComment(br *bufio.Reader) bool {
+	c, err := br.ReadByte()
+	if err != nil || c != '-' {
+		return false
+	}
+	// As in gosmi, a comment ends only with its line.
+	for c != '\n' {
+		if c, err = br.ReadByte(); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// restOfWord returns the identifier characters that come next.
+func restOfWord(br *bufio.Reader) string {
+	var word []byte
+	for {
+		c, err := br.ReadByte()
+		if err != nil {
+			return string(word)
+		}
+		if !isLetter(c) && (c < '0' || c > '9') && c != '-' && c != '_' {
+			// The byte just read can always be put back.
+			_ = br.UnreadByte()
+			return string(word)
+		}
+		word = append(word, c)
 	}
 }
 
