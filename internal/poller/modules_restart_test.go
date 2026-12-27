@@ -123,6 +123,31 @@ func TestStartLoadsAnAssignedModuleFromAnyFileName(t *testing.T) {
 	}
 }
 
+// A stored module whose file has the assigned module's name does not stand for it.
+func TestStartLoadsAnAssignedModuleBehindAMisnamedFile(t *testing.T) {
+	other := strings.NewReplacer("ASSIGNED-MIB", "OTHER-MIB", "assignedMIB", "otherMIB", "999998", "999997").
+		Replace(assignedMIB("otherOne"))
+	for name, assign := range assignModule {
+		t.Run(name, func(t *testing.T) {
+			mibs := t.TempDir()
+			if err := os.WriteFile(filepath.Join(mibs, "ASSIGNED-MIB.txt"), []byte(other), 0o600); err != nil {
+				t.Fatalf("write the misnamed file: %v", err)
+			}
+			writeAssignedMIB(t, filepath.Join(mibs, "vendor.txt"), time.Now(), "assignedOne")
+
+			l, _ := startLoader(t, filepath.Join(t.TempDir(), "mib-storage"), mibs)
+			if err := l.EnsureModule("OTHER-MIB"); err != nil {
+				t.Fatalf("load OTHER-MIB: %v", err)
+			}
+			assign(t, newHydrationPoller(t, l))
+
+			if got := assignedSelection(t, l); got != "assignedOne" {
+				t.Errorf("the poller selects %q, want assignedOne", got)
+			}
+		})
+	}
+}
+
 func TestRestartPollsTheChangedFileOfAnAssignedModule(t *testing.T) {
 	for name, assign := range assignModule {
 		t.Run(name, func(t *testing.T) {

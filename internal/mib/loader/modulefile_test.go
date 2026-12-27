@@ -240,20 +240,160 @@ func TestEnsureModuleChoosesTheSameFileOfTwo(t *testing.T) {
 
 // A changed module is read again from the file it came from, although another file declares it too.
 func TestLoadKeepsTheFileAStoredModuleCameFrom(t *testing.T) {
+	importer := strings.NewReplacer(
+		"FIXTURE-MIB", "IMPORTER-MIB", "fixture", "importer", "999999", "999997",
+		"FROM SNMPv2-SMI;", "FROM SNMPv2-SMI\n    fixtureMIB FROM FIXTURE-MIB;",
+	).Replace(fixtureMIB)
+
+	for name, tc := range map[string]struct {
+		file, copied string
+		autoLoad     []string
+	}{
+		"copy with another name":               {"b-fixture.txt", "a-fixture.txt", nil},
+		"copy named after the module":          {"vendor.txt", "FIXTURE-MIB.txt", nil},
+		"copy named after an auto_load module": {"vendor.txt", "FIXTURE-MIB.txt", []string{"FIXTURE-MIB"}},
+		"copy read before as an import":        {"vendor.txt", "FIXTURE-MIB.txt", []string{"IMPORTER-MIB"}},
+		"both named after the module":          {"FIXTURE-MIB.txt", "FIXTURE-MIB.mib", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := filepath.Join(t.TempDir(), "mib-storage")
+			mibs := t.TempDir()
+			path := writeMIBFile(t, mibs, tc.file, fixtureMIB, time.Now().Add(-time.Hour))
+			storeFixture(t, store, mibs)
+			writeMIBFile(t, mibs, tc.copied, fixtureMIB, time.Now().Add(-2*time.Hour))
+			writeMIBFile(t, mibs, "IMPORTER-MIB.txt", importer, time.Now().Add(-time.Hour))
+
+			// The second edit is only noticed if the first one kept the source.
+			for _, content := range []string{editedFixtureMIB, fixtureMIB} {
+				writeMIBFile(t, mibs, tc.file, content, time.Now().Add(time.Hour))
+				l, closeLoader := restartLoader(t, store, tc.autoLoad, mibs)
+				if err := l.Load(); err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				if got, want := hasSecondScalar(l), content == editedFixtureMIB; got != want {
+					t.Errorf("second scalar stored = %v, want %v", got, want)
+				}
+				wantSource(t, l, "FIXTURE-MIB", path)
+				closeLoader()
+			}
+		})
+	}
+}
+
+// gosmi cannot open a file behind one of the same name, so the stored copy stays instead of taking the other file's objects.
+func TestLoadKeepsAStoredModuleWhoseFileIsHidden(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "mib-storage")
+	first, second := t.TempDir(), t.TempDir()
+	path := writeMIBFile(t, second, "FIXTURE-MIB.txt", fixtureMIB, time.Now().Add(-time.Hour))
+	storeFixture(t, store, second)
+	writeMIBFile(t, first, "FIXTURE-MIB.txt", editedFixtureMIB, time.Now().Add(-time.Hour))
+	writeMIBFile(t, second, "FIXTURE-MIB.txt", fixtureMIB, time.Now().Add(time.Hour))
+
+	l, _ := restartLoader(t, store, nil, first, second)
+	logged := captureLog(t)
+	if err := l.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if hasSecondScalar(l) {
+		t.Error("the stored module was replaced by another file's")
+	}
+	wantSource(t, l, "FIXTURE-MIB", path)
+	if !strings.Contains(logged.String(), path) {
+		t.Errorf("the log does not name %s:\n%s", path, logged)
+	}
+}
+
+// A stored module moves to the file that declares it when its own file now declares another module.
+func TestLoadFollowsAModuleToAnotherFile(t *testing.T) {
 	store := filepath.Join(t.TempDir(), "mib-storage")
 	mibs := t.TempDir()
-	path := writeMIBFile(t, mibs, "b-fixture.txt", fixtureMIB, time.Now().Add(-time.Hour))
+	writeMIBFile(t, mibs, "vendor.txt", fixtureMIB, time.Now().Add(-time.Hour))
 	storeFixture(t, store, mibs)
-	writeMIBFile(t, mibs, "a-fixture.txt", fixtureMIB, time.Now().Add(-time.Hour))
-	writeMIBFile(t, mibs, "b-fixture.txt", editedFixtureMIB, time.Now().Add(time.Hour))
+	writeMIBFile(t, mibs, "vendor.txt", otherFixture("NEW-MIB"), time.Now().Add(time.Hour))
+	path := writeMIBFile(t, mibs, "moved.txt", editedFixtureMIB, time.Now())
 
 	l, _ := restartLoader(t, store, nil, mibs)
 	if err := l.Load(); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !hasSecondScalar(l) {
-		t.Errorf("the change to %s did not reach the store", path)
+	wantSource(t, l, "FIXTURE-MIB", path)
+	if l.HasModule("NEW-MIB") {
+		t.Error("Load stored a module nobody asked for")
 	}
+}
+
+// otherFixture is fixtureMIB as another module with its own objects.
+func otherFixture(module string) string {
+	return strings.NewReplacer("FIXTURE-MIB", module, "fixture", "other", "999999", "999998").Replace(fixtureMIB)
+}
+
+// wantSource checks that module is stored with objects and came from path.
+func wantSource(t *testing.T, l *Loader, module, path string) {
+	t.Helper()
+
+	info, err := l.GetStorage().GetModule(module)
+	if err != nil {
+		t.Errorf("%s is not stored: %v", module, err)
+		return
+	}
+	if info.Path != path {
+		t.Errorf("%s came from %s, want %s", module, info.Path, path)
+	}
+	if oids, err := l.GetStorage().ListModuleOIDs(module); err != nil || len(oids) == 0 {
+		t.Errorf("%s has %d objects, %v", module, len(oids), err)
+	}
+}
+
+// A file named after one module that declares another does not stand for the first, in either order.
+func TestAMisnamedFileDoesNotMaskAModule(t *testing.T) {
+	loads := map[string]func(*Loader, string) error{
+		"EnsureModule":        (*Loader).EnsureModule,
+		"EnsureModuleCurrent": (*Loader).EnsureModuleCurrent,
+		"LoadModule":          (*Loader).LoadModule,
+	}
+	for name, load := range loads {
+		for _, order := range [][]string{{"FIXTURE-MIB", "OTHER-MIB"}, {"OTHER-MIB", "FIXTURE-MIB"}} {
+			t.Run(name+"/"+order[0]+" first", func(t *testing.T) {
+				mibs := t.TempDir()
+				misnamed := writeMIBFile(t, mibs, "OTHER-MIB.txt", fixtureMIB, time.Now())
+				vendor := writeMIBFile(t, mibs, "vendor.txt", otherFixture("OTHER-MIB"), time.Now())
+
+				l, _ := newLoader(t, nil, mibs)
+				for _, module := range order {
+					if err := load(l, module); err != nil {
+						t.Fatalf("load %s: %v", module, err)
+					}
+				}
+				wantSource(t, l, "FIXTURE-MIB", misnamed)
+				wantSource(t, l, "OTHER-MIB", vendor)
+			})
+		}
+	}
+}
+
+// A device's module is selected by its declared name, so a file name is reported and not taken for success.
+func TestEnsureModuleRejectsAFileName(t *testing.T) {
+	mibs := t.TempDir()
+	path := writeMIBFile(t, mibs, "renamed-fixture.txt", fixtureMIB, time.Now())
+	l, _ := newLoader(t, nil, mibs)
+
+	check := func(when string) {
+		t.Helper()
+		var source *ModuleSourceError
+		err := l.EnsureModule("renamed-fixture")
+		if !errors.As(err, &source) || source.Module != "FIXTURE-MIB" || source.Path != path {
+			t.Errorf("EnsureModule %s = %v, want a *ModuleSourceError for FIXTURE-MIB in %s", when, err, path)
+		}
+	}
+	check("before the module is stored")
+	if l.HasModule("FIXTURE-MIB") {
+		t.Error("EnsureModule stored a module nobody asked for")
+	}
+	if err := l.EnsureModuleCurrent("renamed-fixture"); err != nil {
+		t.Fatalf("EnsureModuleCurrent: %v", err)
+	}
+	wantSource(t, l, "FIXTURE-MIB", path)
+	check("after the module is stored")
 }
 
 // A file named after the module is the module's file: when it does not parse, no other file replaces it.

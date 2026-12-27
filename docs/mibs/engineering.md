@@ -258,11 +258,11 @@ your hardware.
 
 | Method | Behavior |
 |---|---|
-| `Load()` | Loads the built-in profiles, then calls `EnsureModuleCurrent` for each `mib.auto_load` name and for every other stored module whose file is newer than its stored copy. A module that fails is logged and skipped |
+| `Load()` | Loads the built-in profiles, then calls `EnsureModuleCurrent` for each `mib.auto_load` name and parses every other stored module whose file is newer than its stored copy. A module that fails is logged and skipped |
 | `LoadModule(name)` | Parses and replaces the stored module unconditionally |
-| `EnsureModule(name)` | Parses only a module the store does not hold. Ignores the file's age |
+| `EnsureModule(name)` | Parses only a module the store does not hold. Takes the declared name only; a file name is an error. Ignores the file's age |
 | `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used by `Load`, and by the web UI at startup |
-| `HasModule(name)` | Reports whether the store holds the module |
+| `HasModule(name)` | Reports whether the store holds the module that declares the name |
 | `Revision()` | A counter that increases after each load that wrote to the store |
 | `SetProgress(p)` | Installs a function that `Load` calls after each module. Call it before `Load` |
 | `GetStorage()`, `GetParser()` | Return the concrete `*storage.Storage` and `*parser.Parser` |
@@ -296,29 +296,39 @@ the rest must be `my`, `mib`, `mi2` or `txt` in lower case, or absent. It ignore
 a search directory that does not exist when the parser starts, until gosmi is
 initialized again.
 
-A module is stored under the name it declares. The store is searched by declared
-name first, then by the base name of the stored file path. A name in
-`mib.auto_load` may therefore be a file name that differs from the module name,
-and the module is not parsed again on the next start unless its file has
-changed. A file whose path is unknown or that cannot be read counts as
-unchanged.
+A module is stored under the name it declares. Assigned and enabled modules are
+looked up by that name only (`EnsureModule`). `LoadModule` and
+`EnsureModuleCurrent` also accept the name of the module's file, so a name in
+`mib.auto_load` may be one. The declared name wins: a file name counts only when
+no file declares a module of that name. A module is not parsed again on the next
+start unless its file has changed. A file whose path is unknown or that cannot
+be read counts as unchanged.
 
-A parse is requested from gosmi by the name given. When gosmi finds no file of
-that name, `moduleFiles` (`modulefile.go`) looks for the file that declares the
-module. It reads each file in the search directories, of any extension, up to
-the word `DEFINITIONS`, and keeps the result for the process; a later lookup
+When gosmi finds no file with the name of a module, or the file of that name
+declares another module, `moduleFiles` (`modulefile.go`) looks for the file that
+declares it. It reads each file in the search directories, of any extension, up
+to the word `DEFINITIONS`, and keeps the result for the process; a later lookup
 reads only files that are new or have another time or size. If several files
 declare the module, it takes the one the stored copy came from, else the first
 by search directory and then by file name, and logs all of them. A file named
-after the module is never replaced by another one, even if it does not parse.
+after the module that declares it, or whose header cannot be read, is never
+replaced by another one, even if it does not parse.
+
+A changed module is parsed again only from the file its stored copy came from,
+even if another file is named after the module. The loader compares the path and
+the declared name of what gosmi read with the stored record before it replaces
+anything. If gosmi read another copy first, the loader calls `Reload` and asks
+for the stored file. If gosmi cannot open that file, the stored objects stay and
+`Load` logs a warning. If the file now declares another module, the module is
+looked up again by its declared name.
 
 Three limits apply to a file whose name differs from its module:
 
 - gosmi resolves `IMPORTS` by file name only, so a module that imports from such
   a file does not find it.
 - A file with the same name in an earlier search directory hides it.
-- `ListModuleOIDs` matches the declared name only. Assign a device the declared
-  name: the file name selects no objects.
+- A device must be assigned the declared name: the file name is reported as a
+  module that cannot be loaded.
 
 Name a file after the module it declares to avoid all three.
 

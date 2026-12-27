@@ -28,30 +28,12 @@ type moduleHeader struct {
 	module  string
 }
 
-// find returns the file name to ask gosmi for to load module, or "" when a file has the module's name or none declares it.
+// find returns the file name to ask gosmi for to load module, or "" when declaring finds none.
 //
 // Of several files it returns the one at preferred, else the first in search
 // order: by directory as configured, then by file name.
 func (m *moduleFiles) find(module, preferred string) string {
-	candidates, named := m.candidates(module)
-	if named {
-		return ""
-	}
-
-	headers := make(map[string]moduleHeader, len(candidates))
-	var found []string
-	for _, path := range candidates {
-		header, ok := m.header(path)
-		if !ok {
-			continue
-		}
-		headers[path] = header
-		if header.module == module {
-			found = append(found, path)
-		}
-	}
-	m.headers = headers
-
+	found := m.declaring(module)
 	if len(found) == 0 {
 		return ""
 	}
@@ -70,8 +52,54 @@ func (m *moduleFiles) find(module, preferred string) string {
 	return filepath.Base(chosen)
 }
 
-// candidates lists the files gosmi can open by file name, in search order, and reports whether one is named after module.
-func (m *moduleFiles) candidates(module string) (paths []string, named bool) {
+// declaring lists the files that declare module, in search order.
+//
+// A file named after the module is its only file, even if it is broken, unless
+// it declares another module.
+func (m *moduleFiles) declaring(module string) []string {
+	candidates, named := m.candidates(module)
+	if named != "" && m.mayDeclare(named, module) {
+		if header, ok := m.header(named); ok && header.module == module {
+			return []string{named}
+		}
+		return nil
+	}
+
+	headers := make(map[string]moduleHeader, len(candidates))
+	var found []string
+	for _, path := range candidates {
+		header, ok := m.header(path)
+		if !ok {
+			continue
+		}
+		headers[path] = header
+		if header.module == module {
+			found = append(found, path)
+		}
+	}
+	m.headers = headers
+	return found
+}
+
+// misnamed returns the file gosmi opens for the name module when that file
+// declares another module, and the module it declares.
+func (m *moduleFiles) misnamed(module string) (path, declared string) {
+	_, named := m.candidates(module)
+	if named == "" || m.mayDeclare(named, module) {
+		return "", ""
+	}
+	header, _ := m.header(named)
+	return named, header.module
+}
+
+// mayDeclare reports whether the file at path declares module, or cannot be told to declare another one.
+func (m *moduleFiles) mayDeclare(path, module string) bool {
+	header, ok := m.header(path)
+	return !ok || header.module == "" || header.module == module
+}
+
+// candidates lists the files gosmi can open by file name, in search order, and the one it opens for the name module, if any.
+func (m *moduleFiles) candidates(module string) (paths []string, named string) {
 	// gosmi opens the first file of a name, so a later one with the same name is out of reach.
 	taken := make(map[string]bool)
 	for _, listed := range filepath.SplitList(strings.Join(m.paths, string(os.PathListSeparator))) {
@@ -95,8 +123,8 @@ func (m *moduleFiles) candidates(module string) (paths []string, named bool) {
 			case "", "mib", "my", "mi2", "txt":
 				byStem = true
 			}
-			if byStem && stem == module {
-				return nil, true
+			if named == "" && byStem && stem == module {
+				named = filepath.Join(dir, name)
 			}
 			if !taken[name] {
 				paths = append(paths, filepath.Join(dir, name))
@@ -107,7 +135,7 @@ func (m *moduleFiles) candidates(module string) (paths []string, named bool) {
 			}
 		}
 	}
-	return paths, false
+	return paths, named
 }
 
 // searchDir returns dir as gosmi records it in a module's path.

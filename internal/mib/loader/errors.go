@@ -65,6 +65,17 @@ func (e *ModuleLoadError) Error() string {
 func (e *ModuleLoadError) Unwrap() error { return e.Err }
 
 // ModuleNotFoundError reports a module the store does not hold.
+// ModuleSourceError reports that gosmi read another file or module than the one
+// asked for. Module is what the file at Path declares.
+type ModuleSourceError struct {
+	Module string
+	Path   string
+}
+
+func (e *ModuleSourceError) Error() string {
+	return "loader: found module " + e.Module + " in " + e.Path + " instead"
+}
+
 type ModuleNotFoundError struct {
 	Module string
 }

@@ -116,7 +116,11 @@ func (l *Loader) Load() error {
 	// At startup a changed file can be detected reliably, so reparse only changed modules.
 	modules := slices.Concat(l.config.AutoLoad, l.changedModules())
 	for i, moduleName := range modules {
-		if err := l.EnsureModuleCurrent(moduleName); err != nil {
+		load := l.EnsureModuleCurrent
+		if i >= len(l.config.AutoLoad) {
+			load = l.refreshModule
+		}
+		if err := load(moduleName); err != nil {
 			log.Printf("Warning: failed to load module %s: %v", moduleName, err)
 			// Continue loading other modules
 		}
@@ -165,6 +169,9 @@ func (l *Loader) changedModules() []string {
 		return nil
 	}
 
+	l.loadMu.Lock()
+	defer l.loadMu.Unlock()
+
 	// An auto_load name can be the module's file name.
 	autoLoaded := make(map[string]bool, len(l.config.AutoLoad))
 	for _, name := range l.config.AutoLoad {
@@ -185,12 +192,17 @@ func (l *Loader) Revision() uint64 {
 	return l.revision.Load()
 }
 
-// HasModule reports whether the store already holds moduleName's metadata.
+// HasModule reports whether the store holds the module that declares the name
+// moduleName. A file name does not count.
 func (l *Loader) HasModule(moduleName string) bool {
-	return l.storedModule(moduleName) != nil
+	_, err := l.storage.GetModule(moduleName)
+	return err == nil
 }
 
 // EnsureModule loads moduleName unless the store already holds it.
+//
+// moduleName is the name the module declares, because that is what its objects
+// are selected by. A file name is an error here, not a module with no objects.
 //
 // This is what lets a device poll a MIB that was assigned to it after the
 // process started: assignment reaches the poller as a module name, and the
@@ -222,12 +234,14 @@ func (l *Loader) EnsureModule(moduleName string) error {
 		return nil
 	}
 
-	return l.loadModule(moduleName)
+	return l.loadDeclared(moduleName)
 }
 
 // EnsureModuleCurrent loads moduleName unless the store already holds a copy at
 // least as new as the file it was parsed from. It is a startup operation and
 // must be called before this process has parsed anything else.
+//
+// moduleName can also be the name of the module's file, as in auto_load.
 //
 // The store outlives the process, so unchanged modules are not reparsed on
 // restart. A MIB file edited on disk still takes effect on the next start: a
@@ -238,31 +252,45 @@ func (l *Loader) EnsureModule(moduleName string) error {
 // a changed file does not imply a reparse reads it. At startup the cache is
 // empty, so the check is sound there.
 func (l *Loader) EnsureModuleCurrent(moduleName string) error {
-	if l.moduleIsCurrent(moduleName) {
-		return nil
-	}
-
 	l.loadMu.Lock()
 	defer l.loadMu.Unlock()
 
-	if l.moduleIsCurrent(moduleName) {
+	info := l.storedModule(moduleName)
+	switch {
+	case info == nil:
+		return l.loadModule(moduleName)
+	case !moduleFileIsNewer(info):
+		return nil
+	case !l.files.mayDeclare(info.Path, info.Name):
+		return l.loadModule(moduleName)
+	default:
+		return l.reloadModule(info)
+	}
+}
+
+// refreshModule parses the stored module that declares moduleName again if its
+// file has changed. Like EnsureModuleCurrent, it is a startup operation.
+func (l *Loader) refreshModule(moduleName string) error {
+	l.loadMu.Lock()
+	defer l.loadMu.Unlock()
+
+	info, err := l.storage.GetModule(moduleName)
+	if err != nil {
+		return &ModuleLoadError{Module: moduleName, Op: "look up", Err: err}
+	}
+	if !moduleFileIsNewer(info) {
 		return nil
 	}
-
-	return l.loadModule(moduleName)
-}
-
-// moduleIsCurrent reports whether the store holds moduleName parsed from a file
-// that has not been written since.
-func (l *Loader) moduleIsCurrent(moduleName string) bool {
-	info := l.storedModule(moduleName)
-	if info == nil {
-		return false
+	if !l.files.mayDeclare(info.Path, info.Name) {
+		return l.loadDeclared(info.Name)
 	}
-	return !moduleFileIsNewer(info)
+	return l.reloadModule(info)
 }
 
-// storedModule finds the stored record by declared module name, falling back to the file name.
+// storedModule finds the stored record that moduleName stands for: the module
+// that declares the name, else the one that came from a file of that name. The
+// file name does not count when a file declares moduleName, because then the
+// name means a module that is not stored yet. l.loadMu is held.
 func (l *Loader) storedModule(moduleName string) *mib.ModuleInfo {
 	if info, err := l.storage.GetModule(moduleName); err == nil {
 		return info
@@ -274,16 +302,20 @@ func (l *Loader) storedModule(moduleName string) *mib.ModuleInfo {
 	}
 	for _, info := range modules {
 		base := filepath.Base(info.Path)
-		if info.Path != "" && strings.TrimSuffix(base, filepath.Ext(base)) == moduleName {
-			return info
+		if info.Path == "" || strings.TrimSuffix(base, filepath.Ext(base)) != moduleName {
+			continue
 		}
+		if len(l.files.declaring(moduleName)) > 0 {
+			return nil
+		}
+		return info
 	}
 	return nil
 }
 
-// storedPath returns the file the stored copy of moduleName came from, or "".
+// storedPath returns the file the stored module that declares moduleName came from, or "".
 func (l *Loader) storedPath(moduleName string) string {
-	if info := l.storedModule(moduleName); info != nil {
+	if info, err := l.storage.GetModule(moduleName); err == nil {
 		return info.Path
 	}
 	return ""
@@ -319,9 +351,67 @@ type parsedModule struct {
 	tables []*mib.TableInfo
 }
 
-// loadModule is LoadModule with l.loadMu held; it parses before deleting, so a failed parse leaves the store unchanged.
+// loadModule is LoadModule with l.loadMu held.
 func (l *Loader) loadModule(moduleName string) error {
-	parsed, err := l.parseModule(moduleName)
+	info, err := l.readModule(moduleName)
+	if err != nil {
+		return &ModuleLoadError{Module: moduleName, Op: "read", Err: err}
+	}
+	return l.storeModule(info)
+}
+
+// loadDeclared is loadModule for a name that only the declaring module answers to.
+func (l *Loader) loadDeclared(moduleName string) error {
+	// Checked before gosmi is asked, so that asking again does not parse again.
+	if other, declared := l.files.misnamed(moduleName); other != "" && len(l.files.declaring(moduleName)) == 0 {
+		return &ModuleLoadError{Module: moduleName, Op: "read",
+			Err: &ModuleSourceError{Module: declared, Path: other}}
+	}
+
+	info, err := l.readModule(moduleName)
+	if err == nil && info.Name != moduleName {
+		err = &ModuleSourceError{Module: info.Name, Path: info.Path}
+	}
+	if err != nil {
+		return &ModuleLoadError{Module: moduleName, Op: "read", Err: err}
+	}
+	return l.storeModule(info)
+}
+
+// reloadModule parses a stored module again from the file it came from, and
+// from no other: if gosmi cannot open that file, the stored copy stays.
+func (l *Loader) reloadModule(stored *mib.ModuleInfo) error {
+	file := filepath.Base(stored.Path)
+	request := file
+	// By its name, a module gosmi already read as an import is not read twice.
+	if stem, _, _ := strings.Cut(file, "."); stem == stored.Name {
+		request = stored.Name
+	}
+	isStored := func(info *mib.ModuleInfo) bool {
+		return info.Name == stored.Name && info.Path == stored.Path
+	}
+
+	info, err := l.parser.LoadModule(request)
+	if (err == nil && !isStored(info)) || (err != nil && request != file) {
+		// Another file of this module came first, by its name or as an import.
+		// gosmi keeps the first one, so start over with the right file.
+		l.parser.Reload()
+		info, err = l.parser.LoadModule(file)
+	}
+	if err == nil && !isStored(info) {
+		err = &ModuleSourceError{Module: info.Name, Path: info.Path}
+	}
+	if err != nil {
+		return &ModuleLoadError{Module: stored.Name, Op: "read " + stored.Path + " for", Err: err}
+	}
+	return l.storeModule(info)
+}
+
+// storeModule parses the objects of a module gosmi has read and replaces the
+// stored copy. It parses before deleting, so a failed parse leaves the store
+// unchanged. l.loadMu is held.
+func (l *Loader) storeModule(info *mib.ModuleInfo) error {
+	parsed, err := l.parseModule(info)
 	if err != nil {
 		return err
 	}
@@ -338,29 +428,48 @@ func (l *Loader) loadModule(moduleName string) error {
 	}
 
 	log.Printf("Loaded MIB module %s: %d OIDs, %d tables",
-		moduleName, len(parsed.oids), len(parsed.tables))
+		info.Name, len(parsed.oids), len(parsed.tables))
 
 	return nil
 }
 
-// parseModule reads a module from the search path without touching the store.
-// l.loadMu is held.
-func (l *Loader) parseModule(moduleName string) (*parsedModule, error) {
-	info, err := l.parser.LoadModule(moduleName)
-	if err != nil {
-		if file := l.files.find(moduleName, l.storedPath(moduleName)); file != "" {
-			info, err = l.parser.LoadModule(file)
+// readModule has gosmi read the file of moduleName: the one that declares it,
+// else the one of that name. l.loadMu is held.
+func (l *Loader) readModule(moduleName string) (*mib.ModuleInfo, error) {
+	misnamed, _ := l.files.misnamed(moduleName)
+	if misnamed == "" {
+		info, err := l.parser.LoadModule(moduleName)
+		if err == nil {
+			return info, nil
 		}
-	}
-	if err != nil {
-		return nil, &ModuleLoadError{Module: moduleName, Op: "read", Err: err}
+		if file := l.files.find(moduleName, l.storedPath(moduleName)); file != "" {
+			return l.parser.LoadModule(file)
+		}
+		return nil, err
 	}
 
-	// moduleName is what was asked for -- possibly a file name. The module the
-	// file declares is info.Name, and it is the one the parser knows.
-	moduleName = info.Name
+	if file := l.files.find(moduleName, l.storedPath(moduleName)); file != "" {
+		return l.parser.LoadModule(file)
+	}
+	return l.parser.LoadModule(moduleName)
+}
+
+// parseModule parses the objects and tables of a module gosmi has read, without
+// touching the store. l.loadMu is held.
+func (l *Loader) parseModule(info *mib.ModuleInfo) (*parsedModule, error) {
+	moduleName := info.Name
 
 	oids, report, err := l.parser.ParseModuleWithReport(moduleName)
+	if err != nil {
+		return nil, &ModuleLoadError{Module: moduleName, Op: "parse", Err: err}
+	}
+
+	// The parser can start gosmi over and read the module again by its name,
+	// which can be another file.
+	source, err := l.parser.LoadModule(moduleName)
+	if err == nil && source.Path != info.Path {
+		err = &ModuleSourceError{Module: source.Name, Path: source.Path}
+	}
 	if err != nil {
 		return nil, &ModuleLoadError{Module: moduleName, Op: "parse", Err: err}
 	}
