@@ -527,7 +527,7 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 		return "", 0
 	}
 
-	// Address types are OCTET STRING with their own rendering; InetAddress has a leading family sub-identifier.
+	// Address types are OCTET STRING with their own rendering; InetAddress has a leading length or family sub-identifier.
 	switch column.Type {
 	case "IpAddress", "InetAddress", "InetAddressIPv4", "InetAddressIPv6":
 		return parseIndexValue(parts, column.Type)
@@ -634,6 +634,14 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 		return renderAddress(parts, 0, 4)
 
 	case "InetAddress", "InetAddressIPv4", "InetAddressIPv6":
+		// The family types have a fixed SIZE, so their octets carry no prefix.
+		if indexType == "InetAddressIPv4" && len(parts) >= 4 {
+			return renderAddress(parts, 0, 4)
+		}
+		if indexType == "InetAddressIPv6" && len(parts) >= 16 {
+			return renderAddress(parts, 0, 16)
+		}
+
 		// InetAddress appears as type.length.octets or, after a separate type index, as length.octets; the first values decide which.
 		firstVal, err := strconv.Atoi(parts[0])
 		if err != nil {
