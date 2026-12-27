@@ -257,8 +257,11 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := pollerContext(r.Context(), deadline)
 	defer cancel()
 	if stored.Name != device.Name {
-		// The poller knows a device by its name.
-		if err := s.detachFromPoller(ctx, stored.Name, true); err != nil {
+		// The poller knows a device by its name. The removal leaves the push time for one full call, however long the names took.
+		detachCtx, cancelDetach := context.WithDeadline(ctx, deadline.Add(-PollerRequestTimeout))
+		err := s.detachFromPoller(detachCtx, stored.Name, true)
+		cancelDetach()
+		if err != nil {
 			s.deviceNames.markUndetached(stored.Name)
 			log.Printf("Warning: %v", err)
 		}
