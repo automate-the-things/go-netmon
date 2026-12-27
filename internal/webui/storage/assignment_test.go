@@ -56,9 +56,7 @@ func TestAssignmentDefaultsToEnabled(t *testing.T) {
 	store, cleanup, deviceID, profileID, mibIDs := assignmentFixture(t)
 	defer cleanup()
 
-	ctx := context.Background()
-
-	got, err := store.DeviceMIBAssignment(ctx, deviceID, mibIDs[0])
+	got, err := store.DeviceMIBAssignment(deviceID, mibIDs[0])
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignment: %v", err)
 	}
@@ -69,7 +67,7 @@ func TestAssignmentDefaultsToEnabled(t *testing.T) {
 		t.Errorf("a new assignment should have no filters, got %+v", got)
 	}
 
-	gotProfile, err := store.ProfileMIBAssignment(ctx, profileID, mibIDs[0])
+	gotProfile, err := store.ProfileMIBAssignment(profileID, mibIDs[0])
 	if err != nil {
 		t.Fatalf("ProfileMIBAssignment: %v", err)
 	}
@@ -91,7 +89,7 @@ func TestAssignmentLegacyRowDecodesAsEnabled(t *testing.T) {
 		t.Fatalf("write legacy row: %v", err)
 	}
 
-	got, err := store.DeviceMIBAssignment(context.Background(), deviceID, mibIDs[0])
+	got, err := store.DeviceMIBAssignment(deviceID, mibIDs[0])
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignment: %v", err)
 	}
@@ -107,7 +105,6 @@ func TestSetAndReadDeviceAssignment(t *testing.T) {
 	store, cleanup, deviceID, _, mibIDs := assignmentFixture(t)
 	defer cleanup()
 
-	ctx := context.Background()
 	want := MIBAssignment{
 		Enabled:      true,
 		IncludeNames: []string{"^ifHC.*", "^ifOperStatus$"},
@@ -115,11 +112,11 @@ func TestSetAndReadDeviceAssignment(t *testing.T) {
 		MaxOIDs:      50,
 	}
 
-	if err := store.SetDeviceMIBAssignment(ctx, deviceID, mibIDs[0], want); err != nil {
+	if err := store.SetDeviceMIBAssignment(deviceID, mibIDs[0], want); err != nil {
 		t.Fatalf("SetDeviceMIBAssignment: %v", err)
 	}
 
-	got, err := store.DeviceMIBAssignment(ctx, deviceID, mibIDs[0])
+	got, err := store.DeviceMIBAssignment(deviceID, mibIDs[0])
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignment: %v", err)
 	}
@@ -137,7 +134,7 @@ func TestSetAndReadDeviceAssignment(t *testing.T) {
 	}
 
 	// The other MIB must be untouched.
-	other, err := store.DeviceMIBAssignment(ctx, deviceID, mibIDs[1])
+	other, err := store.DeviceMIBAssignment(deviceID, mibIDs[1])
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignment: %v", err)
 	}
@@ -154,11 +151,11 @@ func TestDisablingKeepsTheAssignment(t *testing.T) {
 
 	ctx := context.Background()
 	paused := MIBAssignment{Enabled: false, ExcludeNames: []string{"ifSpecific"}}
-	if err := store.SetDeviceMIBAssignment(ctx, deviceID, mibIDs[0], paused); err != nil {
+	if err := store.SetDeviceMIBAssignment(deviceID, mibIDs[0], paused); err != nil {
 		t.Fatalf("SetDeviceMIBAssignment: %v", err)
 	}
 
-	got, err := store.DeviceMIBAssignment(ctx, deviceID, mibIDs[0])
+	got, err := store.DeviceMIBAssignment(deviceID, mibIDs[0])
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignment: %v", err)
 	}
@@ -183,10 +180,9 @@ func TestSetAssignmentForUnassignedMIB(t *testing.T) {
 	store, cleanup, deviceID, _, _ := assignmentFixture(t)
 	defer cleanup()
 
-	ctx := context.Background()
 	// Configuring a MIB that was never assigned must fail rather than quietly
 	// attaching it and starting collection.
-	err := store.SetDeviceMIBAssignment(ctx, deviceID, 9999, MIBAssignment{Enabled: true})
+	err := store.SetDeviceMIBAssignment(deviceID, 9999, MIBAssignment{Enabled: true})
 	if err == nil {
 		t.Fatal("expected an error for an unassigned MIB")
 	}
@@ -204,7 +200,7 @@ func TestReadAssignmentForUnassignedMIB(t *testing.T) {
 	store, cleanup, deviceID, _, _ := assignmentFixture(t)
 	defer cleanup()
 
-	_, err := store.DeviceMIBAssignment(context.Background(), deviceID, 9999)
+	_, err := store.DeviceMIBAssignment(deviceID, 9999)
 	var notFound *AssignmentNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("got %T, want *AssignmentNotFoundError", err)
@@ -215,13 +211,12 @@ func TestListAssignments(t *testing.T) {
 	store, cleanup, deviceID, profileID, mibIDs := assignmentFixture(t)
 	defer cleanup()
 
-	ctx := context.Background()
-	if err := store.SetDeviceMIBAssignment(ctx, deviceID, mibIDs[1],
+	if err := store.SetDeviceMIBAssignment(deviceID, mibIDs[1],
 		MIBAssignment{Enabled: false}); err != nil {
 		t.Fatalf("SetDeviceMIBAssignment: %v", err)
 	}
 
-	got, err := store.DeviceMIBAssignments(ctx, deviceID)
+	got, err := store.DeviceMIBAssignments(deviceID)
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignments: %v", err)
 	}
@@ -235,7 +230,7 @@ func TestListAssignments(t *testing.T) {
 		t.Error("second MIB should be disabled")
 	}
 
-	profileAssignments, err := store.ProfileMIBAssignments(ctx, profileID)
+	profileAssignments, err := store.ProfileMIBAssignments(profileID)
 	if err != nil {
 		t.Fatalf("ProfileMIBAssignments: %v", err)
 	}
@@ -259,7 +254,7 @@ func TestListAssignmentsIsScopedToOneOwner(t *testing.T) {
 		t.Fatalf("assign: %v", err)
 	}
 
-	first, err := store.DeviceMIBAssignments(ctx, deviceID)
+	first, err := store.DeviceMIBAssignments(deviceID)
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignments: %v", err)
 	}
@@ -267,7 +262,7 @@ func TestListAssignmentsIsScopedToOneOwner(t *testing.T) {
 		t.Errorf("device %d has %d assignments, want 2", deviceID, len(first))
 	}
 
-	other, err := store.DeviceMIBAssignments(ctx, second.ID)
+	other, err := store.DeviceMIBAssignments(second.ID)
 	if err != nil {
 		t.Fatalf("DeviceMIBAssignments: %v", err)
 	}
