@@ -40,7 +40,7 @@ type LearnedTableInfo struct {
 
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
-	Source    string    `json:"source"` // "mib" or "learned"
+	Source    string    `json:"source"` // "learned", or "hybrid" when the MIB names the index
 }
 
 // OIDPattern tracks OID patterns for table discovery
@@ -98,9 +98,9 @@ func (l *OIDLearner) analyzeOID(oid string) {
 		return
 	}
 
-	// Try different prefix lengths to find table boundaries
-	// Typical table structure: ...table.1.column.index
-	// So we look for patterns where the 2nd-to-last level is "1"
+	// Tables are laid out as ...table.1.column.index, and nothing in an OID says
+	// how long its index is. So every position is tried, from the one that leaves
+	// a single index part down to position 8, and each "1" is a possible entry.
 	for i := len(parts) - 3; i >= 8; i-- {
 		// Check if this could be an entry OID (typically ends with .1)
 		if i+1 >= len(parts) || parts[i] != "1" {
