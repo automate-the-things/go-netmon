@@ -8,14 +8,14 @@ import (
 // TestConvertToTimeSeries_WithDoubleArray tests the bug fix for type assertion
 func TestConvertToTimeSeries_WithDoubleArray(t *testing.T) {
 	// This simulates the actual data structure returned from prometheus.go QueryRange
-	metrics := []interface{}{
-		map[string]interface{}{
+	metrics := []any{
+		map[string]any{
 			"metric": map[string]string{
 				"__name__": "snmp__1_3_6_1_2_1_1_3_0",
 				"device":   "203.0.113.1",
 				"job":      "snmp",
 			},
-			"values": [][]interface{}{
+			"values": [][]any{
 				{float64(1762007794), "168807634"},
 				{float64(1762007824), "168810634"},
 				{float64(1762007854), "168813634"},
@@ -53,15 +53,15 @@ func TestConvertToTimeSeries_WithDoubleArray(t *testing.T) {
 // TestConvertToTimeSeries_WithNestedInterfaceArray tests fallback for JSON-unmarshaled data
 func TestConvertToTimeSeries_WithNestedInterfaceArray(t *testing.T) {
 	// This simulates data that comes from JSON unmarshaling
-	metrics := []interface{}{
-		map[string]interface{}{
-			"metric": map[string]interface{}{
+	metrics := []any{
+		map[string]any{
+			"metric": map[string]any{
 				"__name__": "test_metric",
 				"label1":   "value1",
 			},
-			"values": []interface{}{
-				[]interface{}{float64(1234567890), "100"},
-				[]interface{}{float64(1234567920), "200"},
+			"values": []any{
+				[]any{float64(1234567890), "100"},
+				[]any{float64(1234567920), "200"},
 			},
 		},
 	}
@@ -85,12 +85,12 @@ func TestConvertToTimeSeries_WithNestedInterfaceArray(t *testing.T) {
 
 // TestConvertToTimeSeries_WithSingleValue tests instant query response
 func TestConvertToTimeSeries_WithSingleValue(t *testing.T) {
-	metrics := []interface{}{
-		map[string]interface{}{
+	metrics := []any{
+		map[string]any{
 			"metric": map[string]string{
 				"__name__": "instant_metric",
 			},
-			"value": []interface{}{float64(1234567890), "42"},
+			"value": []any{float64(1234567890), "42"},
 		},
 	}
 
@@ -109,7 +109,7 @@ func TestConvertToTimeSeries_WithSingleValue(t *testing.T) {
 
 // TestConvertToTimeSeries_EmptyMetrics tests empty input
 func TestConvertToTimeSeries_EmptyMetrics(t *testing.T) {
-	metrics := []interface{}{}
+	metrics := []any{}
 
 	result := convertToTimeSeries(metrics, nil)
 
@@ -120,9 +120,9 @@ func TestConvertToTimeSeries_EmptyMetrics(t *testing.T) {
 
 // TestConvertToTimeSeries_InvalidMetric tests invalid metric format
 func TestConvertToTimeSeries_InvalidMetric(t *testing.T) {
-	metrics := []interface{}{
+	metrics := []any{
 		"not a map",
-		map[string]interface{}{
+		map[string]any{
 			// Missing metric field and values - this creates an empty series
 		},
 	}
@@ -144,23 +144,23 @@ func TestConvertToTimeSeries_InvalidMetric(t *testing.T) {
 
 // TestConvertToTimeSeries_MultipleMetrics tests grouping by label set
 func TestConvertToTimeSeries_MultipleMetrics(t *testing.T) {
-	metrics := []interface{}{
-		map[string]interface{}{
+	metrics := []any{
+		map[string]any{
 			"metric": map[string]string{
 				"__name__": "cpu_usage",
 				"host":     "server1",
 			},
-			"values": [][]interface{}{
+			"values": [][]any{
 				{float64(100), "50"},
 				{float64(200), "60"},
 			},
 		},
-		map[string]interface{}{
+		map[string]any{
 			"metric": map[string]string{
 				"__name__": "cpu_usage",
 				"host":     "server2",
 			},
-			"values": [][]interface{}{
+			"values": [][]any{
 				{float64(100), "30"},
 				{float64(200), "40"},
 			},
