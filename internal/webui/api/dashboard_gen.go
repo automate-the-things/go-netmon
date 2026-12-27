@@ -25,23 +25,21 @@ type DashboardRequest struct {
 
 // Dashboard is a device's panels, as the browser receives them.
 //
-// One shape, from one builder, whichever endpoint asked. The per-module
-// endpoint the UI draws its tabs from and the whole-device endpoint differ only
-// in how many modules they ask about.
+// One shape, from one builder, whichever endpoint asked. The page fetches the
+// whole-device dashboard once and splits it into tabs itself; the per-module
+// endpoint answers the same question for one module.
 type Dashboard struct {
 	Device string `json:"device"`
 
-	// MIB is the single module this dashboard was narrowed to, when it was.
-	// The UI renders one tab per module and checks that what came back is the
-	// tab it asked for.
+	// MIB is the module this dashboard was asked about, when there was exactly
+	// one.
 	MIB string `json:"mib,omitempty"`
 
 	Title  string  `json:"title"`
 	Panels []Panel `json:"panels"`
 
 	// Tables group the indexed panels by the index they share, so a renderer
-	// can draw rows and let a reader choose which ones to chart. Present on a
-	// module's tab only; see generateDashboard for why.
+	// can draw rows and let a reader choose which ones to chart.
 	//
 	// A panel belongs to at most one table and every panel is still in Panels:
 	// a table says how to arrange them, not which of them exist.
@@ -199,6 +197,25 @@ func (s *Server) handleGenerateDeviceDashboard(w http.ResponseWriter, r *http.Re
 		s.generateDashboard(r.Context(), device, mibNames, "", scopeDevice))
 }
 
+// dashboardScope says whose question a dashboard is answering.
+//
+// It is passed rather than inferred, because the two cases are not
+// distinguishable from the module list: a device with exactly one assigned MIB
+// asks the same-looking question as a caller asking for one of its ten modules,
+// and the right answer differs.
+type dashboardScope bool
+
+const (
+	// scopeDevice is everything the device reports, including the families no
+	// MIB claims -- the readings the poller derives, and the raw OIDs.
+	scopeDevice dashboardScope = false
+
+	// scopeModule is one module alone. The unattributable families must not ride
+	// along: they would appear under every module asked about, each with its own
+	// copy of the same coverage warning.
+	scopeModule dashboardScope = true
+)
+
 // generateDashboard builds a dashboard from Prometheus alone.
 //
 // It parses no MIBs, and that is the point. The poller parses them, publishes
@@ -213,25 +230,6 @@ func (s *Server) handleGenerateDeviceDashboard(w http.ResponseWriter, r *http.Re
 // object-driven walk rendered the threshold metadata columns and silently
 // omitted the measurement. Enumerating what EXISTS finds everything the poller
 // publishes, whatever it chose to call it.
-// dashboardScope says whose question a dashboard is answering.
-//
-// It is passed rather than inferred, because the two cases are not
-// distinguishable from the module list: a device with exactly one assigned MIB
-// asks the same-looking question as the browser rendering one of ten tabs, and
-// the right answer differs.
-type dashboardScope bool
-
-const (
-	// scopeDevice is everything the device reports, including the families no
-	// MIB claims -- the readings the poller derives, and the raw OIDs.
-	scopeDevice dashboardScope = false
-
-	// scopeModule is one module's tab. The browser asks once per tab, so the
-	// unattributable families must not ride along: they would appear on every
-	// tab, each with its own copy of the same coverage warning.
-	scopeModule dashboardScope = true
-)
-
 func (s *Server) generateDashboard(ctx context.Context, device *storage.Device, mibNames []string, title string, scope dashboardScope) Dashboard {
 	if title == "" {
 		title = fmt.Sprintf("%s - %s", device.Name, strings.Join(mibNames, ", "))
@@ -297,26 +295,15 @@ func (s *Server) generateDashboard(ctx context.Context, device *storage.Device, 
 		// by construction -- it came from what the device reports -- and a
 		// nameless line is more use than a hidden one. Raw-OID names are the
 		// expected case: no loaded MIB describes the OID, so nothing can.
-		// A metric with no module is not attributable to a MIB, so a MIB
-		// filter cannot meaningfully exclude it -- it is kept whatever was
-		// selected. This is not a detail: the families the poller DERIVES
-		// carry no module, because there is no MIB object behind them.
-		// Filtering them out silently removed the optical readings, which are
-		// the whole reason the catalog is keyed on the published name. Found
-		// on monitor-01 with 40 dBm series present and zero of them on the
-		// dashboard.
 		module := entry.Module
 		if module == "" {
 			module = unattributedModule
-			// A metric with no module is not attributable to a MIB, so no MIB
-			// filter can meaningfully include or exclude it. It belongs to the
-			// DEVICE, and it is shown when the question is about the device --
-			// every module it has, or no module named at all.
-			//
-			// Keeping it on a module's tab put snmp_system_info and every
-			// optical reading on all ten of core-01's tabs, and gave every
-			// one of them the same "(uncataloged)" warning about the same
-			// metric.
+			// A metric with no module belongs to the DEVICE. Under the device
+			// scope it is kept whatever modules were named: the families the
+			// poller DERIVES carry no module, and filtering them out silently
+			// removed the optical readings. Under a module scope it is dropped:
+			// keeping it put snmp_system_info and every optical reading, with
+			// the same warning, on all ten of core-01's modules.
 			if scope == scopeModule {
 				continue
 			}
@@ -572,11 +559,10 @@ func escapeLabelValue(value string) string {
 // It was called "(uncataloged)", which described only half of what lands in it.
 // A raw-OID metric is uncataloged; a family the poller DERIVES is not -- optical
 // power carries a unit and a description and simply has no MIB object behind it.
-// The bucket is about attribution, not about description, and the note below
-// now counts the two apart.
+// The bucket is about attribution, not about description, and the coverage note
+// counts only the metrics in it that have no description.
 const unattributedModule = "(no module)"
 
-// panelTitle prefers the MIB object name, which reads better than the metric.
 // sortPanelsForDisplay orders panels by the words the reader can see.
 //
 // They used to arrive in published-metric-name order, which is the key the
@@ -612,6 +598,7 @@ func sortPanelsForDisplay(panels []Panel) {
 	})
 }
 
+// panelTitle prefers the MIB object name, which reads better than the metric.
 func panelTitle(e CatalogEntry, metric string) string {
 	if e.Module != "" && e.Object != "" {
 		return e.Module + " - " + e.Object
@@ -665,10 +652,10 @@ func coverageNote(c MIBCoverage) string {
 		}
 		return fmt.Sprintf(
 			"%d of the %d metrics no MIB module claims cannot be labeled: the catalog "+
-				"has no row for them, so they are charted without a unit, description "+
-				"or enumeration. A raw-OID metric name is the expected case: no loaded "+
-				"MIB describes that OID. A jump here means MIBs stopped resolving, or "+
-				"the designated catalog emitter is not running.",
+				"has no row for them, or a row with an empty description. A raw-OID "+
+				"metric name is the expected case: no loaded MIB describes that OID. "+
+				"A jump here means MIBs stopped resolving, or the designated catalog "+
+				"emitter is not running.",
 			c.Undescribed, c.Reporting)
 
 	case c.Reporting == 0:
@@ -688,7 +675,8 @@ func coverageNote(c MIBCoverage) string {
 	}
 }
 
-// coverageWarnings is every note worth showing, in the order the MIBs were read.
+// coverageWarnings is every note worth showing, in the order of coverage, which
+// generateDashboard sorts by MIB name.
 func coverageWarnings(coverage []MIBCoverage) []string {
 	warnings := []string{}
 	for _, c := range coverage {
