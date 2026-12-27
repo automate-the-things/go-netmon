@@ -624,21 +624,27 @@ func (h *Hub) removeClient(client *Client) int {
 // detach removes one client from one query's subscriber list. The caller holds
 // the write lock. An emptied list is deleted rather than left behind, so a hub
 // that has seen a lot of dashboards does not keep growing.
+//
+// The remaining clients go into a new slice: a round reads the list it took
+// without the lock, so the entries of a stored list are never changed in place.
+// Subscribe may append, because that writes only past the end of every list a
+// round can hold.
 func (h *Hub) detach(client *Client, query string) {
 	clients := h.subscriptions[query]
 	for i, c := range clients {
 		if c != client {
 			continue
 		}
-		clients = append(clients[:i], clients[i+1:]...)
-		if len(clients) == 0 {
+		if len(clients) == 1 {
 			delete(h.subscriptions, query)
 			h.steady.forget(query)
 			// The sequence goes with the last subscriber.
 			h.states.forget(query)
 			return
 		}
-		h.subscriptions[query] = clients
+		remaining := make([]*Client, 0, len(clients)-1)
+		remaining = append(remaining, clients[:i]...)
+		h.subscriptions[query] = append(remaining, clients[i+1:]...)
 		return
 	}
 }
