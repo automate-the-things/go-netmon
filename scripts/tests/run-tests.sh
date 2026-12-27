@@ -1827,26 +1827,125 @@ test_lint_early_exit_pipes_passes_a_clean_file() {
 }
 
 # docker_prune_sites prints file:line of each command in the given files that
-# prunes Docker data. A command split with backslashes is read as one, quotes
-# and commas count as blanks, and a line that is only a comment is ignored.
+# prunes Docker data, with the line the command starts on. A command split with
+# backslashes is read as one, quotes and commas count as blanks, and a line that
+# is only a comment is ignored. In a YAML file the lines of a folded block (>),
+# of a plain or quoted value and of a [list] are joined as YAML joins them; a
+# literal block (|) keeps its lines. Not read: a list with one "- word" item per
+# line, a value put together from anchors or variables, and the escapes of a
+# double-quoted value other than the one of its line end.
 docker_prune_sites() {
     awk '
-        function check(cmd) {
+        # buf holds the shell line read so far, back to the first of the lines
+        # that backslashes join; off and at map its columns to lines of the file.
+        function check(    cmd, p, i) {
+            cmd = buf
             gsub(/["\047,]/, " ", cmd)
-            if (cmd ~ /(docker|DOCKER|podman)[^|;&]*[ \t]prune([^A-Za-z0-9_-]|$)/ ||
-                cmd ~ /(^|[^A-Za-z0-9_-])(image|volume|network|container|builder|buildx|system)([ \t]+-[^ \t]+)*[ \t]+prune([^A-Za-z0-9_-]|$)/)
-                print file ":" start
+            if (match(cmd, /(docker|DOCKER|podman)[^|;&]*[ \t]prune([^A-Za-z0-9_-]|$)/) ||
+                match(cmd, /(^|[^A-Za-z0-9_-])(image|volume|network|container|builder|buildx|system)([ \t]+-[^ \t]+)*[ \t]+prune([^A-Za-z0-9_-]|$)/)) {
+                p = RSTART
+                if (substr(cmd, p, 1) ~ /[|;&]/) p++
+                while (p > 1 && substr(cmd, p - 1, 1) !~ /[|;&]/) p--
+                while (substr(cmd, p, 1) ~ /[ \t]/) p++
+                for (i = n; i > 1 && off[i] > p; i--);
+                print file ":" at[i]
+            }
+            buf = ""; n = linen = linestart = 0
         }
-        FNR == 1 { if (held != "") check(held); held = ""; file = FILENAME }
-        /^[ \t]*#/ { next }
+        function add(text) { off[++n] = length(buf) + 1; at[n] = FNR; buf = buf text }
+        # endline ends a line of the shell text.
+        function endline() {
+            open = 0
+            if (substr(buf, linestart + 1) ~ /^[ \t]*#/) {
+                buf = substr(buf, 1, linestart); n = linen
+            } else if (sub(/\\$/, " ", buf)) {
+                linestart = length(buf); linen = n
+            } else check()
+        }
+        function finish() { if (open) endline(); if (buf != "") check(); mode = ""; glue = 0 }
+        # fold adds a line that YAML joins to the one before it; an empty line
+        # stands for a line end.
+        function fold(text) {
+            if (text ~ /^[ \t]*$/) {
+                if (!open) add("")
+                endline()
+                return
+            }
+            if (open && !glue) buf = buf " "
+            glue = 0
+            add(text); open = 1
+        }
+        # quoted adds a line of a quoted value and ends the value at its quote.
+        function quoted(text, rest,    done) {
+            if (quote == "\"") {
+                done = rest ~ /^([^"\\]|\\.)*"/
+                if (!done && match(rest, /\\+$/) && RLENGTH % 2) {
+                    fold(substr(text, 1, length(text) - 1)); glue = 1
+                    return
+                }
+            } else {
+                gsub(/\047\047/, "", rest)
+                done = index(rest, "\047")
+            }
+            fold(text)
+            if (done) finish()
+        }
+        # entry reads a line outside of any value; parent is the column that the
+        # further lines of its value are indented beyond.
+        function entry(s, col,    key) {
+            if (!pending || col <= parent) parent = col
+            while (match(s, /^-([ \t]+|$)/)) {
+                parent = col; col += RLENGTH; s = substr(s, RLENGTH + 1)
+            }
+            if (s ~ /^["\047]/) key = match(s, /^("[^"]*"|\047[^\047]*\047)[ \t]*:([ \t]+|$)/)
+            else key = s !~ /^[[{]/ && match(s, /:([ \t]+|$)/) && substr(s, 1, RSTART) !~ /[ \t]#/
+            if (key) { parent = col; s = substr(s, RSTART + RLENGTH) }
+            while (match(s, /^[&!][^ \t]*([ \t]+|$)/)) s = substr(s, RLENGTH + 1)
+            pending = s ~ /^(#.*)?$/
+            if (pending) return
+            if (s ~ /^[|>]([-+]?[1-9]?|[1-9][-+]?)([ \t]+#.*)?[ \t]*$/) {
+                mode = substr(s, 1, 1)
+                sub(/#.*/, "", s)
+                width = match(s, /[1-9]/) ? parent + substr(s, RSTART, 1) : -1
+            } else if (s ~ /^["\047]/) {
+                mode = "quoted"; quote = substr(s, 1, 1)
+                quoted(s, substr(s, 2))
+            } else {
+                mode = "plain"
+                if (s !~ /^[[{]/) sub(/[ \t]#.*/, "", s)
+                fold(s)
+            }
+        }
+        FNR == 1 { finish(); pending = 0; file = FILENAME; yaml = file ~ /\.ya?ml$/ }
+        !yaml { add($0); endline(); next }
         {
-            if (held == "") start = FNR
-            line = $0
-            more = sub(/\\$/, " ", line)
-            held = held line
-            if (!more) { check(held); held = "" }
+            blank = $0 ~ /^[ \t]*$/
+            match($0, /^ */); indent = RLENGTH
+            text = $0; sub(/^[ \t]+/, "", text)
         }
-        END { if (held != "") check(held) }' "$@"
+        mode == "|" || mode == ">" {
+            if (width < 0 && !blank && indent > parent) width = indent
+            if (blank || (width >= 0 && indent >= width)) {
+                if (!blank) text = substr($0, width + 1)
+                if (mode == "|") { add(text); endline() }
+                else if (text ~ /^[ \t]/) {
+                    if (open) endline()
+                    add(text); endline()
+                } else fold(text)
+                next
+            }
+            finish()
+        }
+        mode == "quoted" { quoted(text, text); next }
+        text ~ /^#/ { next }
+        mode == "plain" && (blank || indent > parent) {
+            if (text !~ /^[[{]/) sub(/[ \t]#.*/, "", text)
+            fold(text)
+            next
+        }
+        blank { next }
+        { finish(); entry(text, indent) }
+        END { finish() }' "$@"
 }
 
 # The daemon is shared with other jobs and with deployed stacks, so no make
@@ -1891,6 +1990,60 @@ test_other_prunes_are_not_docker_prunes() {
         "find . -path ./docker/log -$p -o -type f -print" \
         "git worktree $p" 'docker volume rm -f one' >"$f"
     assert_eq "a file that prunes no Docker data" "$(docker_prune_sites "$f")" ""
+}
+
+# planted_step writes a workflow to $TEST_TMP/step.yml whose step, from line 5
+# on, is made of the arguments, and fails unless the scan reports exactly the
+# lines in $1 for it. PRUNE in an argument stands for the word itself.
+planted_step() {
+    local want="$1" f="$TEST_TMP/step.yml" p=prune
+    shift
+    {
+        printf '%s\n' 'jobs:' '  a:' '    runs-on: x' '    steps:'
+        printf '%s\n' "${@//PRUNE/$p}"
+        printf '%s\n' '      - name: git worktree' "        run: git worktree $p"
+    } >"$f"
+    assert_eq "the lines reported for: $*" \
+        "$(docker_prune_sites "$f" | while IFS= read -r site; do printf '%s ' "${site##*:}"; done)" "${want:+$want }"
+}
+
+# shellcheck disable=SC1003 # the backslashes end lines of the workflow
+test_a_docker_prune_split_over_yaml_lines_is_found() {
+    local style
+    for style in '>' '>-' '>+' '>2-' '>-2' '!!str >- # why'; do
+        planted_step 6 "      - run: $style" '          docker system' '          PRUNE -f' || return 1
+    done
+    # The line is the one of the command, not of the block.
+    planted_step 8 '      - name: x' '        run: >-' '          echo one &&' \
+        '          docker system' '          PRUNE -f' || return 1
+    planted_step 7 '      - run: >-' '' '          docker' '          system' '          PRUNE' || return 1
+    # A more indented line keeps its newline, which a backslash still escapes.
+    planted_step 6 '      - run: >-' '          docker system \' '            PRUNE -f' || return 1
+    planted_step 6 '      - run: |' '          docker system \' '            PRUNE -f' || return 1
+    planted_step 7 '      - run:' '          >-' '          docker system' '          PRUNE -f' || return 1
+    # Plain and quoted values fold as well.
+    planted_step 5 '      - run: docker system' '          PRUNE -f' || return 1
+    planted_step 6 '      - run:' '          docker system' '            PRUNE -f' || return 1
+    planted_step 5 '      - run: "docker system' '          PRUNE -f"' || return 1
+    planted_step 5 '      - run: "docker sys\' '          tem PRUNE -f"' || return 1
+    planted_step 5 "      - run: 'docker system" "          PRUNE -f'" || return 1
+    planted_step 5 '      - run: ["docker",' '          "system", "PRUNE"]' || return 1
+    # What follows a block is read again.
+    planted_step '6 8' '      - run: |' '          docker system PRUNE' \
+        '      - run: >-' '          docker volume' '          PRUNE' || return 1
+}
+
+test_separate_yaml_lines_are_not_joined_into_a_docker_prune() {
+    planted_step '' '      - run: |' '          docker system' '          PRUNE -f' || return 1
+    planted_step '' '      - run: |-' '          docker info' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info' '' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info' '            git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info;' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          # never run docker system' '          PRUNE -f' || return 1
+    planted_step '' '      - run: docker info' '' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: "docker info' '' '          git worktree PRUNE"' || return 1
+    planted_step '' '      - run: docker info' '      - run: git worktree PRUNE' || return 1
+    planted_step '' '      - name: docker' '        run: git worktree PRUNE' || return 1
 }
 
 # run_integration_runner runs the integration suite's runner against a stub
