@@ -172,13 +172,17 @@ func TestLoadModuleStoresTheModulesObjects(t *testing.T) {
 		t.Fatal("IF-MIB was recorded as loaded but stored no objects")
 	}
 
-	stats, err := l.GetModuleStatistics("IF-MIB")
+	pollable, err := l.GetStorage().GetPollableOIDs("IF-MIB")
 	if err != nil {
-		t.Fatalf("module statistics: %v", err)
+		t.Fatalf("list IF-MIB pollable objects: %v", err)
 	}
-	if stats.PollableOIDs == 0 || stats.Tables == 0 {
-		t.Errorf("IF-MIB reports %d pollable objects and %d tables; it has both",
-			stats.PollableOIDs, stats.Tables)
+	tables, err := l.GetStorage().ListTables("IF-MIB")
+	if err != nil {
+		t.Fatalf("list IF-MIB tables: %v", err)
+	}
+	if len(pollable) == 0 || len(tables) == 0 {
+		t.Errorf("IF-MIB stored %d pollable objects and %d tables; it has both",
+			len(pollable), len(tables))
 	}
 }
 
@@ -212,25 +216,33 @@ func TestLoadModuleReloadsAModuleInPlace(t *testing.T) {
 	if err := l.LoadModule("TCP-MIB"); err != nil {
 		t.Fatalf("load TCP-MIB: %v", err)
 	}
-	first, err := l.GetModuleStatistics("TCP-MIB")
+	first, err := l.GetStorage().GetModule("TCP-MIB")
 	if err != nil {
-		t.Fatalf("module statistics: %v", err)
+		t.Fatalf("read the module record: %v", err)
+	}
+	firstPollable, err := l.GetStorage().GetPollableOIDs("TCP-MIB")
+	if err != nil {
+		t.Fatalf("list pollable objects: %v", err)
 	}
 
 	if reloadErr := l.LoadModule("TCP-MIB"); reloadErr != nil {
 		t.Fatalf("reload TCP-MIB: %v", reloadErr)
 	}
-	second, err := l.GetModuleStatistics("TCP-MIB")
+	second, err := l.GetStorage().GetModule("TCP-MIB")
 	if err != nil {
-		t.Fatalf("module statistics: %v", err)
+		t.Fatalf("read the module record: %v", err)
+	}
+	secondPollable, err := l.GetStorage().GetPollableOIDs("TCP-MIB")
+	if err != nil {
+		t.Fatalf("list pollable objects: %v", err)
 	}
 
 	if second.LoadedAt.Before(first.LoadedAt) {
 		t.Errorf("reload recorded an earlier timestamp (%s, was %s)", second.LoadedAt, first.LoadedAt)
 	}
-	if second.PollableOIDs != first.PollableOIDs {
+	if len(secondPollable) != len(firstPollable) {
 		t.Errorf("reload changed the pollable object count from %d to %d; the module did not change",
-			first.PollableOIDs, second.PollableOIDs)
+			len(firstPollable), len(secondPollable))
 	}
 }
 
@@ -310,17 +322,17 @@ func TestEnsureModuleLeavesAPresentModuleAlone(t *testing.T) {
 	if err := l.EnsureModule("SNMPv2-MIB"); err != nil {
 		t.Fatalf("ensure SNMPv2-MIB: %v", err)
 	}
-	first, err := l.GetModuleStatistics("SNMPv2-MIB")
+	first, err := l.GetStorage().GetModule("SNMPv2-MIB")
 	if err != nil {
-		t.Fatalf("module statistics: %v", err)
+		t.Fatalf("read the module record: %v", err)
 	}
 
 	if ensureErr := l.EnsureModule("SNMPv2-MIB"); ensureErr != nil {
 		t.Fatalf("ensure SNMPv2-MIB again: %v", ensureErr)
 	}
-	second, err := l.GetModuleStatistics("SNMPv2-MIB")
+	second, err := l.GetStorage().GetModule("SNMPv2-MIB")
 	if err != nil {
-		t.Fatalf("module statistics: %v", err)
+		t.Fatalf("read the module record: %v", err)
 	}
 
 	if !second.LoadedAt.Equal(first.LoadedAt) {
@@ -360,12 +372,12 @@ func TestEnsureModuleParsesASharedModuleOnce(t *testing.T) {
 				seen[i] = "failed: " + err.Error()
 				return
 			}
-			stats, err := l.GetModuleStatistics("IP-MIB")
+			info, err := l.GetStorage().GetModule("IP-MIB")
 			if err != nil {
 				seen[i] = "missing: " + err.Error()
 				return
 			}
-			seen[i] = stats.LoadedAt.String()
+			seen[i] = info.LoadedAt.String()
 		}()
 	}
 	wg.Wait()
@@ -375,25 +387,6 @@ func TestEnsureModuleParsesASharedModuleOnce(t *testing.T) {
 			t.Errorf("caller %d saw IP-MIB loaded at %s, caller 0 saw %s — it was parsed more than once",
 				i, stamp, seen[0])
 		}
-	}
-}
-
-// TestGetModuleStatisticsRejectsAnAbsentModule is the bad-input case for the
-// statistics call.
-func TestGetModuleStatisticsRejectsAnAbsentModule(t *testing.T) {
-	l, _ := newLoader(t, nil)
-
-	stats, err := l.GetModuleStatistics("NO-SUCH-MIB")
-	if stats != nil {
-		t.Errorf("statistics returned for a module the store does not hold: %+v", stats)
-	}
-
-	var notFound *ModuleNotFoundError
-	if !errors.As(err, &notFound) {
-		t.Fatalf("error is %T (%v), want *ModuleNotFoundError", err, err)
-	}
-	if notFound.Module != "NO-SUCH-MIB" {
-		t.Errorf("error names module %q, want NO-SUCH-MIB", notFound.Module)
 	}
 }
 
