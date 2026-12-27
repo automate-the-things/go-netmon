@@ -25,7 +25,6 @@ type Builder struct {
 	storage    *storage.Storage
 	panelGen   *PanelGenerator
 	varGen     *VariableGenerator
-	queryGen   *QueryBuilder
 	promClient *PrometheusClient
 }
 
@@ -50,7 +49,6 @@ func New(config *Config, store *storage.Storage) *Builder {
 		storage:    store,
 		panelGen:   NewPanelGenerator(config.MetricPrefix),
 		varGen:     NewVariableGenerator(),
-		queryGen:   NewQueryBuilder(config.MetricPrefix),
 		promClient: promClient,
 	}
 }

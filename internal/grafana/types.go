@@ -1,33 +1,5 @@
-// Package grafana models the Grafana dashboard JSON schema this project emits.
+// Package grafana models the panels and variables of a Grafana dashboard.
 package grafana
-
-// Dashboard represents a Grafana dashboard
-type Dashboard struct {
-	UID           string      `json:"uid,omitempty"`
-	Title         string      `json:"title"`
-	Tags          []string    `json:"tags,omitempty"`
-	Timezone      string      `json:"timezone"`
-	SchemaVersion int         `json:"schemaVersion"`
-	Version       int         `json:"version"`
-	Refresh       string      `json:"refresh,omitempty"`
-	Time          TimeRange   `json:"time"`
-	Panels        []Panel     `json:"panels"`
-	Templating    Templating  `json:"templating"`
-	Annotations   Annotations `json:"annotations,omitempty"`
-	Editable      bool        `json:"editable"`
-	Description   string      `json:"description,omitempty"`
-}
-
-// TimeRange represents the dashboard time range
-type TimeRange struct {
-	From string `json:"from"`
-	To   string `json:"to"`
-}
-
-// Templating contains dashboard variables
-type Templating struct {
-	List []Variable `json:"list"`
-}
 
 // Variable represents a dashboard variable
 type Variable struct {
@@ -187,18 +159,4 @@ type PanelLink struct {
 	Title       string `json:"title"`
 	URL         string `json:"url"`
 	TargetBlank bool   `json:"targetBlank,omitempty"`
-}
-
-// Annotations contains dashboard annotations
-type Annotations struct {
-	List []Annotation `json:"list,omitempty"`
-}
-
-// Annotation represents a dashboard annotation
-type Annotation struct {
-	Name       string `json:"name"`
-	DataSource string `json:"datasource"`
-	Enable     bool   `json:"enable"`
-	IconColor  string `json:"iconColor,omitempty"`
-	Query      string `json:"query,omitempty"`
 }
