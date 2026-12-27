@@ -82,8 +82,9 @@ var assignModule = map[string]func(t *testing.T, p *Poller){
 func assignedSelection(t *testing.T, l *loader.Loader) string {
 	t.Helper()
 
-	var names []string
-	for _, oid := range storedSelection(t, l, &config.Device{Name: "core-01", Modules: []string{"ASSIGNED-MIB"}}) {
+	selected := storedSelection(t, l, &config.Device{Name: "core-01", Modules: []string{"ASSIGNED-MIB"}})
+	names := make([]string, 0, len(selected))
+	for _, oid := range selected {
 		names = append(names, oid.Name)
 	}
 	return strings.Join(names, " ")
