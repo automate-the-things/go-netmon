@@ -26,11 +26,26 @@ type webuiProcess struct {
 }
 
 // serveOnce runs the web UI as a process of its own until it serves, asks for
-// one page and ends it as a service manager does. One MIB module it is told to
-// load does not exist, so it has a failure to report.
+// one page and ends it as a service manager does.
 func serveOnce(t *testing.T, level, logFile string) webuiProcess {
 	t.Helper()
-	upstream := httptest.NewServer(http.NotFoundHandler())
+	return serveProcess(t, "TestMainHelper", http.NotFoundHandler(), level, logFile, func(address string) {
+		resp, err := http.Get("http://" + address + "/")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+	})
+}
+
+// serveProcess runs the web UI as a process of its own, through the test
+// function helper, calls use once it serves and then ends it as a service
+// manager does. The handler stands in for Prometheus and the poller. One MIB
+// module it is told to load does not exist, so it has a failure to report.
+func serveProcess(t *testing.T, helper string, handler http.Handler, level, logFile string,
+	use func(address string),
+) webuiProcess {
+	t.Helper()
+	upstream := httptest.NewServer(handler)
 	defer upstream.Close()
 	systemd := newManager(t)
 
@@ -39,6 +54,8 @@ func serveOnce(t *testing.T, level, logFile string) webuiProcess {
 	require.NoError(t, os.WriteFile(path, []byte(validConfig+fmt.Sprintf(`
 mib:
   auto_load: [NO-SUCH-MIB]
+webui:
+  stream_interval: 1
 logging:
   level: %s
   format: json
@@ -48,7 +65,7 @@ logging:
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*runDeadline)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainHelper$",
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+helper+"$",
 		"-listen=127.0.0.1:0", "-prometheus="+upstream.URL, "-poller="+upstream.URL,
 		"-db="+filepath.Join(dir, "webui"), "-mib-storage="+filepath.Join(dir, "mibs"),
 		"-mib-catalog="+filepath.Join(dir, "mib.db"))
@@ -60,10 +77,7 @@ logging:
 	require.NoError(t, cmd.Start())
 	defer func() { _ = cmd.Process.Kill() }()
 
-	resp, err := http.Get("http://" + systemd.servingAddress(t) + "/")
-	require.NoError(t, err)
-	_ = resp.Body.Close()
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	use(systemd.servingAddress(t))
 
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, cmd.Wait(), "stderr: %s", &stderr)
