@@ -141,21 +141,6 @@ func (ds *Spec) AddVariable(variable Variable) {
 	ds.Variables = append(ds.Variables, variable)
 }
 
-// SetTitle sets the dashboard title
-func (ds *Spec) SetTitle(title string) {
-	ds.Title = title
-}
-
-// SetDescription sets the dashboard description
-func (ds *Spec) SetDescription(description string) {
-	ds.Description = description
-}
-
-// AddTag adds a tag to the dashboard
-func (ds *Spec) AddTag(tag string) {
-	ds.Tags = append(ds.Tags, tag)
-}
-
 // Validate validates the dashboard spec
 func (ds *Spec) Validate() error {
 	if ds.Module == nil {
