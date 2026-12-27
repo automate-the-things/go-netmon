@@ -333,6 +333,9 @@ poller and the web UI therefore use one rule. Highlights:
 - Columns and entry nodes are redundant once their table is walked
   (`covered-by-table-walk`).
 - Per-module filters (include and exclude patterns, `max_oids`) narrow further.
+- `max_oids` is spent in the order of the objects, and a walked table counts as
+  one. A table the cap drops is not walked: its entry node and the readable
+  columns after it are `capped-by-max-oids` too.
 - Objects without an OID are rejected as `unresolved-oid`.
 
 The reasons are `polled`, `module-disabled`, `not-accessible`, `not-current`,
