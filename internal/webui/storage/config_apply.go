@@ -107,7 +107,7 @@ func (s *Storage) prepareImport(doc *Config, pending []string) (*preparedImport,
 		Profiles:      state.configProfiles(),
 		Devices:       state.configDevices(),
 	}
-	ids := configIDs{devices: deviceIDsByName(state), profiles: state.profileNameByID}
+	ids := configIDs{devices: deviceIDsByName(state), profiles: state.profileIDByName}
 
 	return &preparedImport{
 		state:   state,
@@ -175,7 +175,9 @@ func (s *Storage) writeConfig(prepared *preparedImport) error {
 	return nil
 }
 
-// clearConfigKeys stages removal of every record the import replaces, reading the uncommitted store.
+// clearConfigKeys stages removal of every record the import replaces. It reads
+// the committed store and deletes through the batch, so it does not see what the
+// batch already holds.
 func (s *Storage) clearConfigKeys(batch *pebble.Batch) error {
 	for _, prefix := range configKeyPrefixes {
 		err := s.scanPrefix(prefix, func(key string, _ []byte) error {
