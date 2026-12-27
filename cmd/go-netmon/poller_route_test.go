@@ -29,8 +29,8 @@ var specialNames = []string{
 	"core/", "/core", "core/../west", "status", ".", "..", "../core", "core+west", "core;west", "kérn",
 }
 
-// startPoller serves the poller's control API and returns the poller and the web UI's client for it.
-func startPoller(t *testing.T) (*poller.Poller, *client.PollerClient) {
+// newPollerAPI returns a poller and its control API.
+func newPollerAPI(t *testing.T) (*poller.Poller, http.Handler) {
 	t.Helper()
 
 	cfg := &config.Config{Global: config.GlobalConfig{DefaultPollInterval: 60, SNMPTimeout: 1}}
@@ -41,7 +41,15 @@ func startPoller(t *testing.T) (*poller.Poller, *client.PollerClient) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/poller/devices", handler.HandleRegisterDevice)
 	mux.HandleFunc(pollerDevicePath, pollerDeviceHandler(handler))
-	server := httptest.NewServer(mux)
+	return poll, mux
+}
+
+// startPoller serves the poller's control API and returns the poller and the web UI's client for it.
+func startPoller(t *testing.T) (*poller.Poller, *client.PollerClient) {
+	t.Helper()
+
+	poll, handler := newPollerAPI(t)
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return poll, client.NewPollerClient(server.URL, 5*time.Second)
 }
@@ -130,6 +138,48 @@ func TestAnEmptyDeviceNameReachesNoDevice(t *testing.T) {
 	}
 	if got := intervals(poll); len(got) != 1 {
 		t.Errorf("polled = %v, want only the registered device", got)
+	}
+}
+
+// TestAWriteToAStatusPathReachesNoDevice: neither an update nor a removal sent to a status path touches the device in it.
+func TestAWriteToAStatusPathReachesNoDevice(t *testing.T) {
+	t.Parallel()
+
+	access := testsupport.PollableAccess()
+	body, err := json.Marshal(client.PollerDeviceRequest{
+		Address: "127.0.0.1:9", SNMPVersion: access.SNMPVersion, Community: access.Community,
+		Username: access.Username, AuthProtocol: access.AuthProtocol, AuthPassword: access.AuthPassword,
+		PrivProtocol: access.PrivProtocol, PrivPassword: access.PrivPassword, PollInterval: 120,
+	})
+	if err != nil {
+		t.Fatalf("encode device: %v", err)
+	}
+	poll, handler := newPollerAPI(t)
+	write := func(method, path string) int {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(string(body))))
+		return rec.Code
+	}
+
+	// The body is one the poller accepts, so only the path can refuse the writes below.
+	if code := write(http.MethodPut, "/api/poller/devices/core"); code != http.StatusOK {
+		t.Fatalf("PUT of the device = %d, want 200", code)
+	}
+	before := poll.GetWorkerStatus()["core"].Device
+
+	for path, want := range map[string]int{
+		"/api/poller/devices/core/status":  http.StatusMethodNotAllowed,
+		"/api/poller/devices/core/status/": http.StatusBadRequest,
+	} {
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			if code := write(method, path); code != want {
+				t.Errorf("%s %s = %d, want %d", method, path, code, want)
+			}
+			polled := poll.GetWorkerStatus()
+			if len(polled) != 1 || polled["core"].Device != before {
+				t.Errorf("%s %s changed the polled devices to %v", method, path, slices.Collect(maps.Keys(polled)))
+			}
+		}
 	}
 }
 
