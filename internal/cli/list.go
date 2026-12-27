@@ -41,7 +41,7 @@ type listFilter[T any] struct {
 	limit  int
 	offset int
 
-	// paged marks a listing the server narrows: --offset is offered, flags become query parameters and matches is nil.
+	// paged marks a listing the server narrows: --offset is offered and the flags become query parameters.
 	paged bool
 
 	// noun names what is being listed, in the plural and in the words the
@@ -58,6 +58,7 @@ type listFilter[T any] struct {
 	defaultLimit int
 
 	// matches reports whether item contains the lowercased needle, using internal/mib/search where the API does.
+	// On a paged listing it is the local fallback for a server that sends no page block.
 	matches func(item T, needle string) bool
 }
 

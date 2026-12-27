@@ -64,7 +64,7 @@ func TestHandleGetPollerConfig(t *testing.T) {
 				device := &storage.Device{
 					Name:        "test-device",
 					Address:     "203.0.113.1",
-					SNMPVersion: "v2c",
+					SNMPVersion: pollableVersionV,
 					Community:   "public",
 					Port:        161,
 				}
@@ -83,7 +83,7 @@ func TestHandleGetPollerConfig(t *testing.T) {
 				if resp.Devices[0].Address != "203.0.113.1" {
 					t.Errorf("expected address '203.0.113.1', got '%s'", resp.Devices[0].Address)
 				}
-				if resp.Devices[0].SNMPVersion != "v2c" {
+				if resp.Devices[0].SNMPVersion != pollableVersionV {
 					t.Errorf("expected SNMP version 'v2c', got '%s'", resp.Devices[0].SNMPVersion)
 				}
 				if resp.Devices[0].Community != "public" {
@@ -112,7 +112,7 @@ func TestHandleGetPollerConfig(t *testing.T) {
 				device := &storage.Device{
 					Name:        "router-01",
 					Address:     "198.51.100.11",
-					SNMPVersion: "v2c",
+					SNMPVersion: pollableVersionV,
 					Community:   "public",
 					Port:        161,
 				}
@@ -189,7 +189,7 @@ func TestHandleGetPollerConfig(t *testing.T) {
 				device1 := &storage.Device{
 					Name:        "router-01",
 					Address:     "203.0.113.1",
-					SNMPVersion: "v2c",
+					SNMPVersion: pollableVersionV,
 					Community:   "public",
 					Port:        161,
 				}
@@ -295,7 +295,7 @@ func TestHandleGetPollerConfig(t *testing.T) {
 				device := &storage.Device{
 					Name:        "router-01",
 					Address:     "203.0.113.1",
-					SNMPVersion: "v2c",
+					SNMPVersion: pollableVersionV,
 					Community:   "public",
 					Port:        161,
 				}
@@ -420,7 +420,7 @@ func TestBuildPollerDeviceConfig(t *testing.T) {
 	device := &storage.Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "v2c",
+		SNMPVersion: pollableVersionV,
 		Community:   "private",
 		Port:        161,
 	}
@@ -710,7 +710,7 @@ func TestDeviceTagsAreStableAcrossReCreation(t *testing.T) {
 		t.Helper()
 
 		device := &storage.Device{
-			Name: name, Address: "203.0.113.1", SNMPVersion: "v2c",
+			Name: name, Address: "203.0.113.1", SNMPVersion: pollableVersionV,
 			Community: "public", Port: 161,
 		}
 		if createErr := store.CreateDevice(ctx, device); createErr != nil {

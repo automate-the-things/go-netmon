@@ -124,7 +124,7 @@ func TestDeviceCRUD(t *testing.T) {
 	s.pollerClient = poller
 
 	rec := do(t, s, http.MethodPost, "/api/devices",
-		`{"name":"bastion","address":"192.0.2.14","snmp_version":"v2c","community":"public"}`)
+		`{"name":"bastion","address":"192.0.2.14","snmp_version":"`+pollableVersionV+`","community":"public"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201 (body %q)", rec.Code, rec.Body.String())
 	}
@@ -160,7 +160,7 @@ func TestDeviceCRUD(t *testing.T) {
 	}
 
 	rec = do(t, s, http.MethodPut, "/api/devices/"+itoa(created.ID),
-		`{"name":"bastion","address":"192.0.2.99","snmp_version":"v2c","community":"private"}`)
+		`{"name":"bastion","address":"192.0.2.99","snmp_version":"`+pollableVersionV+`","community":"private"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
@@ -193,16 +193,16 @@ func TestDeviceHandlersRejectBadInput(t *testing.T) {
 		wantStatus int
 	}{
 		{"create with a malformed body", http.MethodPost, "/api/devices", "{", http.StatusBadRequest},
-		{"create with no name", http.MethodPost, "/api/devices", `{"address":"192.0.2.4","snmp_version":"v2c"}`, http.StatusBadRequest},
-		{"create with no address", http.MethodPost, "/api/devices", `{"name":"x","snmp_version":"v2c"}`, http.StatusBadRequest},
+		{"create with no name", http.MethodPost, "/api/devices", `{"address":"192.0.2.4","snmp_version":"` + pollableVersionV + `"}`, http.StatusBadRequest},
+		{"create with no address", http.MethodPost, "/api/devices", `{"name":"x","snmp_version":"` + pollableVersionV + `"}`, http.StatusBadRequest},
 		{"create with no SNMP version", http.MethodPost, "/api/devices", `{"name":"x","address":"192.0.2.4"}`, http.StatusBadRequest},
-		{"create under a name in use", http.MethodPost, "/api/devices", `{"name":"bastion","address":"192.0.2.4","snmp_version":"v2c"}`, http.StatusInternalServerError},
+		{"create under a name in use", http.MethodPost, "/api/devices", `{"name":"bastion","address":"192.0.2.4","snmp_version":"` + pollableVersionV + `"}`, http.StatusInternalServerError},
 		{"get an unknown ID", http.MethodGet, "/api/devices/4242", "", http.StatusNotFound},
 		{"update with a malformed body", http.MethodPut, "/api/devices/" + itoa(device), "{", http.StatusBadRequest},
-		{"update with no name", http.MethodPut, "/api/devices/" + itoa(device), `{"address":"192.0.2.4","snmp_version":"v2c"}`, http.StatusBadRequest},
-		{"update with no address", http.MethodPut, "/api/devices/" + itoa(device), `{"name":"x","snmp_version":"v2c"}`, http.StatusBadRequest},
+		{"update with no name", http.MethodPut, "/api/devices/" + itoa(device), `{"address":"192.0.2.4","snmp_version":"` + pollableVersionV + `"}`, http.StatusBadRequest},
+		{"update with no address", http.MethodPut, "/api/devices/" + itoa(device), `{"name":"x","snmp_version":"` + pollableVersionV + `"}`, http.StatusBadRequest},
 		{"update with no SNMP version", http.MethodPut, "/api/devices/" + itoa(device), `{"name":"x","address":"192.0.2.4"}`, http.StatusBadRequest},
-		{"update an unknown ID", http.MethodPut, "/api/devices/4242", `{"name":"x","address":"192.0.2.4","snmp_version":"v2c"}`, http.StatusInternalServerError},
+		{"update an unknown ID", http.MethodPut, "/api/devices/4242", `{"name":"x","address":"192.0.2.4","snmp_version":"` + pollableVersionV + `"}`, http.StatusInternalServerError},
 		{"delete an unknown ID", http.MethodDelete, "/api/devices/4242", "", http.StatusInternalServerError},
 		{"assign a MIB with a malformed body", http.MethodPost, "/api/devices/" + itoa(device) + "/mibs", "{", http.StatusBadRequest},
 		{"assign a MIB with no mib_id", http.MethodPost, "/api/devices/" + itoa(device) + "/mibs", `{}`, http.StatusBadRequest},
@@ -323,7 +323,7 @@ func TestPollerFailuresDoNotUndoADurableChange(t *testing.T) {
 	s.pollerClient = &recordingPoller{err: errors.New("poller is down")}
 
 	rec := do(t, s, http.MethodPost, "/api/devices",
-		`{"name":"bastion","address":"192.0.2.14","snmp_version":"v2c"}`)
+		`{"name":"bastion","address":"192.0.2.14","snmp_version":"`+pollableVersionV+`"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201 despite the poller being down", rec.Code)
 	}
@@ -334,7 +334,7 @@ func TestPollerFailuresDoNotUndoADurableChange(t *testing.T) {
 	}
 
 	rec = do(t, s, http.MethodPut, "/api/devices/"+itoa(created.ID),
-		`{"name":"bastion","address":"192.0.2.15","snmp_version":"v2c"}`)
+		`{"name":"bastion","address":"192.0.2.15","snmp_version":"`+pollableVersionV+`"}`)
 	if rec.Code != http.StatusOK {
 		t.Errorf("update status = %d, want 200 despite the poller being down", rec.Code)
 	}
@@ -346,7 +346,7 @@ func TestDeviceWritesWithoutAPoller(t *testing.T) {
 	s.pollerClient = nil
 
 	rec := do(t, s, http.MethodPost, "/api/devices",
-		`{"name":"bastion","address":"192.0.2.14","snmp_version":"v2c"}`)
+		`{"name":"bastion","address":"192.0.2.14","snmp_version":"`+pollableVersionV+`"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201 with no poller configured", rec.Code)
 	}

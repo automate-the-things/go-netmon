@@ -124,7 +124,11 @@ if [[ -n "$units_changed" ]]; then
 fi
 
 for u in "${units[@]}"; do
-    systemctl enable "$u" >/dev/null 2>&1
+    if ! enable_output="$(systemctl enable "$u" 2>&1)"; then
+        printf '%s\n' "$enable_output" >&2
+        echo "cannot enable $u; no service was started" >&2
+        exit 1
+    fi
 done
 log "units enabled: ${units[*]}"
 

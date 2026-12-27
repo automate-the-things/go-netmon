@@ -165,7 +165,7 @@ func (e *Env) setMIBsEnabled(
 	mibRefs []string,
 	enabled, yes bool,
 ) error {
-	ctx, cancel := context.WithTimeout(context.Background(), e.Opts.Timeout)
+	ctx, cancel := withTimeout(context.Background(), e.Opts.Timeout)
 	defer cancel()
 
 	api, err := e.Client()
@@ -253,12 +253,8 @@ func (e *Env) previewSeriesCost(
 
 // formatSeriesCost renders one cost preview line; a confirmed count has no tilde.
 func formatSeriesCost(ref string, estimate *client.MIBSeriesEstimate) string {
-	approx := "~"
-	if estimate.Exact {
-		approx = ""
-	}
-	return fmt.Sprintf("%s: %s%d series (%s)",
-		firstNonEmpty(estimate.MIB, ref), approx, estimate.Series, estimate.Explanation)
+	return fmt.Sprintf("%s: %s series (%s)",
+		firstNonEmpty(estimate.MIB, ref), seriesCount(estimate), estimate.Explanation)
 }
 
 func newMIBFilterCommand(env *Env, scope assignmentScope) *cobra.Command {
@@ -314,7 +310,7 @@ func (e *Env) setMIBFilters(
 	flags client.MIBAssignment,
 	clearFilters bool,
 ) error {
-	ctx, cancel := context.WithTimeout(context.Background(), e.Opts.Timeout)
+	ctx, cancel := withTimeout(context.Background(), e.Opts.Timeout)
 	defer cancel()
 
 	api, err := e.Client()
@@ -445,15 +441,10 @@ func newMIBCostCommand(env *Env, scope assignmentScope) *cobra.Command {
 
 // renderSeriesEstimate prints a cost estimate and the reasoning behind it.
 func renderSeriesEstimate(out io.Writer, e *client.MIBSeriesEstimate) error {
-	series := strconv.Itoa(e.Series)
-	if !e.Exact {
-		series = "~" + series
-	}
-
 	err := keyValues(out,
 		[2]string{"MIB", e.MIB},
 		[2]string{"Device", e.Device},
-		[2]string{"Series", series},
+		[2]string{"Series", seriesCount(e)},
 		[2]string{"Exact", yesNo(e.Exact)},
 		[2]string{"Pollable scalars", strconv.Itoa(e.Scalars)},
 		[2]string{"Pollable columns", strconv.Itoa(e.Columns)},

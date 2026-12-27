@@ -156,11 +156,11 @@ func (e *Env) monitorDevice(
 	}
 
 	if e.Opts.JSON {
-		return writeJSON(out, map[string]any{
+		return writeJSON(out, lookupErrors(map[string]any{
 			"device": device,
 			"status": status,
 			"series": values,
-		})
+		}, map[string]error{"status": statusErr}))
 	}
 	if err := renderMonitorHeader(out, device, status, statusErr); err != nil {
 		return err

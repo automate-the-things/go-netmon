@@ -294,7 +294,11 @@ class MonitoringApp {
 
         if (alarms.length === 0) {
             let empty;
-            if (state.unevaluated > 0) {
+            if (state.unevaluated > 0 && state.unevaluated < state.configured) {
+                empty = `${state.unevaluated} of ${state.configured} rules could not be ` +
+                    'evaluated, so this is not an all-clear. Check the expressions of those ' +
+                    'rules, and that Prometheus is answering.';
+            } else if (state.unevaluated > 0) {
                 empty = 'None of the rules could be evaluated, so this is not an ' +
                     'all-clear. Check that Prometheus is answering.';
             } else if (state.configured === 0) {

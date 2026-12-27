@@ -17,11 +17,12 @@ are clients of its API.
 | Every per-assignment rule: `enabled`, include and exclude filters, `max_oids` | Grafana dashboards, which are generated |
 | The MIB source files the document lists | `config.yaml` and `prometheus.yml` |
 
-**An import erases stored SNMPv3 credentials.** The document has no field for
-them, and an import rewrites every device it names from the document. A v3 device
-that existed before the import loses its user name and passwords. The plan does
-not show this, and the safety export does not hold them. See
-[after an import](user.md#after-an-import-re-enter-snmpv3-credentials).
+**An import keeps stored SNMPv3 credentials.** The document has no field for them,
+so an import carries them over from the stored device of the same name. A v3
+device that is new to the store arrives without them. A device that the document
+moves from v3 to v1 or v2c loses them, as it does when it is edited in the web UI.
+The plan shows neither case, and the safety export does not hold them. See
+[after an import](user.md#after-an-import-snmpv3-credentials-of-new-devices).
 
 An export holds SNMP community strings in clear text. The CLI writes it mode
 0600.

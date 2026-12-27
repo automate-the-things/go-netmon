@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -75,6 +76,53 @@ func TestAQuietFleetIsAnEmptyListAndNotANull(t *testing.T) {
 
 	if body := rec.Body.String(); !strings.Contains(body, `"alarms":[]`) {
 		t.Errorf("body = %q, want an empty array rather than null", body)
+	}
+}
+
+// TestTheBellReportsRulesThatCouldNotBeEvaluated checks "unevaluated" counts the failed rules, and is absent when none failed.
+func TestTheBellReportsRulesThatCouldNotBeEvaluated(t *testing.T) {
+	failing := false
+	s := newTestServer(t)
+	s.alarms = alarm.New(func(_ context.Context, expr string) ([]alarm.Sample, error) {
+		if failing && expr == "unreachable" {
+			return nil, errors.New("prometheus is unwell")
+		}
+		if expr == "unreachable" {
+			return []alarm.Sample{{Labels: map[string]string{"device": "core-02"}, Value: 1}}, nil
+		}
+		return nil, nil
+	}, []alarm.Rule{
+		{Name: "DeviceUnreachable", Expr: "unreachable", Severity: alarm.SeverityCritical},
+		{Name: "Quiet", Expr: "nothing", Severity: alarm.SeverityWarning},
+	}, nil)
+
+	s.alarms.EvaluateOnce(context.Background())
+	rec := do(t, s, http.MethodGet, "/api/alarms", "")
+	if body := rec.Body.String(); strings.Contains(body, "unevaluated") {
+		t.Errorf("body = %q, want no unevaluated field while every rule answers", body)
+	}
+
+	failing = true
+	s.alarms.EvaluateOnce(context.Background())
+	rec = do(t, s, http.MethodGet, "/api/alarms", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+
+	// Decoded by its wire name, which is what the browser reads.
+	var got struct {
+		Count       int `json:"count"`
+		Configured  int `json:"configured"`
+		Unevaluated int `json:"unevaluated"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding the bell: %v (body %q)", err, rec.Body.String())
+	}
+	if got.Unevaluated != 1 || got.Configured != 2 {
+		t.Errorf("unevaluated = %d of %d, want 1 of 2", got.Unevaluated, got.Configured)
+	}
+	if got.Count != 1 {
+		t.Errorf("count = %d, want 1: the failed rule keeps the alarm it had raised", got.Count)
 	}
 }
 
