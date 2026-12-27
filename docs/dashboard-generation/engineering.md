@@ -91,7 +91,8 @@ to give bits per second.
 - The tags are `snmp`, `mib` and the module.
 - `device` and `interface` are variables that take several values or **All**.
   `interface` exists only when the module has table columns.
-- Panels are 12 wide and 8 high, scalars first. The order of tables is not fixed.
+- Panels are 12 wide and 8 high, scalars first. Tables come in
+  the order of their names.
 - The range is the last 6 hours, refreshed every 30 seconds.
 - Units come from the object's UNITS clause, and otherwise from its name.
 

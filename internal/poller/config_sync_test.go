@@ -290,6 +290,56 @@ func TestPollerConfigResponse_ToConfig(t *testing.T) {
 	}
 }
 
+// TestToConfigDevice_StoredSNMPVersions follows every version spelling the web
+// UI can store to the one the poller's configuration accepts. An empty or
+// unknown version names none, so it stays as it is and is refused.
+func TestToConfigDevice_StoredSNMPVersions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		stored  string
+		want    string
+		refused bool
+	}{
+		{stored: "1", want: "1"},
+		{stored: "2c", want: "2c"},
+		{stored: "3", want: "3"},
+		{stored: "v1", want: "1"},
+		{stored: "v2c", want: "2c"},
+		{stored: "v3", want: "3"},
+		{stored: "", want: "", refused: true},
+		{stored: "v4", want: "v4", refused: true},
+	}
+	for _, tt := range tests {
+		t.Run("stored="+tt.stored, func(t *testing.T) {
+			t.Parallel()
+
+			device := DeviceConfig{
+				Name:         "router1",
+				Address:      "198.51.100.101:161",
+				SNMPVersion:  tt.stored,
+				Community:    "public",
+				Username:     "monitor",
+				PollInterval: 30,
+			}.toConfigDevice()
+			if device.SNMPVersion != tt.want {
+				t.Errorf("version = %q, want %q", device.SNMPVersion, tt.want)
+			}
+
+			// A FIPS build refuses some accepted versions by policy, which is
+			// another error type than the one for a version it does not know.
+			err := device.Validate()
+			var invalid *config.ValidationError
+			if got := errors.As(err, &invalid); got != tt.refused {
+				t.Fatalf("Validate() = %v, want a validation error: %t", err, tt.refused)
+			}
+			if tt.refused && invalid.Field != "snmp_version" {
+				t.Errorf("refused field = %q, want snmp_version", invalid.Field)
+			}
+		})
+	}
+}
+
 func TestApplyConfiguration_Success(t *testing.T) {
 	// Create test config
 	cfg := &config.Config{
