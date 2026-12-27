@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -201,7 +201,7 @@ func warnUnreadable(kind string, keys []string) {
 	if len(keys) == 0 {
 		return
 	}
-	log.Printf("Warning: left out %d %s records that cannot be decoded: %q", len(keys), kind, keys)
+	slog.Warn("Left out records that cannot be decoded", "kind", kind, "count", len(keys), "keys", keys)
 }
 
 // UpdateDevice updates an existing device
