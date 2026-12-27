@@ -113,7 +113,7 @@ func (s *Storage) UpdateDeviceProfile(ctx context.Context, p *DeviceProfile) err
 	key := []byte(PrefixProfile + formatID(p.ID))
 	var existing DeviceProfile
 	if err := s.getJSON(key, &existing); err != nil {
-		return errDeviceProfileNotFound
+		return recordError(err, errDeviceProfileNotFound, "failed to get device profile")
 	}
 
 	// If name changed, update name index
@@ -160,7 +160,7 @@ func (s *Storage) DeleteDeviceProfile(ctx context.Context, id int64) error {
 	key := []byte(PrefixProfile + formatID(id))
 	var p DeviceProfile
 	if err := s.getJSON(key, &p); err != nil {
-		return errDeviceProfileNotFound
+		return recordError(err, errDeviceProfileNotFound, "failed to get device profile")
 	}
 
 	// Find every assignment before deleting anything, so that a failed read
