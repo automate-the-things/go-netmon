@@ -118,6 +118,9 @@ func TestCycleCountsAnyReplyAsReachable(t *testing.T) {
 		{"the operation succeeded", nil},
 		{"the agent refused the request", &snmp.ResponseError{Status: gosnmp.NoSuchName, Count: 4}},
 		{"the agent could not fit a varbind in a response", &snmp.TooBigError{Count: 1, OID: "1.3.6.1.2.1.1.1.0"}},
+		{"a GET lost its route after the agent answered tooBig", &snmp.GetError{
+			Count: 12, Answered: true, Err: syscall.EHOSTUNREACH,
+		}},
 		{"a table broke off part-way through", &snmp.WalkError{
 			Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Received: 12, Err: errors.New("request timeout (after 3 retries)"),
 		}},

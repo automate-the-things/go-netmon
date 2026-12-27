@@ -11,6 +11,7 @@
 - **snmp-polling**: A device removed while its first poll is starting, and then added again under the same name, is polled at its new address with its new credentials instead of the old ones. ([#36](../../issues/36))
 - **snmp-polling**: A device with "timeout" in its name is no longer reported as unreachable when the poller fails to open its credentials. ([#36](../../issues/36))
 - **snmp-polling**: A device that the network cannot reach, for example with `no route to host`, is now reported as unreachable and polled less often. It was reported as a failed poll and polled at its normal interval. ([#36](../../issues/36))
+- **snmp-polling**: A device that answers a GET with `tooBig` and then stops answering the smaller requests is no longer reported as unreachable in that poll. ([#36](../../issues/36))
 
 ### Security
 
