@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,6 +118,65 @@ func TestTheStackIsRestartedEvenWhenTheBackupFails(t *testing.T) {
 	if len(after) != len(before) {
 		t.Errorf("after a failed backup %d services are running, want the %d that were: "+
 			"a backup that fails must not leave the stack stopped", len(after), len(before))
+	}
+}
+
+// partialStart is a runtime whose start brings up one service and then fails.
+type partialStart struct {
+	backup.Docker
+}
+
+func (p *partialStart) StartServices(ctx context.Context, services []string) error {
+	if err := p.Docker.StartServices(ctx, services[:1]); err != nil {
+		return err
+	}
+	return errRuntimeGone
+}
+
+func TestACompleteBackupWhoseServicesStayDownIsAnError(t *testing.T) {
+	h := newHarness(t)
+	before := h.engine.Running()
+
+	_, err := h.newService(backup.Config{Docker: &partialStart{Docker: h.engine}}).
+		Backup(context.Background(), backup.Options{Name: "stays-down"})
+	var down *backup.NotRestartedError
+	if !errors.As(err, &down) {
+		t.Fatalf("Backup error = %T (%v), want *backup.NotRestartedError", err, err)
+	}
+	if !errors.Is(err, errRuntimeGone) {
+		t.Errorf("Backup error = %v, want it to wrap the start failure", err)
+	}
+	if !slices.Equal(down.Services, before[1:]) {
+		t.Errorf("services reported down = %v, want %v", down.Services, before[1:])
+	}
+	for _, want := range append([]string{"backup is complete", down.Dir}, before[1:]...) {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+
+	archive, err := h.svc.Verify(down.Dir)
+	if err != nil {
+		t.Fatalf("the backup reported as complete does not verify: %v", err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Errorf("close the archive: %v", err)
+	}
+}
+
+// The safety backup is complete and the restore starts the whole stack at its
+// end, so a restart that fails in between does not stop the restore.
+func TestARestoreContinuesWhenOnlyTheSafetyBackupsRestartFailed(t *testing.T) {
+	f := newRestoreFixture(t)
+	svc := f.newService(backup.Config{Docker: &partialStart{Docker: f.engine}})
+
+	result, err := svc.Restore(context.Background(),
+		backup.RestoreOptions{From: f.dir, Apply: true, AllowTreeOverwrite: true})
+	if err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if want := safetyDir(t, f.harness); result.SafetyBackup != want {
+		t.Errorf("safety backup = %q, want %q", result.SafetyBackup, want)
 	}
 }
 

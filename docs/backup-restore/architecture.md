@@ -10,8 +10,10 @@ copies the volumes, and starts the services that were running. It starts them
 again on every exit path, also after an error or an interruption, unless
 `--keep-stopped` is given. Downtime is the length of the copy.
 
-A start that fails is a warning, `could not start services again`, and does not
-change the exit status. Start the services by hand then.
+When services do not start again, the backup is still completed. The command
+then exits with status 1, and its error says that the backup is complete and
+names the services that are down. Start them by hand. The safety backup of a
+restore only warns, `could not start services again`, and the restore continues.
 
 There is no hot mode. A live copy of a Pebble store or of a Prometheus TSDB can
 be corrupt without showing it. Stopping the whole project also gives one

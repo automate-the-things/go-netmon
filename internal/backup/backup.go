@@ -49,6 +49,23 @@ type Result struct {
 	Downtime time.Duration
 }
 
+// NotRestartedError reports a backup that is complete although services it
+// stopped did not start again.
+type NotRestartedError struct {
+	// Dir is the complete backup.
+	Dir string
+	// Services are the ones that are down.
+	Services []string
+	Err      error
+}
+
+func (e *NotRestartedError) Error() string {
+	return "backup: the backup is complete: " + e.Dir + "; but these services did not start again and are down: " +
+		strings.Join(e.Services, ", ") + ": " + e.Err.Error()
+}
+
+func (e *NotRestartedError) Unwrap() error { return e.Err }
+
 // backupPlan is the resolved, checked shape of a backup, computed before
 // anything is created or stopped.
 type backupPlan struct {
@@ -72,6 +89,8 @@ type volumeTarget struct {
 // Everything that can fail is proved first: the compose project's ownership,
 // every volume's label, and the MIB source tree's location and contents, so a
 // problem never takes the stack down for nothing.
+//
+// A NotRestartedError means that the backup is complete but services are down.
 func (s *Service) Backup(ctx context.Context, opts Options) (*Result, error) {
 	plan, err := s.planBackup(ctx, opts)
 	if err != nil {
@@ -103,7 +122,7 @@ func (s *Service) Backup(ctx context.Context, opts Options) (*Result, error) {
 	// the stack is still up — before runBackup stops anything.
 	logical := s.exportLogical(ctx, dst)
 
-	manifest, downtime, err := s.runBackup(ctx, plan, dst, opts.KeepStopped)
+	manifest, downtime, notRestarted, err := s.runBackup(ctx, plan, dst, opts.KeepStopped)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +151,9 @@ func (s *Service) Backup(ctx context.Context, opts Options) (*Result, error) {
 	s.info("  total size:  %s", humanBytes(total))
 	s.rule()
 
+	if notRestarted != nil {
+		return nil, notRestarted
+	}
 	return &Result{Dir: plan.dir, Manifest: manifest, Downtime: downtime}, nil
 }
 
@@ -205,12 +227,14 @@ func (s *Service) planBackup(ctx context.Context, opts Options) (*backupPlan, er
 }
 
 // runBackup does the stopped-window work and restores the running services on every exit path.
-func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, keepStopped bool) (*Manifest, time.Duration, error) {
+// The NotRestartedError is set when the copy succeeded but services stayed down.
+func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, keepStopped bool) (*Manifest, time.Duration, *NotRestartedError, error) {
 	running, err := s.cfg.Docker.RunningServices(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 
+	var notRestarted *NotRestartedError
 	restarted := false
 	restart := func() {
 		if restarted {
@@ -232,6 +256,9 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 		defer cancel()
 		if startServicesErr := s.cfg.Docker.StartServices(restartCtx, running); startServicesErr != nil {
 			s.warn("could not start services again: %v", startServicesErr)
+			if down := s.servicesDown(ctx, running); len(down) > 0 {
+				notRestarted = &NotRestartedError{Dir: plan.dir, Services: down, Err: startServicesErr}
+			}
 		}
 	}
 	// Registered before the stop, which can fail with some services already down.
@@ -241,7 +268,7 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 	if len(running) > 0 {
 		s.info("stopping services for a consistent copy: %s", strings.Join(running, ", "))
 		if stopServicesErr := s.cfg.Docker.StopServices(ctx, running); stopServicesErr != nil {
-			return nil, 0, stopServicesErr
+			return nil, 0, nil, stopServicesErr
 		}
 	} else {
 		s.info("no running services; copying data as it is")
@@ -251,13 +278,32 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 	restart()
 	downtime := s.cfg.Now().Sub(stopped)
 	if err != nil {
-		return nil, downtime, err
+		return nil, downtime, nil, err
 	}
 
 	if fillManifestErr := s.fillManifest(ctx, manifest); fillManifestErr != nil {
-		return nil, downtime, fillManifestErr
+		return nil, downtime, nil, fillManifestErr
 	}
-	return manifest, downtime, nil
+	return manifest, downtime, notRestarted, nil
+}
+
+// servicesDown lists which of the wanted services do not run after a failed
+// start: all of them when the runtime does not answer.
+func (s *Service) servicesDown(ctx context.Context, wanted []string) []string {
+	// Detached like the start itself, whose own time may be used up.
+	queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	running, err := s.cfg.Docker.RunningServices(queryCtx)
+	if err != nil {
+		return wanted
+	}
+	var down []string
+	for _, name := range wanted {
+		if !slices.Contains(running, name) {
+			down = append(down, name)
+		}
+	}
+	return down
 }
 
 // copyAll writes every member of the backup while the stack is stopped.

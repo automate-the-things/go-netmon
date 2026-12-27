@@ -23,8 +23,9 @@ An archive holds SNMP credentials in clear text, and its files are world
 readable. Restrict the directory that holds it.
 
 **A backup stops the stack** for as long as the copy takes, and starts the
-services that were running again. If it warns `could not start services again`,
-start them by hand: `docker compose -p go-netmon -f docker-compose.yml up -d`.
+services that were running again. If they do not start, the command exits with
+status 1 and names the services that are down; the backup is complete. Start
+them by hand: `docker compose -p go-netmon -f docker-compose.yml up -d`.
 
 ## What is backed up
 
