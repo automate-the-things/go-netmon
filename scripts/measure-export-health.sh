@@ -149,14 +149,17 @@ judge() {
         ok=0
         observed="absent (this build does not publish it)"
         ;;
-    appeared*) ok=1 ;;
+    appeared*)
+        # No baseline to judge against, but matching an absent counter is still no match.
+        [ "$rule" = "matches:$ABSENT" ] || ok=1
+        ;;
     *)
         case "$rule" in
         zero) awk -v v="$observed" 'BEGIN { exit !(v == 0) }' && ok=1 ;;
         non-negative) awk -v v="$observed" 'BEGIN { exit !(v >= 0) }' && ok=1 ;;
         matches:*)
             local other="${rule#matches:}"
-            [ "$other" = "$ABSENT" ] || awk -v a="$observed" -v b="$other" 'BEGIN { exit !(a == b) }' && ok=1
+            [ "$other" != "$ABSENT" ] && awk -v a="$observed" -v b="$other" 'BEGIN { exit !(a == b) }' && ok=1
             ;;
         esac
         ;;
