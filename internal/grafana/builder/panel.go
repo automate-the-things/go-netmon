@@ -17,7 +17,6 @@ const (
 	PanelTypeStat       PanelType = "stat"
 	PanelTypeGauge      PanelType = "gauge"
 	PanelTypeTable      PanelType = "table"
-	PanelTypeHeatmap    PanelType = "heatmap"
 )
 
 // PanelGenerator generates Grafana panels from MIB metadata
@@ -545,14 +544,4 @@ func (pg *PanelGenerator) isLikelyCounter(oid *mib.OIDMetadata) bool {
 		strings.Contains(name, "drop") ||
 		strings.Contains(name, "collision") ||
 		strings.Contains(name, "frame")
-}
-
-// ResetPanelID resets the panel ID counter (useful for testing)
-func (pg *PanelGenerator) ResetPanelID() {
-	pg.nextPanelID = 1
-}
-
-// GetNextPanelID returns the next panel ID without incrementing
-func (pg *PanelGenerator) GetNextPanelID() int {
-	return pg.nextPanelID
 }
