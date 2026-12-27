@@ -18,12 +18,6 @@ type DeviceProfile struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// DeviceProfileWithMIBs represents a profile with its associated MIBs
-type DeviceProfileWithMIBs struct {
-	DeviceProfile
-	MIBs []MIB `json:"mibs"`
-}
-
 // CreateDeviceProfile creates a new device profile
 func (s *Storage) CreateDeviceProfile(ctx context.Context, p *DeviceProfile) error {
 	s.mu.Lock()
@@ -77,36 +71,6 @@ func (s *Storage) GetDeviceProfile(ctx context.Context, id int64) (*DeviceProfil
 	}
 
 	return &p, nil
-}
-
-// GetDeviceProfileByName retrieves a device profile by name
-func (s *Storage) GetDeviceProfileByName(ctx context.Context, name string) (*DeviceProfile, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	// Lookup ID by name
-	nameKey := []byte(PrefixNameIndex + "profile:" + name)
-	idData, closer, err := s.db.Get(nameKey)
-	if err == pebble.ErrNotFound {
-		return nil, fmt.Errorf("device profile not found")
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get profile name index: %w", err)
-	}
-	// closer only unpins the value, which has already been copied out.
-	defer func() { _ = closer.Close() }()
-
-	idStr := string(idData)
-	id, err := parseID(idStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse profile ID: %w", err)
-	}
-
-	// Get profile by ID (release lock first to avoid deadlock)
-	s.mu.RUnlock()
-	profile, err := s.GetDeviceProfile(ctx, id)
-	s.mu.RLock()
-	return profile, err
 }
 
 // ListDeviceProfiles returns all device profiles

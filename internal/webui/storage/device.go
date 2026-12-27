@@ -63,13 +63,6 @@ type Device struct {
 	PrivPassword string `json:"priv_password,omitempty"`
 }
 
-// DeviceWithMIBs represents a device with its associated MIBs
-type DeviceWithMIBs struct {
-	Device
-	MIBs     []MIB   `json:"mibs"`
-	Profiles []int64 `json:"profiles"`
-}
-
 // CreateDevice creates a new device
 func (s *Storage) CreateDevice(ctx context.Context, d *Device) error {
 	s.mu.Lock()

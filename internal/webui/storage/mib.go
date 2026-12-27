@@ -205,53 +205,6 @@ func (s *Storage) ListMIBs(ctx context.Context) ([]MIB, error) {
 	return mibs, nil
 }
 
-// UpdateMIB updates an existing MIB
-func (s *Storage) UpdateMIB(ctx context.Context, m *MIB) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Check if MIB exists
-	key := []byte(PrefixMIB + formatID(m.ID))
-	var existing MIB
-	if err := s.getJSON(key, &existing); err != nil {
-		return fmt.Errorf("MIB not found")
-	}
-
-	// If name changed, update name index
-	if existing.Name != m.Name {
-		// Check if new name already exists
-		nameKey := []byte(PrefixNameIndex + "mib:" + m.Name)
-		exists, err := s.keyExists(nameKey)
-		if err != nil {
-			return fmt.Errorf("failed to check MIB name: %w", err)
-		}
-		if exists {
-			return fmt.Errorf("MIB with name %s already exists", m.Name)
-		}
-
-		// Delete old name index
-		oldNameKey := []byte(PrefixNameIndex + "mib:" + existing.Name)
-		if err := s.deleteKey(oldNameKey); err != nil {
-			return fmt.Errorf("failed to delete old name index: %w", err)
-		}
-
-		// Store new name index
-		if err := s.db.Set(nameKey, []byte(formatID(m.ID)), pebble.Sync); err != nil {
-			return fmt.Errorf("failed to store new name index: %w", err)
-		}
-	}
-
-	// Keep original import time
-	m.ImportedAt = existing.ImportedAt
-
-	// Update MIB
-	if err := s.storeJSON(key, m); err != nil {
-		return fmt.Errorf("failed to update MIB: %w", err)
-	}
-
-	return nil
-}
-
 // ReplaceMIBContent refreshes a stored module's parsed metadata in place and
 // returns the resulting record.
 //
