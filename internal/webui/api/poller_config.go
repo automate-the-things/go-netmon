@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
-	mibStorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
 
@@ -64,32 +63,6 @@ type PollerMIBConfig struct {
 	Name    string   `json:"name"`
 	Enabled bool     `json:"enabled"`
 	OIDs    []string `json:"oids,omitempty"`
-}
-
-// DeviceConfig represents a device with its MIBs for legacy compatibility
-type DeviceConfig struct {
-	ID          int64       `json:"id"`
-	Name        string      `json:"name"`
-	Address     string      `json:"address"`
-	SNMPVersion string      `json:"snmp_version"`
-	Community   string      `json:"community,omitempty"`
-	Port        int         `json:"port"`
-	MIBs        []MIBConfig `json:"mibs"`
-}
-
-// MIBConfig represents a MIB with its pollable objects
-type MIBConfig struct {
-	ID      int64       `json:"id"`
-	Name    string      `json:"name"`
-	Objects []MIBObject `json:"objects"`
-}
-
-// MIBObjectConfig represents a pollable MIB object
-type MIBObjectConfig struct {
-	Name     string `json:"name"`
-	OID      string `json:"oid"`
-	Type     string `json:"type"`
-	Pollable bool   `json:"pollable"`
 }
 
 // handleGetPollerConfig returns the complete poller configuration
@@ -157,9 +130,8 @@ func (s *Server) buildPollerDeviceConfig(ctx context.Context, device *storage.De
 		return nil, fmt.Errorf("failed to get device profiles: %w", err)
 	}
 
-	// Determine profile name
-	// If device has directly assigned MIBs (not via profile), use empty profile
-	// Otherwise use the first assigned profile name
+	// The first profile's name is sent whenever the device has any profile, even
+	// when MIBs are also assigned to it directly.
 	profileName := ""
 	if len(profiles) > 0 {
 		profileName = profiles[0].Name
@@ -193,36 +165,6 @@ func (s *Server) buildPollerDeviceConfig(ctx context.Context, device *storage.De
 		Modules:       selection.Modules,
 		ModuleFilters: selection.Filters,
 		Tags:          tags,
-	}, nil
-}
-
-// buildMIBConfig constructs the MIB configuration with pollable objects
-func (s *Server) buildMIBConfig(ctx context.Context, mib *storage.MIB) (*MIBConfig, error) {
-	// Get the MIB storage to access OID metadata
-	mibStorageInterface := s.mibLoader.GetStorage()
-	mibStore, ok := mibStorageInterface.(*mibStorage.Storage)
-	if !ok || mibStore == nil {
-		return nil, fmt.Errorf("failed to get MIB storage")
-	}
-
-	// Get this module's pollable OIDs. The store answers per module, so this
-	// does not deserialize every OID of every other MIB.
-	oids, err := mibStore.GetPollableOIDs(mib.Name)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list OIDs: %w", err)
-	}
-
-	objects := make([]MIBObject, 0, len(oids))
-	for _, oid := range oids {
-		object := newMIBObject(oid)
-		object.Pollable = true // Already filtered for pollable
-		objects = append(objects, object)
-	}
-
-	return &MIBConfig{
-		ID:      mib.ID,
-		Name:    mib.Name,
-		Objects: objects,
 	}, nil
 }
 
