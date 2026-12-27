@@ -2,6 +2,8 @@ package backup
 
 import (
 	"io/fs"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -46,7 +48,7 @@ func verifyChecksums(root *Root) error {
 	if err != nil {
 		return err
 	}
-	for _, path := range sortedKeys(listed) {
+	for _, path := range slices.Sorted(maps.Keys(listed)) {
 		sum, _, digestFileErr := digestFile(root, path)
 		if digestFileErr != nil {
 			return digestFileErr
@@ -122,13 +124,4 @@ func archiveFiles(root *Root) ([]string, error) {
 	}
 	sort.Strings(paths)
 	return paths, nil
-}
-
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

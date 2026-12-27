@@ -46,7 +46,8 @@ binary whose `index.html` is missing or empty does not start.
 - `ConfigBackupDir` defaults to a directory beside the record store.
 
 `Start` listens and serves until its context ends, then allows 5 seconds for
-shutdown.
+the running requests to complete. It returns after that, and only then is the
+storage closed.
 
 ## Persistence
 

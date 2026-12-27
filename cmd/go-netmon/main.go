@@ -75,8 +75,13 @@ func logExportLoss(during string, err error) {
 	log.Printf("Error %s: %v", during, err)
 }
 
+// versionBanner is the first line the poller logs: the version it was built from.
+func versionBanner() string {
+	return fmt.Sprintf("go-netmon %s (commit %s, built %s) - SNMP Monitoring Service", version, gitCommit, buildDate)
+}
+
 func main() {
-	log.Printf("go-netmon %s (commit %s, built %s) - SNMP Monitoring Service", version, gitCommit, buildDate)
+	log.Print(versionBanner())
 
 	// Check for WebUI sync mode
 	webuiURL := os.Getenv("WEBUI_URL")
