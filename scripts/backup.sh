@@ -24,14 +24,9 @@ Options:
       --keep-stopped  Do not start the stack again afterwards
   -h, --help          Show this help
 
-Components: config, mibs, webui, poller, metrics, grafana
-
-  config   bind-mounted repository config (config.yaml, prometheus.yml)
-  mibs     MIB source tree bind-mounted read-only into the poller and web UI
-  webui    devices, profiles, MIB assignments, poll intervals, MIB catalog
-  poller   poller MIB metadata store and uploaded MIB files
-  metrics  Prometheus TSDB - all metric history
-  grafana  Grafana database and dashboards
+EOF
+    component_help
+    cat <<'EOF'
 
 Environment:
   NETMON_PROJECT       Compose project name (default: go-netmon)
