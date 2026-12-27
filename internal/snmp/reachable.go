@@ -58,7 +58,8 @@ func TimedOut(err error) bool {
 // selective. An agent that replied is reachable, whatever the reply said:
 //
 //   - a non-zero error status is the agent refusing a request it received;
-//   - tooBig is the agent describing its own response limit;
+//   - tooBig is the agent describing its own response limit, also when a
+//     smaller request sent after it failed;
 //   - a walk that delivered rows before failing had a conversation.
 //
 // Only these count: every attempt timed out, the host actively refused the port
@@ -73,10 +74,13 @@ func Unanswered(err error) bool {
 	var (
 		response *ResponseError
 		tooBig   *TooBigError
+		get      *GetError
 		walk     *WalkError
 	)
 	switch {
 	case errors.As(err, &response), errors.As(err, &tooBig):
+		return false
+	case errors.As(err, &get) && get.Answered:
 		return false
 	case errors.As(err, &walk) && walk.Received > 0:
 		return false
