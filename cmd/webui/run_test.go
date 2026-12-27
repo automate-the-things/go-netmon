@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
+	"github.com/jeremyhahn/go-netmon/internal/logging"
 	"github.com/jeremyhahn/go-netmon/internal/sdnotify"
 )
 
@@ -53,10 +55,31 @@ func (b *syncBuffer) String() string {
 func captureLog(t *testing.T) *syncBuffer {
 	t.Helper()
 	buf := &syncBuffer{}
-	previous := log.Writer()
+	previous, flags, logger := log.Writer(), log.Flags(), slog.Default()
 	log.SetOutput(buf)
-	t.Cleanup(func() { log.SetOutput(previous) })
+	t.Cleanup(func() {
+		// A test that starts run also replaces the default logger.
+		slog.SetDefault(logger)
+		slog.SetLogLoggerLevel(slog.LevelInfo)
+		log.SetOutput(previous)
+		log.SetFlags(flags)
+	})
 	return buf
+}
+
+// startRun loads the configuration and starts run with it, as main does, but
+// with the log lines in logs.
+func startRun(ctx context.Context, t *testing.T, logs io.Writer, notifier *sdnotify.Notifier) <-chan error {
+	t.Helper()
+	cfg, err := loadConfig(addressOverrides())
+	require.NoError(t, err)
+	logger, err := logging.NewWithWriter(cfg.Logging, logs)
+	require.NoError(t, err)
+	logging.SetDefault(logger)
+
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, logger, notifier, time.Now()) }()
+	return done
 }
 
 // writeConfig makes content the configuration file the process loads.
@@ -179,8 +202,7 @@ func TestRunDrainsRequestsBeforeClosingStorage(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, systemd.notifier, time.Now()) }()
+	done := startRun(ctx, t, logs, systemd.notifier)
 	addr := systemd.servingAddress(t)
 
 	type answer struct {
@@ -222,7 +244,7 @@ func TestRunDrainsRequestsBeforeClosingStorage(t *testing.T) {
 // cannot bind. A READY=1 sent before the bind would show here every time, where
 // connecting after a READY=1 would only race it.
 func TestRunReportsReadyOnlyOnceTheListenerIsBound(t *testing.T) {
-	captureLog(t)
+	logs := captureLog(t)
 	upstream := httptest.NewServer(http.NotFoundHandler())
 	defer upstream.Close()
 
@@ -237,8 +259,7 @@ func TestRunReportsReadyOnlyOnceTheListenerIsBound(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, systemd.notifier, time.Now()) }()
+	done := startRun(ctx, t, logs, systemd.notifier)
 
 	// Read the states up to the bind, so the sender never blocks on a full
 	// queue, then whatever was sent after it.
@@ -264,7 +285,7 @@ func TestRunReportsReadyOnlyOnceTheListenerIsBound(t *testing.T) {
 // TestRunAnswersOnceItIsReady is the other half: after READY=1 the reported
 // address answers at the first attempt.
 func TestRunAnswersOnceItIsReady(t *testing.T) {
-	captureLog(t)
+	logs := captureLog(t)
 	upstream := httptest.NewServer(http.NotFoundHandler())
 	defer upstream.Close()
 
@@ -275,8 +296,7 @@ func TestRunAnswersOnceItIsReady(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, systemd.notifier, time.Now()) }()
+	done := startRun(ctx, t, logs, systemd.notifier)
 
 	resp, err := http.Get("http://" + systemd.servingAddress(t) + "/")
 	require.NoError(t, err)
