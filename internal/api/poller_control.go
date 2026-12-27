@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -108,15 +108,15 @@ func (h *PollerControlHandler) HandleRegisterDevice(w http.ResponseWriter, r *ht
 	// Add device to poller
 	ctx := r.Context()
 	if err := h.poller.AddDevice(ctx, device); err != nil {
-		log.Printf("Failed to register device %s: %v", req.Name, err)
+		slog.ErrorContext(ctx, "Failed to register device", "device", req.Name, "error", err)
 		h.respondError(w, registerFailureStatus(err), "failed to register device", err.Error())
 		return
 	}
 
 	h.initializeStatus(device)
 
-	log.Printf("Successfully registered device: %s (address: %s, profile: %s)",
-		device.Name, device.Address, device.Profile)
+	slog.InfoContext(ctx, "Successfully registered device",
+		"device", device.Name, "address", device.Address, "profile", device.Profile)
 
 	// Return the created device
 	resp := h.deviceToResponse(device)
@@ -171,14 +171,14 @@ func (h *PollerControlHandler) HandleUpdateDevice(w http.ResponseWriter, r *http
 
 	// A failed update leaves the old device polled.
 	if err := h.poller.UpdateDevice(r.Context(), device); err != nil {
-		log.Printf("Failed to update device %s: %v", deviceName, err)
+		slog.ErrorContext(r.Context(), "Failed to update device", "device", deviceName, "error", err)
 		h.respondError(w, http.StatusInternalServerError, "failed to update device", err.Error())
 		return
 	}
 
 	h.initializeStatus(device)
 
-	log.Printf("Successfully updated device: %s", deviceName)
+	slog.InfoContext(r.Context(), "Successfully updated device", "device", deviceName)
 
 	// Return the updated device
 	resp := h.deviceToResponse(device)
@@ -201,7 +201,7 @@ func (h *PollerControlHandler) HandleRemoveDevice(w http.ResponseWriter, r *http
 
 	// Remove device from poller
 	if err := h.poller.RemoveDevice(deviceName); err != nil {
-		log.Printf("Failed to remove device %s: %v", deviceName, err)
+		slog.ErrorContext(r.Context(), "Failed to remove device", "device", deviceName, "error", err)
 		h.respondError(w, http.StatusNotFound, "device not found", err.Error())
 		return
 	}
@@ -209,7 +209,7 @@ func (h *PollerControlHandler) HandleRemoveDevice(w http.ResponseWriter, r *http
 	// Remove from status tracker
 	h.statusTracker.RemoveDevice(deviceName)
 
-	log.Printf("Successfully removed device: %s", deviceName)
+	slog.InfoContext(r.Context(), "Successfully removed device", "device", deviceName)
 
 	// Return success response
 	h.respondJSON(w, http.StatusOK, map[string]string{
@@ -428,7 +428,7 @@ func (h *PollerControlHandler) respondJSON(w http.ResponseWriter, status int, da
 	w.WriteHeader(status)
 
 	if err := json.NewEncoder(w).Encode(data); err != nil {
-		log.Printf("Error encoding JSON response: %v", err)
+		slog.Error("Error encoding JSON response", "error", err)
 	}
 }
 

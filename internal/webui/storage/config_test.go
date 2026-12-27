@@ -61,7 +61,7 @@ func seedConfig(t *testing.T, store *Storage) {
 		ExcludeOIDs:  []string{"^1\\.3\\.6\\.1\\.2\\.1\\.2\\.2\\.1\\.1$"},
 		MaxOIDs:      50,
 	}
-	if err := store.SetProfileMIBAssignment(ctx, profile.ID, ifMIB, filtered); err != nil {
+	if err := store.SetProfileMIBAssignment(profile.ID, ifMIB, filtered); err != nil {
 		t.Fatalf("SetProfileMIBAssignment: %v", err)
 	}
 

@@ -9,10 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -67,11 +69,11 @@ func init() {
 func logExportLoss(during string, err error) {
 	var dropped *metrics.DroppedError
 	if errors.As(err, &dropped) {
-		log.Printf("DATA LOSS: %d sample(s) never reached Prometheus while %s: %v",
-			dropped.Samples, during, err)
+		slog.Error("DATA LOSS: samples never reached Prometheus",
+			"samples", dropped.Samples, "during", during, "error", err)
 		return
 	}
-	log.Printf("Error %s: %v", during, err)
+	slog.Error("Prometheus exporter error", "during", during, "error", err)
 }
 
 // versionBanner is the first line the poller logs: the version it was built from.
@@ -103,18 +105,34 @@ func main() {
 		log.Fatalf("Failed to load configuration: %v", err)
 	}
 
-	log.Printf("Loaded configuration: monitoring %d devices", len(cfg.Devices))
+	logger, logCloser, err := logging.New(cfg.Logging)
+	if err != nil {
+		log.Fatalf("Application error: failed to initialize logging: %v", err)
+	}
+	logging.SetDefault(logger)
+	slog.Info("Logging initialized",
+		"log_level", cfg.Logging.Level, "log_format", cfg.Logging.Format, "log_output", cfg.Logging.Output)
+	slog.Info("Loaded configuration", "devices", len(cfg.Devices))
 
-	if err := runUntilSignal(cfg, webuiURL); err != nil {
-		log.Fatalf("Application error: %v", err)
+	err = runUntilSignal(cfg, logger, webuiURL)
+	if err != nil {
+		slog.Error("Application error", "error", err)
+	} else {
+		slog.Info("Shutdown complete")
 	}
 
-	log.Println("Shutdown complete")
+	// Closed last: everything above still writes to it.
+	if closeErr := logCloser.Close(); closeErr != nil {
+		fmt.Fprintf(os.Stderr, "Error closing log file: %v\n", closeErr)
+	}
+	if err != nil {
+		os.Exit(1)
+	}
 }
 
 // runUntilSignal owns the cancellable context so that main can exit through
-// log.Fatal without stranding a deferred cancel.
-func runUntilSignal(cfg *config.Config, webuiURL string) error {
+// os.Exit without stranding a deferred cancel.
+func runUntilSignal(cfg *config.Config, logger *slog.Logger, webuiURL string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -123,12 +141,12 @@ func runUntilSignal(cfg *config.Config, webuiURL string) error {
 
 	go func() {
 		sig := <-sigChan
-		log.Printf("Received shutdown signal: %v", sig)
-		log.Println("Initiating graceful shutdown...")
+		slog.Info("Received shutdown signal", "signal", sig.String())
+		slog.Info("Initiating graceful shutdown...")
 		cancel()
 	}()
 
-	return run(ctx, cfg, webuiURL)
+	return run(ctx, cfg, logger, webuiURL)
 }
 
 // dashboardPath is where generated Grafana dashboards are written; DASHBOARD_PATH overrides it.
@@ -139,7 +157,7 @@ func dashboardPath() string {
 	return "/app/dashboards"
 }
 
-func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
+func run(ctx context.Context, cfg *config.Config, logger *slog.Logger, webuiURL string) error {
 	// Ensure uploaded MIBs path is included in MIB search paths
 	// This is shared with the WebUI via Docker volume
 	uploadedMIBPath := "/app/data/uploaded"
@@ -157,33 +175,33 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 	}
 	if !hasUploadedPath {
 		cfg.MIB.Paths = append(cfg.MIB.Paths, uploadedMIBPath)
-		log.Printf("Added uploaded MIBs path to search paths: %s", uploadedMIBPath)
+		slog.InfoContext(ctx, "Added uploaded MIBs path to search paths", "path", uploadedMIBPath)
 	}
 
-	log.Printf("MIB search paths: %v", cfg.MIB.Paths)
+	slog.InfoContext(ctx, "MIB search paths", "paths", cfg.MIB.Paths)
 
 	// Initialize MIB loader
-	log.Println("Initializing MIB loader...")
+	slog.InfoContext(ctx, "Initializing MIB loader...")
 	mibLoader, err := loader.New(&cfg.MIB)
 	if err != nil {
 		return fmt.Errorf("failed to initialize MIB loader: %w", err)
 	}
 	defer func() {
-		log.Println("Closing MIB loader...")
+		slog.InfoContext(ctx, "Closing MIB loader...")
 		if closeErr := mibLoader.Close(); closeErr != nil {
-			log.Printf("Error closing MIB loader: %v", closeErr)
+			slog.ErrorContext(ctx, "Error closing MIB loader", "error", closeErr)
 		}
 	}()
 
 	// Load all configured MIBs
-	log.Println("Loading MIB modules...")
+	slog.InfoContext(ctx, "Loading MIB modules...")
 	if loadErr := mibLoader.Load(); loadErr != nil {
 		return fmt.Errorf("failed to load MIBs: %w", loadErr)
 	}
-	log.Println("MIB modules loaded successfully")
+	slog.InfoContext(ctx, "MIB modules loaded successfully")
 
 	// Create Prometheus exporter
-	log.Printf("Initializing Prometheus exporter (remote_write_url: %s)", cfg.Prometheus.RemoteWriteURL)
+	slog.InfoContext(ctx, "Initializing Prometheus exporter", "remote_write_url", cfg.Prometheus.RemoteWriteURL)
 	flushInterval := time.Duration(cfg.Prometheus.FlushInterval) * time.Second
 
 	exporter, err := metrics.NewPrometheusExporter(
@@ -196,7 +214,7 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 		return fmt.Errorf("failed to create Prometheus exporter: %w", err)
 	}
 	defer func() {
-		log.Println("Flushing and closing Prometheus exporter...")
+		slog.InfoContext(ctx, "Flushing and closing Prometheus exporter...")
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer flushCancel()
 
@@ -210,29 +228,16 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 	}()
 
 	// Create poller
-	log.Println("Initializing SNMP poller...")
-	// Build the configured logger. The poller's per-OID tracing is gated on
-	// it, so logging.level is what decides whether the polling path logs a
-	// line per OID per poll or nothing at all.
-	logger, logCloser, logErr := logging.New(cfg.Logging)
-	if logErr != nil {
-		return fmt.Errorf("failed to initialize logging: %w", logErr)
-	}
-	defer func() {
-		if closeErr := logCloser.Close(); closeErr != nil {
-			log.Printf("Error closing log file: %v", closeErr)
-		}
-	}()
-	log.Printf("Logging initialized (level: %s, format: %s, output: %s)",
-		cfg.Logging.Level, cfg.Logging.Format, cfg.Logging.Output)
-
+	slog.InfoContext(ctx, "Initializing SNMP poller...")
+	// The poller's per-OID tracing is gated on the logger, so logging.level
+	// decides whether the polling path logs a line per OID per poll.
 	poll := poller.NewWithExporter(cfg, mibLoader, exporter, poller.WithLogger(logger))
 
 	// If WebUI sync is enabled, fetch configuration from WebUI
 	if webuiURL != "" {
 		if err := syncConfigurationFromWebUI(ctx, poll, webuiURL); err != nil {
-			log.Printf("Warning: failed to sync configuration from WebUI: %v", err)
-			log.Println("Continuing with local configuration...")
+			slog.WarnContext(ctx, "Failed to sync configuration from WebUI", "error", err)
+			slog.InfoContext(ctx, "Continuing with local configuration...")
 		}
 	}
 
@@ -241,36 +246,40 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 		catalog := metrics.NewCatalogEmitterFor(exporter)
 		catalog.Start(ctx)
 		defer func() {
-			log.Println("Stopping metric catalog emitter...")
+			slog.InfoContext(ctx, "Stopping metric catalog emitter...")
 			catalog.Stop()
 		}()
-		log.Printf("Publishing the metric catalog every %s", metrics.CatalogInterval)
+		slog.InfoContext(ctx, "Publishing the metric catalog", "interval", metrics.CatalogInterval.String())
 	} else {
-		log.Println("Metric catalog emission is disabled; another collector must be designated to publish it")
+		slog.InfoContext(ctx, "Metric catalog emission is disabled; another collector must be designated to publish it")
 	}
 
 	// Start poller
-	log.Println("Starting SNMP poller...")
+	slog.InfoContext(ctx, "Starting SNMP poller...")
+	// Registered before Start, which can fail with some workers running: they
+	// and the results reader have to end before the log file is closed.
+	var results sync.WaitGroup
+	defer func() {
+		slog.InfoContext(ctx, "Stopping poller...")
+		if err := poll.Stop(); err != nil {
+			slog.ErrorContext(ctx, "Error stopping poller", "error", err)
+		}
+		results.Wait()
+	}()
 	if err := poll.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start poller: %w", err)
 	}
-	defer func() {
-		log.Println("Stopping poller...")
-		if err := poll.Stop(); err != nil {
-			log.Printf("Error stopping poller: %v", err)
-		}
-	}()
 
 	// Get enabled devices count
 	enabledDevices := cfg.GetEnabledDevices()
-	log.Printf("Poller started successfully with %d enabled devices", len(enabledDevices))
+	slog.InfoContext(ctx, "Poller started successfully", "enabled_devices", len(enabledDevices))
 
 	// Create poller handler with status tracker (needed for processPollResults)
 	pollerHandler := api.NewPollerControlHandler(poll, cfg)
 	statusTracker := pollerHandler.GetStatusTracker()
 
 	// Start background goroutine to process poll results
-	go processPollResults(ctx, poll, statusTracker)
+	results.Go(func() { processPollResults(ctx, poll, statusTracker) })
 
 	// Use errgroup for managing HTTP servers
 	g, gCtx := errgroup.WithContext(ctx)
@@ -282,7 +291,7 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 	}
 
 	g.Go(func() error {
-		log.Printf("Starting metrics server on %s", cfg.Metrics.ListenAddress)
+		slog.InfoContext(ctx, "Starting metrics server", "address", cfg.Metrics.ListenAddress)
 		if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			return fmt.Errorf("metrics server error: %w", err)
 		}
@@ -292,7 +301,7 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 	// Shutdown metrics server on context cancellation
 	g.Go(func() error {
 		<-gCtx.Done()
-		log.Println("Shutting down metrics server...")
+		slog.InfoContext(ctx, "Shutting down metrics server...")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return metricsServer.Shutdown(shutdownCtx)
@@ -380,7 +389,7 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 	}
 
 	g.Go(func() error {
-		log.Printf("Starting API server on %s", cfg.API.ListenAddress)
+		slog.InfoContext(ctx, "Starting API server", "address", cfg.API.ListenAddress)
 		if err := apiServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			return fmt.Errorf("API server error: %w", err)
 		}
@@ -390,7 +399,7 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 	// Shutdown API server on context cancellation
 	g.Go(func() error {
 		<-gCtx.Done()
-		log.Println("Shutting down API server...")
+		slog.InfoContext(ctx, "Shutting down API server...")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return apiServer.Shutdown(shutdownCtx)
@@ -406,7 +415,7 @@ func run(ctx context.Context, cfg *config.Config, webuiURL string) error {
 
 // syncConfigurationFromWebUI fetches configuration from WebUI and applies it to the poller
 func syncConfigurationFromWebUI(ctx context.Context, poll *poller.Poller, webuiURL string) error {
-	log.Printf("Synchronizing configuration from WebUI: %s", webuiURL)
+	slog.InfoContext(ctx, "Synchronizing configuration from WebUI", "url", webuiURL)
 
 	// Create config sync client
 	syncClient := poller.NewConfigSyncClient(webuiURL, 30*time.Second)
@@ -442,7 +451,7 @@ func processPollResults(ctx context.Context, poll *poller.Poller, statusTracker 
 			// Process the result
 			if result.Error != nil {
 				pollCounter.WithLabelValues(result.DeviceName, "error").Inc()
-				log.Printf("Poll error for device %s: %v", result.DeviceName, result.Error)
+				slog.WarnContext(ctx, "Poll error", "device", result.DeviceName, "error", result.Error)
 
 				// Update status tracker with failure
 				if statusTracker != nil {
@@ -457,13 +466,8 @@ func processPollResults(ctx context.Context, poll *poller.Poller, statusTracker 
 
 				// Count answered varbinds: NoSuchObject replies are not metrics.
 				collected := snmp.CountValues(result.Results)
-				if collected == len(result.Results) {
-					log.Printf("Poll successful for device %s: %d results in %.2fs",
-						result.DeviceName, collected, duration)
-				} else {
-					log.Printf("Poll successful for device %s: %d of %d OIDs answered with a value in %.2fs",
-						result.DeviceName, collected, len(result.Results), duration)
-				}
+				slog.DebugContext(ctx, "Poll successful", "device", result.DeviceName,
+					"results", collected, "oids", len(result.Results), "seconds", duration)
 
 				// Update status tracker with success
 				if statusTracker != nil {

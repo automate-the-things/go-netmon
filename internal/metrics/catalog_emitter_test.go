@@ -284,7 +284,7 @@ func TestCatalogEmitterStartsImmediatelyAndStops(t *testing.T) {
 
 	emitter.Start(context.Background())
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for len(exporter.samples()) == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -317,7 +317,7 @@ func TestCatalogEmitterStopsWhenTheContextIsCancelled(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(eventLimit):
 		t.Fatal("the emitter did not stop when its context was canceled")
 	}
 
@@ -388,7 +388,7 @@ func TestCatalogEmitterRepublishesOnItsInterval(t *testing.T) {
 	emitter.Start(context.Background())
 	defer emitter.Stop()
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		exporter.mu.Lock()
 		emissions := len(exporter.batches)
