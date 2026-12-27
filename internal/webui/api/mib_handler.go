@@ -1,10 +1,12 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -199,6 +201,7 @@ func wireObjects(oids []*mib.OIDMetadata) []MIBObject {
 }
 
 // detectTables identifies a module's SNMP tables from OID patterns, ignoring other modules' objects.
+// Tables and their columns are in OID order.
 func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 	oids := make(map[string]*mib.OIDMetadata, len(allOIDs))
 	for _, oid := range allOIDs {
@@ -259,11 +262,21 @@ func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 	result := make([]TableMetadata, 0, len(tables))
 	for _, table := range tables {
 		if len(table.Columns) > 0 {
+			slices.SortFunc(table.Columns, func(a, b MIBObject) int { return compareOIDs(a.OID, b.OID) })
 			result = append(result, *table)
 		}
 	}
+	slices.SortFunc(result, func(a, b TableMetadata) int { return compareOIDs(a.TableOID, b.TableOID) })
 
 	return result
+}
+
+// compareOIDs orders OIDs as SNMP does, number by number: column 2 comes before
+// column 10.
+func compareOIDs(a, b string) int {
+	return slices.CompareFunc(splitOID(a), splitOID(b), func(x, y string) int {
+		return cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(x, y))
+	})
 }
 
 // splitOID splits an OID string into parts
