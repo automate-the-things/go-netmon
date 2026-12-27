@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,7 +78,9 @@ type reimportFixture struct {
 	uploadedDir string
 }
 
-func newReimportFixture(t *testing.T) *reimportFixture {
+// newReimportFixture puts the earlier directories ahead of the upload directory
+// on the search path.
+func newReimportFixture(t *testing.T, earlier ...string) *reimportFixture {
 	t.Helper()
 
 	root := t.TempDir()
@@ -93,7 +97,7 @@ func newReimportFixture(t *testing.T) *reimportFixture {
 
 	mibLoader, err := loader.New(&config.MIBConfig{
 		StoragePath: filepath.Join(root, "mib.db"),
-		Paths:       append(testsupport.MIBDirs("standard"), uploaded),
+		Paths:       append(append(testsupport.MIBDirs("standard"), earlier...), uploaded),
 	})
 	if err != nil {
 		t.Fatalf("create MIB loader: %v", err)
@@ -781,6 +785,282 @@ func TestRefusedFirstUploadLeavesNoFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.uploadedDir, sensorFile)); !os.IsNotExist(err) {
 		t.Errorf("refused upload was left on disk (stat err = %v)", err)
+	}
+}
+
+// gatedReader holds an import after its snapshot of the stored file: the first
+// Read closes reached and waits for release.
+type gatedReader struct {
+	io.Reader
+	once    sync.Once
+	reached chan struct{}
+	release chan struct{}
+}
+
+func newGatedReader(content string) *gatedReader {
+	return &gatedReader{
+		Reader:  strings.NewReader(content),
+		reached: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (r *gatedReader) Read(p []byte) (int, error) {
+	r.once.Do(func() {
+		close(r.reached)
+		<-r.release
+	})
+	return r.Reader.Read(p)
+}
+
+// waitSignalContext closes waiting when an import starts to wait on it.
+type waitSignalContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *waitSignalContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+// startImport imports the sensor file in the background.
+func (f *reimportFixture) startImport(ctx context.Context, content io.Reader) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.server.importMIBSource(ctx, sensorFile, content, nil, false)
+		done <- err
+	}()
+	return done
+}
+
+// TestOverlappingImportsKeepTheRecordedFile checks the import that is refused
+// does not undo the file of the import that created the record.
+func TestOverlappingImportsKeepTheRecordedFile(t *testing.T) {
+	f := newReimportFixture(t)
+
+	gate := newGatedReader(sensorMIB)
+	first := f.startImport(t.Context(), gate)
+	<-gate.reached
+
+	ctx := &waitSignalContext{Context: t.Context(), waiting: make(chan struct{})}
+	second := f.startImport(ctx, strings.NewReader(storedSensorMIB))
+
+	// The second import either runs to its end or waits for the first.
+	var secondErr error
+	finished := false
+	select {
+	case secondErr = <-second:
+		finished = true
+	case <-ctx.waiting:
+	}
+	close(gate.release)
+	firstErr := <-first
+	if !finished {
+		secondErr = <-second
+	}
+
+	want := sensorMIB
+	refused := secondErr
+	if firstErr != nil {
+		want, refused = storedSensorMIB, firstErr
+		if secondErr != nil {
+			t.Fatalf("both imports failed: %v; %v", firstErr, secondErr)
+		}
+	}
+	var exists *webuistorage.MIBExistsError
+	if !errors.As(refused, &exists) {
+		t.Fatalf("refused import error = %v, want a *MIBExistsError", refused)
+	}
+
+	record, err := f.records.GetMIBByName(t.Context(), sensorModule)
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	onDisk, err := os.ReadFile(record.FilePath)
+	if err != nil {
+		t.Fatalf("read the file the record points at: %v", err)
+	}
+	if string(onDisk) != want {
+		t.Error("the recorded file does not hold the content of the import that was stored")
+	}
+}
+
+// TestCanceledImportStopsWaiting checks a canceled import does not wait for the
+// one ahead of it, writes nothing, and leaves the way free for the next.
+func TestCanceledImportStopsWaiting(t *testing.T) {
+	f := newReimportFixture(t)
+
+	gate := newGatedReader(sensorMIB)
+	first := f.startImport(t.Context(), gate)
+	<-gate.reached
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := <-f.startImport(ctx, strings.NewReader(storedSensorMIB)); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled import error = %v, want context.Canceled", err)
+	}
+
+	close(gate.release)
+	if err := <-first; err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	onDisk, err := os.ReadFile(filepath.Join(f.uploadedDir, sensorFile))
+	if err != nil {
+		t.Fatalf("read the stored file: %v", err)
+	}
+	if string(onDisk) != sensorMIB {
+		t.Error("the canceled import changed the stored file")
+	}
+
+	if w := f.upload(t, sensorFile, []byte(sensorMIB), "?replace=true"); w.Code != http.StatusOK {
+		t.Errorf("next import status %d, want 200; body: %s", w.Code, w.Body.String())
+	}
+}
+
+// writeMIB writes a MIB source file for a test.
+func writeMIB(t *testing.T, path, content string) {
+	t.Helper()
+
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// seedAliasedFile stores the sensor module from a file that is not called after
+// it, next to an unrelated power module.
+func (f *reimportFixture) seedAliasedFile(t *testing.T, fileName string) {
+	t.Helper()
+
+	path := filepath.Join(f.uploadedDir, fileName)
+	writeMIB(t, path, storedSensorMIB)
+	if err := f.server.mibLoader.LoadModule(strings.TrimSuffix(fileName, filepath.Ext(fileName))); err != nil {
+		t.Fatalf("load the stored module: %v", err)
+	}
+	if err := f.records.CreateMIB(t.Context(), &webuistorage.MIB{Name: sensorModule, FilePath: path}); err != nil {
+		t.Fatalf("seed MIB record: %v", err)
+	}
+
+	if err := f.objects.StoreOID(&mib.OIDMetadata{
+		OID: "1.3.6.1.4.1.99998.1", Name: "testPowerWatts", Module: powerModule,
+		Type: "Integer32", Units: "stored watts", Pollable: true,
+	}); err != nil {
+		t.Fatalf("seed power object: %v", err)
+	}
+	if err := f.objects.StoreModule(&mib.ModuleInfo{Name: powerModule, OIDCount: 1, LoadedAt: time.Now()}); err != nil {
+		t.Fatalf("seed power module: %v", err)
+	}
+}
+
+// failRefresh refreshes the sensor module under its own file name and fails
+// after its objects were replaced. It returns the response body.
+func (f *reimportFixture) failRefresh(t *testing.T) string {
+	t.Helper()
+
+	f.server.mibLoader.GetParser().Reload()
+	f.server.mibLoader = &interruptedLoader{
+		MIBLoader: f.server.mibLoader,
+		interrupt: func() error { return errors.New("disk full") },
+	}
+	w := f.upload(t, sensorFile, []byte(sensorMIB), "?replace=true")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500; body: %s", w.Code, w.Body.String())
+	}
+	return w.Body.String()
+}
+
+// assertUnits checks the units of the sensor object and of the unrelated power
+// object.
+func (f *reimportFixture) assertUnits(t *testing.T, sensor string) {
+	t.Helper()
+
+	for oid, want := range map[string]string{
+		sensorUpdateRateOID:   sensor,
+		"1.3.6.1.4.1.99998.1": "stored watts",
+	} {
+		object, err := f.objects.GetOID(oid)
+		if err != nil {
+			t.Errorf("read object %s: %v", oid, err)
+			continue
+		}
+		if object.Units != want {
+			t.Errorf("object %s Units = %q, want %q", oid, object.Units, want)
+		}
+	}
+}
+
+// TestFailedReimportReloadsTheRecordedFile checks the objects come back from the
+// recorded file itself, not from another file of the same base name.
+func TestFailedReimportReloadsTheRecordedFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		stored   string
+		sameDir  bool
+		fileName string
+	}{
+		{name: "other extension in an earlier directory", stored: "vendor.mib", fileName: "vendor.my"},
+		{name: "same name in an earlier directory", stored: "vendor.mib", fileName: "vendor.mib"},
+		{name: "other extension in the same directory", stored: "vendor.my", fileName: "vendor.mib", sameDir: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			f := newReimportFixture(t, dir)
+			f.seedAliasedFile(t, tt.stored)
+			if tt.sameDir {
+				dir = f.uploadedDir
+			}
+			writeMIB(t, filepath.Join(dir, tt.fileName), powerMIB)
+
+			body := f.failRefresh(t)
+			f.assertUnits(t, "seconds")
+			if strings.Contains(body, "could not be reloaded") {
+				t.Errorf("body reports a failed undo:\n%s", body)
+			}
+		})
+	}
+}
+
+// TestFailedReimportWithoutTheRecordedFile checks an undo that cannot read the
+// recorded module replaces no objects and says so.
+func TestFailedReimportWithoutTheRecordedFile(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(t *testing.T, path string)
+	}{
+		{
+			name: "file is missing",
+			change: func(t *testing.T, path string) {
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove the stored file: %v", err)
+				}
+			},
+		},
+		{
+			name:   "file declares another module",
+			change: func(t *testing.T, path string) { writeMIB(t, path, powerMIB) },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			earlier := t.TempDir()
+			f := newReimportFixture(t, earlier)
+			f.seedAliasedFile(t, "vendor.mib")
+			writeMIB(t, filepath.Join(earlier, "vendor.my"), powerMIB)
+			tt.change(t, filepath.Join(f.uploadedDir, "vendor.mib"))
+
+			body := f.failRefresh(t)
+			f.assertUnits(t, "milliseconds")
+			if !strings.Contains(body, "could not be reloaded") {
+				t.Errorf("body does not report the failed undo:\n%s", body)
+			}
+			if strings.Contains(body, f.uploadedDir) {
+				t.Errorf("the response names a server path:\n%s", body)
+			}
+		})
 	}
 }
 
