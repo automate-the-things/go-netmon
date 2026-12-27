@@ -144,7 +144,7 @@ The body `{"tags": ["core", "cisco"]}` replaces all tags. `200` returns `mib` an
 
 Tables are inferred from the shape of the OIDs, not read from the parsed
 `TableInfo`: an OID with at least ten sub-identifiers whose parent ends in `.1`
-is taken as a column. Only pollable columns are listed. `404` is an unknown ID
+is taken as a column. Only pollable columns are listed. Tables and their columns are in OID order. `404` is an unknown ID
 and `500` a storage failure.
 
 ## GET /api/mibs/{id}/dashboard
