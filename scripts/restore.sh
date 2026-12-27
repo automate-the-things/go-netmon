@@ -390,6 +390,10 @@ fi
 
 # --- stage 5: safety backup ----------------------------------------------
 
+# Read before the safety backup: a service that backup could not start again may
+# still come up, and must be stopped before its data is replaced.
+mapfile -t running_services < <(compose_running_services)
+
 safety_dir=""
 if [ "$safety_backup" -eq 1 ]; then
     # Safety backup of exactly the components being replaced; skip mibs when the destination is empty.
@@ -410,16 +414,23 @@ if [ "$safety_backup" -eq 1 ]; then
         # NETMON_MIB_TREE is passed through explicitly so the safety copy is of
         # the directory this restore is about to empty, even when --mib-tree
         # points somewhere other than the compose file's bind mount.
-        if ! NETMON_MIB_TREE="$mib_tree_dest" NETMON_TREE_ALLOW_NO_FILES=1 \
+        safety_status=0
+        NETMON_MIB_TREE="$mib_tree_dest" NETMON_TREE_ALLOW_NO_FILES=1 \
             "$(dirname "${BASH_SOURCE[0]}")/backup.sh" \
             --name "$safety_name" \
             --only "$(
                 IFS=,
                 printf '%s' "${safety_components[*]}"
-            )"; then
+            )" || safety_status=$?
+        safety_dir="$NETMON_REPO_ROOT/backups/$safety_name"
+        # Status 3 is a complete backup whose services did not start again. The
+        # checksums are written last, so they tell it from a command that
+        # failed with the same status halfway.
+        if [ "$safety_status" -eq 3 ] && [ -f "$safety_dir/checksums.sha256" ]; then
+            warn "the safety backup is complete; the restore continues and starts the stack at its end"
+        elif [ "$safety_status" -ne 0 ]; then
             die "safety backup failed; refusing to overwrite data that is not backed up (use --no-safety-backup to override)"
         fi
-        safety_dir="$NETMON_REPO_ROOT/backups/$safety_name"
     fi
 else
     warn "--no-safety-backup: the current data will not be recoverable after this"
@@ -427,7 +438,6 @@ fi
 
 # --- stage 6: apply -------------------------------------------------------
 
-mapfile -t running_services < <(compose_running_services)
 if [ "${#running_services[@]}" -gt 0 ]; then
     info "stopping services: ${running_services[*]}"
     compose stop "${running_services[@]}" >/dev/null

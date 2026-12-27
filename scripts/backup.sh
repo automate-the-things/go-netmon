@@ -24,6 +24,9 @@ Options:
       --keep-stopped  Do not start the stack again afterwards
   -h, --help          Show this help
 
+Exit status 3 means that the backup is complete, but the services could not be
+started again.
+
 EOF
     component_help
     cat <<'EOF'
@@ -163,6 +166,7 @@ fi
 mapfile -t running_services < <(compose_running_services)
 
 restarted=0
+restart_failed=0
 restart_stack() {
     [ "$restarted" -eq 1 ] && return 0
     restarted=1
@@ -172,8 +176,10 @@ restart_stack() {
     }
     [ "${#running_services[@]}" -eq 0 ] && return 0
     info "starting services again: ${running_services[*]}"
-    compose start "${running_services[@]}" >/dev/null 2>&1 ||
+    compose start "${running_services[@]}" >/dev/null 2>&1 || {
+        restart_failed=1
         warn "could not start services again; check 'docker compose -p $NETMON_PROJECT ps'"
+    }
 }
 
 # --- logical export -------------------------------------------------------
@@ -468,3 +474,15 @@ info "  logical:     $logical_status"
 info "  total size:  $(human_bytes "$(du -sb "$backup_dir" | cut -f1)")"
 rule
 info "verify with: scripts/restore.sh --from '$backup_dir' --verify-only"
+
+# restore.sh reads status 3 as "complete backup, failed restart".
+if [ "$restart_failed" -eq 1 ]; then
+    mapfile -t services_up < <(compose_running_services)
+    services_down=()
+    for svc in "${running_services[@]}"; do
+        selection_has "$svc" "${services_up[@]}" || services_down+=("$svc")
+    done
+    warn "the backup is complete: $backup_dir"
+    warn "but starting the services again failed; services not running: ${services_down[*]:-none}"
+    exit 3
+fi
