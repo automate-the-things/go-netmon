@@ -289,7 +289,10 @@ func TestAPartiallyDeliveredBatchPutsBackOnlyTheRemainder(t *testing.T) {
 	server := httptest.NewServer(endpoint.handler(t))
 	defer server.Close()
 
-	exporter, err := NewPrometheusExporter(server.URL, batchSize, time.Hour, nil)
+	// Export must only buffer. If it filled the batch it would wake the sender, and
+	// Flush would wake it again: the retry from that second wake can still be in
+	// flight when the outage ends, and the next Flush is then told of its refusal.
+	exporter, err := NewPrometheusExporter(server.URL, samples+1, time.Hour, nil)
 	if err != nil {
 		t.Fatalf("NewPrometheusExporter: %v", err)
 	}
@@ -304,6 +307,10 @@ func TestAPartiallyDeliveredBatchPutsBackOnlyTheRemainder(t *testing.T) {
 	if err := exporter.Export(context.Background(), batch); err != nil {
 		t.Fatalf("Export: %v", err)
 	}
+
+	// The sender has not been woken yet, so it has not read this. From here on it
+	// bounds the requests.
+	exporter.batchSize = batchSize
 
 	if err := exporter.Flush(context.Background()); err == nil {
 		t.Fatal("Flush reported success while the endpoint was refusing")
