@@ -18,11 +18,13 @@ You need:
 - `make`
 - Docker with the Compose plugin, for the integration suite and the local stack
 - `shellcheck`, for `make lint-scripts`
+- `jq`, for `make test-scripts`
+- `trivy`, for `make security`
 
 ```sh
 git clone https://github.com/jeremyhahn/go-netmon.git
 cd go-netmon
-make install-tools   # the pinned golangci-lint
+make install-tools   # the pinned golangci-lint, and govulncheck
 make build-all       # all binaries into ./bin
 ```
 
@@ -35,9 +37,9 @@ make build-all       # all binaries into ./bin
 | `make test` | unit tests with `-race` | Go only |
 | `make lint` | golangci-lint | `make install-tools` |
 | `make fmt-check` | fails on any file that is not gofmt-clean | Go only |
-| `make security` | govulncheck and trivy | `govulncheck` and `trivy` on `PATH` |
+| `make security` | govulncheck and trivy | `make install-tools`, and `trivy` on `PATH` |
 | `make integration-test` | the integration suite against real Prometheus and SNMP simulators | Docker |
-| `make test-scripts`, `make lint-scripts` | the shell suites and shellcheck | `shellcheck`, for `lint-scripts` |
+| `make test-scripts`, `make lint-scripts` | the shell suites and shellcheck | `jq` for `test-scripts`, `shellcheck` for `lint-scripts` |
 | `make ci-fast` | formatting, vet, lint, tooling and unit tests, build and MIB validation | `make install-tools` |
 | `make ci` | `ci-fast` and the integration suite | `make install-tools` and Docker |
 

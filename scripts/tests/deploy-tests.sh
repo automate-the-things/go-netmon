@@ -302,6 +302,18 @@ test_deploy_dry_run_option_runs_no_remote_command() {
     [ ! -s "$WORK/calls" ] || fail "commands were run: $(calls)"
 }
 
+test_deploy_no_start_tells_the_installer_not_to_start() {
+    deploy_with
+    assert_rc 0 || return 1
+    assert_called "START_SERVICES='1'" || return 1
+
+    : >"$WORK/calls"
+    run "$WORK/repo/scripts/deploy.sh" --host appliance.invalid --skip-build --no-start
+    assert_rc 0 || return 1
+    assert_called "START_SERVICES=''" || return 1
+    refute_called "is-active"
+}
+
 # --- unit files -------------------------------------------------------------
 
 test_web_ui_unit_is_type_notify_and_the_poller_waits_for_it() {
@@ -375,6 +387,15 @@ test_install_names_the_unit_that_cannot_be_enabled() {
     assert_failed || return 1
     assert_output "Failed to enable unit: stub refusal" || return 1
     assert_output "cannot enable go-netmon-webui.service" || return 1
+    refute_called "systemctl restart"
+}
+
+test_install_with_empty_start_services_starts_nothing() {
+    make_payload || return 1
+    install_with START_SERVICES=
+    assert_rc 0 || return 1
+    assert_called "systemctl enable go-netmon.service" || return 1
+    assert_output "not started" || return 1
     refute_called "systemctl restart"
 }
 
