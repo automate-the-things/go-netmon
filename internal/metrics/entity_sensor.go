@@ -100,19 +100,30 @@ func (t SensorType) String() string {
 	return "type_" + strconv.FormatInt(int64(t), 10)
 }
 
-// sensorUnitSuffixes is the metric name suffix per type; voltsAC and voltsDC share volts.
-var sensorUnitSuffixes = map[SensorType]string{
-	SensorTypeVoltsAC:   "volts",
-	SensorTypeVoltsDC:   "volts",
-	SensorTypeAmperes:   "amperes",
-	SensorTypeWatts:     "watts",
-	SensorTypeHertz:     "hertz",
-	SensorTypeCelsius:   "celsius",
-	SensorTypePercentRH: "percent",
-	SensorTypeRPM:       "rpm",
-	SensorTypeCMM:       "cubic_meters_per_minute",
-	SensorTypeDBm:       "dbm",
-	SensorTypeDB:        "db",
+// sensorUnit is the unit a sensor type's readings are published in.
+type sensorUnit struct {
+	// suffix ends the metric name.
+	suffix string
+
+	// catalog is the unit as the catalog spells it.
+	catalog string
+}
+
+// sensorUnits holds the unit per type; voltsAC and voltsDC share volts. It is
+// the collector's own answer rather than the MIB's, because the collector is
+// what scaled the reading into that unit.
+var sensorUnits = map[SensorType]sensorUnit{
+	SensorTypeVoltsAC:   {suffix: "volts", catalog: "volts"},
+	SensorTypeVoltsDC:   {suffix: "volts", catalog: "volts"},
+	SensorTypeAmperes:   {suffix: "amperes", catalog: "amperes"},
+	SensorTypeWatts:     {suffix: "watts", catalog: "watts"},
+	SensorTypeHertz:     {suffix: "hertz", catalog: "hertz"},
+	SensorTypeCelsius:   {suffix: "celsius", catalog: "celsius"},
+	SensorTypePercentRH: {suffix: "percent", catalog: "percent"},
+	SensorTypeRPM:       {suffix: "rpm", catalog: "rpm"},
+	SensorTypeCMM:       {suffix: "cubic_meters_per_minute", catalog: "cubic meters per minute"},
+	SensorTypeDBm:       {suffix: "dbm", catalog: "dBm"},
+	SensorTypeDB:        {suffix: "db", catalog: "dB"},
 }
 
 // sensorUntypedSuffix is the dimensionless suffix for types that name no unit.
@@ -128,11 +139,11 @@ const entitySensorMetricPrefix = metricNamePrefix + "entity_sensor_"
 // promname.EntitySensorMetricName computes the same string for the query side;
 // internal/promname/contract_test.go pins the two together.
 func (t SensorType) MetricName() string {
-	suffix, known := sensorUnitSuffixes[t]
+	unit, known := sensorUnits[t]
 	if !known {
-		suffix = sensorUntypedSuffix
+		return entitySensorMetricPrefix + sensorUntypedSuffix
 	}
-	return entitySensorMetricPrefix + suffix
+	return entitySensorMetricPrefix + unit.suffix
 }
 
 // SensorTable identifies which of the two sensor tables a reading and its
