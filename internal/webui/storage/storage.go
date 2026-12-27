@@ -37,10 +37,22 @@ const (
 	CounterMIB     = PrefixCounter + "mib"
 )
 
+// cacheSize bounds the memory the store's block cache may use.
+const cacheSize = 128 << 20
+
 // New creates a new storage instance
 func New(dbPath string) (*Storage, error) {
+	return openWithCache(dbPath, pebble.NewCache(cacheSize))
+}
+
+// openWithCache opens the store at dbPath and takes over the caller's reference
+// to cache.
+func openWithCache(dbPath string, cache *pebble.Cache) (*Storage, error) {
+	// The database holds a reference of its own until it is closed.
+	defer cache.Unref()
+
 	db, err := pebble.Open(dbPath, &pebble.Options{
-		Cache:        pebble.NewCache(128 << 20), // 128MB cache
+		Cache:        cache,
 		MaxOpenFiles: 1000,
 	})
 	if err != nil {
