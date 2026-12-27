@@ -236,40 +236,59 @@ make_backup() {
 }
 
 # use_fake_curl puts a curl stub first on PATH, for one test. It answers a URL
-# from the file "$FAKE_CURL_ROOT/<url path>.json"; a path with no file fails as
-# curl -f does for an HTTP error.
+# from the file "$FAKE_CURL_ROOT/<url path>.json" with status 200, or the one
+# "answer" was given. A path with no file answers 500. Like curl, it fails on an
+# HTTP error only with -f, and prints the status for -w '\n%{http_code}'.
 use_fake_curl() {
     export FAKE_CURL_ROOT="$TEST_TMP/curl"
     mkdir -p "$TEST_TMP/bin" "$FAKE_CURL_ROOT"
     cat >"$TEST_TMP/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-for arg in "$@"; do
-    case "$arg" in
-    http://*)
-        path="${arg#http://*/}"
-        printf '%s\n' "$path" >>"$FAKE_CURL_ROOT/log"
-        [ -f "$FAKE_CURL_ROOT/$path.json" ] || {
-            printf 'curl: (22) The requested URL returned error: 500\n' >&2
-            exit 22
+path="" fail_on_error=0 write_out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+    http://*) path="${1#http://*/}" ;;
+    -w)
+        [ "$2" = '\n%{http_code}' ] || {
+            printf 'fake curl: unknown -w format: %s\n' "$2" >&2
+            exit 2
         }
-        cat "$FAKE_CURL_ROOT/$path.json"
-        exit 0
+        write_out=1
+        shift
         ;;
+    --*) ;;
+    -*f*) fail_on_error=1 ;;
     esac
+    shift
 done
-printf 'fake curl: no URL in: %s\n' "$*" >&2
-exit 2
+[ -n "$path" ] || {
+    printf 'fake curl: no URL given\n' >&2
+    exit 2
+}
+printf '%s\n' "$path" >>"$FAKE_CURL_ROOT/log"
+file="$FAKE_CURL_ROOT/$path.json" status=500
+[ -f "$file" ] && status="$(cat "$file.status")"
+rc=0
+if [ "$status" -ge 400 ] && [ "$fail_on_error" -eq 1 ]; then
+    printf 'curl: (22) The requested URL returned error: %s\n' "$status" >&2
+    rc=22
+elif [ -f "$file" ]; then
+    cat "$file"
+fi
+[ -z "$write_out" ] || printf '\n%s' "$status"
+exit "$rc"
 EOF
     chmod +x "$TEST_TMP/bin/curl"
     export PATH="$TEST_TMP/bin:$PATH"
 }
 
-# answer URL_PATH BODY sets what the curl stub returns for one path.
+# answer URL_PATH BODY [STATUS] sets what the curl stub returns for one path.
 answer() {
-    local file="$FAKE_CURL_ROOT/$1.json"
+    local file="${FAKE_CURL_ROOT:?}/$1.json"
     mkdir -p "$(dirname "$file")"
     printf '%s' "$2" >"$file"
+    printf '%s' "${3:-200}" >"$file.status"
 }
 
 # serve_stack makes the curl stub answer as a stack with one device, one
@@ -411,6 +430,35 @@ test_backup_completes_when_the_web_ui_answer_is_unusable() {
             assert_file "checksums" "$dir/checksums.sha256" || return 1
         done
     done
+}
+
+test_backup_logical_export_fails_when_a_record_cannot_be_read() {
+    local n=0 path status dir
+    for path in api/devices/1/mibs/7/assignment api/profiles/5/mibs/7/assignment api/devices/1/profiles; do
+        for status in 500 200; do
+            n=$((n + 1))
+            serve_stack
+            answer "$path" '' "$status"
+            make_backup "b$n" || fail "backup stopped when $path answered $status without a body" || return 1
+            dir="$NETMON_REPO_ROOT/backups/b$n"
+            assert_eq "logical when $path answered $status without a body" \
+                "$(jq -c .logical "$dir/manifest.json")" '{"status":"unavailable","counts":{}}' || return 1
+            assert_file "checksums" "$dir/checksums.sha256" || return 1
+        done
+    done
+}
+
+test_backup_records_a_missing_assignment_as_null() {
+    serve_stack
+    answer api/devices/1/mibs/7/assignment 'storage: MIB 7 is not assigned to device 1' 404
+    answer api/profiles/5/mibs/7/assignment 'storage: MIB 7 is not assigned to profile 5' 404
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1"
+    assert_eq "logical status" "$(jq -r .logical.status "$dir/manifest.json")" "ok" || return 1
+    assert_eq "device assignments" "$(jq -c '.[0].direct_assignments' "$dir/logical/device-mibs.json")" \
+        '[{"mib_id":7,"assignment":null}]' || return 1
+    assert_eq "profile assignments" "$(jq -c '.[0].assignments' "$dir/logical/profile-mibs.json")" \
+        '[{"mib_id":7,"assignment":null}]'
 }
 
 test_backup_creates_verifiable_archive() {
@@ -1267,6 +1315,47 @@ test_restore_safety_backup_captures_the_mib_tree() {
     assert_archive_member_holds "safety backup holds the pre-restore MIB tree" \
         "$safety/trees/mibs.tar.gz" ./standard/UNSAVED-MIB.txt 'MIB TO PRESERVE' || return 1
     assert_no_file "and was genuinely replaced" "$MIB_TREE/standard/UNSAVED-MIB.txt"
+}
+
+# check_restore_guards_entry checks that the only entry of the MIB tree,
+# "$MIB_TREE/only", is refused without the gate and saved with it. The backup b1
+# holds the original tree.
+check_restore_guards_entry() {
+    local actions_before volume_before safety
+    actions_before="$(stack_actions)" || return 1
+    volume_before="$(volume_fingerprint go-netmon_webui-data)"
+
+    expect_failure "no --allow-tree-overwrite" "$RESTORE" \
+        --from "$NETMON_REPO_ROOT/backups/b1" --yes || return 1
+    assert_contains "refuses explicitly" "$OUT" "refusing to overwrite a non-empty MIB source tree" || return 1
+    assert_eq "tree untouched" "$(ls -A "$MIB_TREE")" "only" || return 1
+    assert_eq "volumes untouched" "$(volume_fingerprint go-netmon_webui-data)" "$volume_before" || return 1
+    assert_stack_untouched_since "stack was never stopped" "$actions_before" || return 1
+    assert_eq "no safety backup was taken" \
+        "$(find "$NETMON_REPO_ROOT/backups" -maxdepth 1 -name 'pre-restore-*' | wc -l)" "0" || return 1
+
+    assert_ok "restore with the gate" "$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" \
+        --yes --allow-tree-overwrite || return 1
+    safety="$(find "$NETMON_REPO_ROOT/backups" -maxdepth 1 -name 'pre-restore-*' -print -quit)"
+    [ -n "$safety" ] || fail "no safety backup was created" || return 1
+    assert_archive_has_member "safety backup holds the entry" "$safety/trees/mibs.tar.gz" './only' || return 1
+    assert_eq "tree replaced" "$(find "$MIB_TREE" -name only)" "" || return 1
+    assert_file "tree restored" "$MIB_TREE/standard/IF-MIB.txt"
+}
+
+test_restore_guards_a_tree_with_only_a_symbolic_link() {
+    make_backup b1 || fail "backup failed" || return 1
+    rm -rf -- "${MIB_TREE:?}"
+    mkdir -p "$MIB_TREE"
+    ln -s /nonexistent/mibs "$MIB_TREE/only"
+    check_restore_guards_entry
+}
+
+test_restore_guards_a_tree_with_only_an_empty_directory() {
+    make_backup b1 || fail "backup failed" || return 1
+    rm -rf -- "${MIB_TREE:?}"
+    mkdir -p "$MIB_TREE/only"
+    check_restore_guards_entry
 }
 
 test_restore_refuses_an_unsafe_tree_destination() {

@@ -67,8 +67,8 @@ The host directory is read from the compose bind mount whose target is
 - `--mib-tree DIR` names the directory explicitly. The path must be absolute.
 
 Restoring `mibs` empties the destination and then extracts into it. If the
-destination holds files, the restore needs `--allow-tree-overwrite` as well as
-`--apply`, and refuses before it stops anything otherwise. Both backup and
+destination holds anything, also only links or empty directories, the restore
+needs `--allow-tree-overwrite` as well as `--apply`, and refuses before it stops anything otherwise. Both backup and
 restore refuse destinations such as `/`, `/usr`, `$HOME` and the repository
 root.
 
