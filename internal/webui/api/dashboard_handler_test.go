@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
+	mibstorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	webuiStorage "github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
 
@@ -291,15 +293,15 @@ func TestAModuleTabShowsOnlyItsOwnPanels(t *testing.T) {
 
 // mockMIBLoaderForDashboard is a MIB loader for the browsing and cost endpoints.
 type mockMIBLoaderForDashboard struct {
-	storage interface{}
+	storage *mibstorage.Storage
 }
 
 func (m *mockMIBLoaderForDashboard) LoadModule(string) error          { return nil }
 func (m *mockMIBLoaderForDashboard) EnsureModuleCurrent(string) error { return nil }
 
-func (m *mockMIBLoaderForDashboard) GetParser() interface{} { return nil }
+func (m *mockMIBLoaderForDashboard) GetParser() *parser.Parser { return nil }
 
-func (m *mockMIBLoaderForDashboard) GetStorage() interface{} { return m.storage }
+func (m *mockMIBLoaderForDashboard) GetStorage() *mibstorage.Storage { return m.storage }
 
 // TestThePollersOwnMetricsAreNotDrawnAsPanels checks gonetmon_* poller metrics are not panels.
 func TestThePollersOwnMetricsAreNotDrawnAsPanels(t *testing.T) {
