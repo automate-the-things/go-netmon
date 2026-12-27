@@ -716,6 +716,80 @@ func TestConfigExportFollowsALongChainIntoProc(t *testing.T) {
 	}
 }
 
+// pathsToLink returns paths that lead to link: the link itself, a chain of
+// links that ends at it, and paths and chains that pass directory links. These
+// stay well below the kernel's limit: near it, a rename elsewhere during the
+// lookup can make the kernel report too many links.
+func pathsToLink(t *testing.T, link string) map[string]string {
+	t.Helper()
+	dir, name := filepath.Split(link)
+	throughLinks := filepath.Join(chainOfLinks(t, 3, dir), name)
+	return map[string]string{
+		"the link":                link,
+		"a chain":                 chainOfLinks(t, 3, link),
+		"a long chain":            chainOfLinks(t, maxExportLinks-2, link),
+		"a chain through links":   chainOfLinks(t, 1, throughLinks),
+		"a directory of links":    throughLinks,
+		"a chain and a long path": chainOfLinks(t, maxExportLinks-2, throughLinks),
+	}
+}
+
+// TestConfigExportObeysTheKernelAboutALink answers for the kernel that a link
+// may not be followed. TestConfigExportObeysProtectedSymlinks has a real one.
+func TestConfigExportObeysTheKernelAboutALink(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	targetDir := t.TempDir()
+	file := filepath.Join(targetDir, "config.tar.gz")
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		answer error
+		denied bool
+	}{
+		{"permission denied", syscall.EACCES, true},
+		{"operation not permitted", syscall.EPERM, true},
+		{"too many links behind it", syscall.ELOOP, false},
+		{"nothing behind it", syscall.ENOENT, false},
+		{"a file in place of a directory", syscall.ENOTDIR, false},
+	}
+	for _, tt := range tests {
+		for name, path := range pathsToLink(t, link) {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				original := statLink
+				t.Cleanup(func() { statLink = original })
+				statLink = func(path string) (os.FileInfo, error) {
+					if path == link {
+						return nil, &os.PathError{Op: "stat", Path: path, Err: tt.answer}
+					}
+					return original(path)
+				}
+
+				writeOldExport(t, file, 0o644)
+				err := exportTo(t, path)
+				if tt.denied {
+					if !errors.Is(err, tt.answer) {
+						t.Errorf("error = %v, want %v", err, tt.answer)
+					}
+					assertFile(t, file, []byte("old"), 0o644)
+				} else {
+					if err != nil {
+						t.Errorf("config export: %v", err)
+					}
+					assertFile(t, file, configBundleBytes, 0o600)
+				}
+				assertOnlyFile(t, targetDir, "config.tar.gz")
+			})
+		}
+	}
+}
+
 // TestConfigExportRefusesAnExecutableLinkHoweverNamed covers the link to a
 // replaced program behind a long chain and named from its own directory.
 func TestConfigExportRefusesAnExecutableLinkHoweverNamed(t *testing.T) {
