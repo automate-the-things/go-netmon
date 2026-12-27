@@ -282,7 +282,7 @@ cmd_edit() {
     elif awk -v r="$(since_zero "$d_repaired")" -v o="$(since_zero "$d_ooo")" -v s="$(since_zero "$d_superseded")" \
         'BEGIN { exit !(r > 0 && o == 0 && s == 0) }' 2>/dev/null; then
         printf '  OBSERVED DIRECTLY: the poller emitted a series out of order (%s), the\n' "$d_repaired"
-        printf '  encoder repaired it, the endpoint accepted it, and nothing was lost.\n'
+        printf '  encoder repaired it, and no sample was lost to ordering.\n'
     else
         printf '  not observed this run: repaired=%s out_of_order=%s superseded=%s\n' \
             "$d_repaired" "$d_ooo" "$d_superseded"
