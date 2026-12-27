@@ -124,7 +124,7 @@ func parseID(key string) (int64, error) {
 }
 
 // storeJSON stores a value as JSON
-func (s *Storage) storeJSON(key []byte, value interface{}) error {
+func (s *Storage) storeJSON(key []byte, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("failed to marshal JSON: %w", err)
@@ -133,11 +133,11 @@ func (s *Storage) storeJSON(key []byte, value interface{}) error {
 }
 
 // getJSON retrieves and unmarshals a JSON value
-func (s *Storage) getJSON(key []byte, value interface{}) error {
+func (s *Storage) getJSON(key []byte, value any) error {
 	data, closer, err := s.db.Get(key)
 	if err != nil {
 		if err == pebble.ErrNotFound {
-			return fmt.Errorf("key not found")
+			return errKeyNotFound
 		}
 		return fmt.Errorf("failed to get key: %w", err)
 	}
