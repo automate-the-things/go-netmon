@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy go-netmon to a host over SSH as native systemd services; idempotent, never overwrites config.yaml, prometheus.yml or /var/lib.
+# Deploy go-netmon to a host over SSH as native systemd services; idempotent, never overwrites /var/lib, and overwrites config.yaml and prometheus.yml only with --force-config.
 
 set -euo pipefail
 
@@ -66,7 +66,8 @@ say()  { printf '\n== %s\n' "$*"; }
 step() { printf '  %s\n' "$*"; }
 # Command strings are built here and expand on this side before being sent.
 # That is intended: every value interpolated into one is a path or flag this
-# script owns, never anything that came from the target.
+# script owns, except remote_stage, the temporary directory name that the
+# target's mktemp printed.
 # shellcheck disable=SC2029
 run_remote() { ssh "${ssh_args[@]}" "$target" "$@"; }
 
@@ -131,9 +132,25 @@ if [[ -n "$with_prometheus" ]]; then
     step "prometheus binary: $prometheus_bin"
 fi
 
+# cleanup removes both staging directories, on every exit path.
+stage=
+remote_stage=
+cleanup() {
+    [[ -z "$stage" ]] || rm -rf -- "${stage:?}"
+    if [[ -n "$remote_stage" ]]; then
+        if run_remote "rm -rf -- '${remote_stage:?}'"; then
+            step "remote staging directory removed"
+        else
+            echo "could not remove $remote_stage on $target" >&2
+        fi
+    fi
+    stage=
+    remote_stage=
+}
+
 if [[ -z "$dry_run" ]]; then
+    trap cleanup EXIT
     stage="$(mktemp -d)"
-    trap 'rm -rf "$stage"' EXIT
 
     mkdir -p "$stage/bin" "$stage/mibs"
     for b in go-netmon go-netmon-webui netmon netmon-backup mib-importer; do
@@ -171,8 +188,7 @@ if [[ -z "$dry_run" ]]; then
         START_SERVICES='$([[ -n "$no_start" ]] || echo 1)' \
         bash '$remote_stage/install.sh'"
 
-    run_remote "rm -rf '$remote_stage'"
-    step "remote staging directory removed"
+    cleanup
 else
     step "would ship the payload and run install.sh with sudo"
 fi
@@ -223,7 +239,8 @@ for u in $units; do
     fi
 done
 
-# Check the unit is active and that the service answers on its port.
+# Active is not serving. Only the web UI is probed; the poller and Prometheus
+# are judged by their unit state alone.
 not_serving=
 if [[ -z "$failed" ]]; then
     step "waiting for the web UI to serve (up to ${webui_ready_timeout}s; a cold MIB catalog takes minutes)"
