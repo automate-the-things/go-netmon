@@ -58,7 +58,7 @@ func run(out io.Writer, storageFlag, oid string) error {
 		return err
 	}
 	// Opening a path that does not exist would create an empty store there.
-	if _, err := os.Stat(path); err != nil {
+	if _, err = os.Stat(path); err != nil {
 		return fmt.Errorf("no MIB store: %w", err)
 	}
 

@@ -65,50 +65,14 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 	sem := semaphore.NewWeighted(int64(opts.MaxConcurrency))
 	var wg sync.WaitGroup
 
-	// Atomic counters for progress
-	var downloaded, alreadyExists, notFound, failed atomic.Int32
+	var counts progressCounts
 
 	// listsMu guards stats.FailedMIBs and stats.NotFoundMIBs.
 	var listsMu sync.Mutex
 
 	stopProgress := func() {}
 	if opts.ProgressUpdates {
-		done := make(chan struct{})
-		var progressWG sync.WaitGroup
-		progressWG.Add(1)
-		stopProgress = func() {
-			close(done)
-			progressWG.Wait()
-		}
-
-		go func() {
-			defer progressWG.Done()
-
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-				}
-
-				d := downloaded.Load()
-				a := alreadyExists.Load()
-				n := notFound.Load()
-				f := failed.Load()
-				total := int32(len(mibs)) // #nosec G115 -- len of an in-memory MIB list, nowhere near 2^31
-				completed := d + a + n + f
-
-				if completed >= total {
-					return
-				}
-
-				fmt.Printf("\rProgress: %d/%d (Downloaded: %d, Exists: %d, Not Found: %d, Failed: %d)",
-					completed, total, d, a, n, f)
-			}
-		}()
+		stopProgress = counts.report(len(mibs))
 	}
 
 	// Download MIBs concurrently
@@ -129,7 +93,7 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 			// Check if file already exists
 			if !opts.Overwrite {
 				if _, err := os.Stat(outputPath); err == nil {
-					alreadyExists.Add(1)
+					counts.alreadyExists.Add(1)
 					return
 				}
 			}
@@ -138,12 +102,12 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 			err := d.downloadMIB(ctx, mibName, outputPath)
 			if err != nil {
 				if errors.Is(err, errNotFound) {
-					notFound.Add(1)
+					counts.notFound.Add(1)
 					listsMu.Lock()
 					stats.NotFoundMIBs = append(stats.NotFoundMIBs, mibName)
 					listsMu.Unlock()
 				} else {
-					failed.Add(1)
+					counts.failed.Add(1)
 					listsMu.Lock()
 					stats.FailedMIBs = append(stats.FailedMIBs, fmt.Sprintf("%s: %v", mibName, err))
 					listsMu.Unlock()
@@ -151,7 +115,7 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 				return
 			}
 
-			downloaded.Add(1)
+			counts.downloaded.Add(1)
 		}(mib)
 	}
 
@@ -164,13 +128,56 @@ func (d *Downloader) DownloadAll(ctx context.Context, mibs []string, opts *Downl
 	}
 
 	// Update final statistics
-	stats.Downloaded = int(downloaded.Load())
-	stats.AlreadyExists = int(alreadyExists.Load())
-	stats.NotFound = int(notFound.Load())
-	stats.Failed = int(failed.Load())
+	stats.Downloaded = int(counts.downloaded.Load())
+	stats.AlreadyExists = int(counts.alreadyExists.Load())
+	stats.NotFound = int(counts.notFound.Load())
+	stats.Failed = int(counts.failed.Load())
 	stats.Duration = time.Since(start)
 
 	return stats, acquireErr
+}
+
+// progressCounts counts the finished downloads by outcome.
+type progressCounts struct {
+	downloaded, alreadyExists, notFound, failed atomic.Int32
+}
+
+// report prints the progress towards total every second until every download
+// has finished or the returned stop is called. stop waits for the printing to end.
+func (c *progressCounts) report(total int) (stop func()) {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+
+			d, a := int(c.downloaded.Load()), int(c.alreadyExists.Load())
+			n, f := int(c.notFound.Load()), int(c.failed.Load())
+			completed := d + a + n + f
+			if completed >= total {
+				return
+			}
+
+			fmt.Printf("\rProgress: %d/%d (Downloaded: %d, Exists: %d, Not Found: %d, Failed: %d)",
+				completed, total, d, a, n, f)
+		}
+	}()
+
+	return func() {
+		close(done)
+		wg.Wait()
+	}
 }
 
 // downloadMIB downloads a single MIB file

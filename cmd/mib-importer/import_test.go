@@ -51,7 +51,7 @@ func TestImportListsFailedDownloads(t *testing.T) {
 
 	os.Args = []string{"mib-importer", "import"}
 	os.Stdin, os.Stdout = in, out
-	if err := run(); err != nil {
+	if err = run(); err != nil {
 		t.Fatal(err)
 	}
 
