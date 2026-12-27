@@ -257,8 +257,8 @@ type PrometheusExporter struct {
 	wg       sync.WaitGroup
 	closed   atomic.Bool
 
-	// Health tracking in unix nanoseconds (0 = never): last Export with samples, last successful flush.
-	lastAppendUnixNano  atomic.Int64
+	// Health tracking in unix nanoseconds (0 = never): first Export with samples, last successful flush.
+	firstAppendUnixNano atomic.Int64
 	lastSuccessUnixNano atomic.Int64
 	consecutiveFailures atomic.Int64
 	stalled             atomic.Bool
@@ -371,7 +371,7 @@ func (e *PrometheusExporter) Export(_ context.Context, samples []*Sample) error 
 		return &ClosedError{Samples: len(samples)}
 	}
 
-	e.lastAppendUnixNano.Store(time.Now().UnixNano())
+	e.firstAppendUnixNano.CompareAndSwap(0, time.Now().UnixNano())
 
 	// The buffer cap is enforced by Flush on retried batches, not on arriving samples.
 	e.buffer = append(e.buffer, samples...)
@@ -691,16 +691,17 @@ func (e *PrometheusExporter) backgroundFlusher() {
 	}
 }
 
-// checkStall logs a repeating warning while samples arrive but no flush has succeeded within stallThreshold.
+// checkStall logs a repeating warning when no flush has succeeded within stallThreshold,
+// measured from the last success, or from the first sample until there is one.
 func (e *PrometheusExporter) checkStall() {
-	lastAppend := e.lastAppendUnixNano.Load()
-	if lastAppend == 0 {
+	firstAppend := e.firstAppendUnixNano.Load()
+	if firstAppend == 0 {
 		// Nothing has ever been submitted for export; nothing to stall.
 		return
 	}
 
 	lastSuccess := e.lastSuccessUnixNano.Load()
-	since := time.Since(time.Unix(0, lastAppend))
+	since := time.Since(time.Unix(0, firstAppend))
 	if lastSuccess != 0 {
 		since = time.Since(time.Unix(0, lastSuccess))
 	}
