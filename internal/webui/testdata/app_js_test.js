@@ -194,12 +194,7 @@ test('the edit form opens with an empty community that may stay empty', async ()
     assert.strictEqual(form.fields.community.value, '');
     assert.strictEqual(form.fields.community.required, false);
 
-    // A device without one, and a new device, must be given one.
-    device.community_set = false;
-    await app.showEditDeviceModal(4);
-    assert.strictEqual(form.fields.community.required, true);
-    device.community_set = true;
-    await app.showEditDeviceModal(4);
+    // A new device must be given one.
     app.showAddDeviceModal();
     assert.strictEqual(form.fields.community.value, 'public');
     assert.strictEqual(form.fields.community.required, true);

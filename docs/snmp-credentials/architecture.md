@@ -17,7 +17,7 @@ secrets.
 | Poller configuration after a device's worker starts | blanked |
 | Poller control API responses | not included |
 | Web UI and CLI memory | clear text |
-| Web UI API responses | clear text, see [below](#web-ui-api) |
+| Web UI API responses | not included on the device routes; clear text on some others, see [below](#web-ui-api) |
 | Pebble database and `config.yaml` | clear text |
 | Exported configuration files | clear-text community; file mode 0600 from `netmon config export` |
 | Backups | clear text, because they copy the database and the configuration |
@@ -54,18 +54,28 @@ there is no clear-text fallback. The limit and its sizing are in
 
 ## Web UI API
 
-These routes return credentials to any client that can reach the web UI. There
-is no authentication.
+Some routes still return SNMP credentials in clear text to any client that can
+reach the web UI, among them these. There is no authentication.
 
 | Route | Returns |
 |---|---|
-| `GET /api/devices`, `GET /api/devices/{id}` | `community`, `auth_password`, `priv_password` |
-| `GET /api/poller/config` | the same, for every device |
+| `GET /api/poller/config` | `community`, `auth_password`, `priv_password` of every device |
 | `GET /api/config/export` | `community` |
 | `POST /api/config/import` | the old and new `community` in the change plan |
 
 Device create and update requests, `/api/snmp/test` and `/api/snmp/walk` accept
 credentials in the request.
+
+On the device routes, `/api/devices` and `/api/devices/{id}`, credentials are
+write-only (`internal/webui/api/device_credentials.go`):
+
+- A response states whether each credential is set (`community_set`,
+  `auth_password_set`, `priv_password_set`), never its value.
+- An update that omits a credential, or sends it empty, keeps the stored one.
+- A credential that the device's version and protocols do not use is dropped.
+- An update that changes the address or the port must carry every credential the
+  device uses. Otherwise a client could have the stored ones sent to a host of
+  its choice.
 
 ## What it does not do
 

@@ -21,11 +21,12 @@ Fields and status codes are in [api.md](../api/api.md#devices).
 - `name`, `address` and `snmp_version` are required. The version's value and the
   credentials are not checked when the device is stored. The poller checks them when
   the device is registered.
-- `port` defaults to 161 on create only.
+- `port` defaults to 161.
 - `poll_interval` is at least 1 second. An absent value inherits
   `global.default_poll_interval`.
 - `enabled` is absent or true for a polled device.
-- An update replaces the record, except `created_at` and an omitted `enabled`.
+- An update replaces the record, except `created_at`, an omitted `enabled` and
+  omitted credentials.
 - Credentials are stored in clear text in the PebbleDB database.
 
 ## Synchronisation with the poller
@@ -45,7 +46,7 @@ Fields and status codes are in [api.md](../api/api.md#devices).
 - **Already gone is success.** On removal the client accepts `404`
   (`internal/webui/client/poller_client.go:248`).
 - **Delete order.** The poller is detached first, within 5 seconds
-  (`internal/webui/api/device.go:190`).
+  (`internal/webui/api/device.go:170`).
 - **Retries.** The client makes 3 attempts, and does not retry a 4xx answer.
 - **Version form.** Storage uses `v1`, `v2c`, `v3` and the poller `1`, `2c`, `3`.
   The client converts all three.

@@ -97,7 +97,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	// A device this build does not permit is refused for that reason, before
 	// anything is asked of the caller's credentials.
-	if err := snmppolicy.Check(req.SNMPVersion, req.AuthProtocol, req.PrivProtocol); err != nil {
+	if err = snmppolicy.Check(req.SNMPVersion, req.AuthProtocol, req.PrivProtocol); err != nil {
 		writeDeviceWriteError(w, err)
 		return
 	}
