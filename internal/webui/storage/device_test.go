@@ -21,7 +21,7 @@ func TestCreateDevice(t *testing.T) {
 			device: &Device{
 				Name:        "test-device",
 				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
+				SNMPVersion: pollableVersion,
 				Community:   "public",
 				Port:        161,
 			},
@@ -32,7 +32,7 @@ func TestCreateDevice(t *testing.T) {
 			device: &Device{
 				Name:        "test-device-2",
 				Address:     "203.0.113.2",
-				SNMPVersion: "2c",
+				SNMPVersion: pollableVersion,
 				Community:   "public",
 			},
 			wantErr: false,
@@ -42,7 +42,7 @@ func TestCreateDevice(t *testing.T) {
 			device: &Device{
 				Name:        "test-device",
 				Address:     "203.0.113.3",
-				SNMPVersion: "2c",
+				SNMPVersion: pollableVersion,
 				Community:   "public",
 			},
 			wantErr: true,
@@ -79,7 +79,7 @@ func TestGetDevice(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -133,7 +133,7 @@ func TestGetDeviceByName(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -181,9 +181,9 @@ func TestListDevices(t *testing.T) {
 
 	// Create multiple devices
 	devices := []*Device{
-		{Name: "device-1", Address: "203.0.113.1", SNMPVersion: "2c", Community: "public"},
-		{Name: "device-2", Address: "203.0.113.2", SNMPVersion: "2c", Community: "public"},
-		{Name: "device-3", Address: "203.0.113.3", SNMPVersion: "2c", Community: "public"},
+		{Name: "device-1", Address: "203.0.113.1", SNMPVersion: pollableVersion, Community: "public"},
+		{Name: "device-2", Address: "203.0.113.2", SNMPVersion: pollableVersion, Community: "public"},
+		{Name: "device-3", Address: "203.0.113.3", SNMPVersion: pollableVersion, Community: "public"},
 	}
 
 	for _, d := range devices {
@@ -211,7 +211,7 @@ func TestUpdateDevice(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -251,7 +251,7 @@ func TestUpdateDeviceNotFound(t *testing.T) {
 		ID:          99999,
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -271,7 +271,7 @@ func TestDeleteDevice(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -313,7 +313,7 @@ func TestDeviceMIBAssociation(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -377,7 +377,7 @@ func TestDeviceProfileAssociation(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -435,7 +435,7 @@ func TestGetDeviceMIBsViaProfile(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}

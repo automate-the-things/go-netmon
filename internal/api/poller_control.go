@@ -12,6 +12,7 @@ import (
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/poller"
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 )
 
 // PollerControlHandler provides REST API endpoints for controlling the SNMP poller
@@ -357,6 +358,10 @@ func (h *PollerControlHandler) validateRegisterRequest(req *RegisterDeviceReques
 	}
 	if req.SNMPVersion != "1" && req.SNMPVersion != "2c" && req.SNMPVersion != "3" {
 		return fmt.Errorf("snmp_version must be '1', '2c' or '3'")
+	}
+	// An update removes the old device before it adds the new one, so a refusal has to come first.
+	if err := snmppolicy.Check(req.SNMPVersion, req.AuthProtocol, req.PrivProtocol); err != nil {
+		return err
 	}
 	if (req.SNMPVersion == "1" || req.SNMPVersion == "2c") && req.Community == "" {
 		return fmt.Errorf("community is required for SNMPv1 and SNMPv2c")

@@ -298,7 +298,7 @@ func TestReimportKeepsDeviceAndProfileAssignments(t *testing.T) {
 	seeded := f.seedStaleModule(t, sensorModule)
 
 	device := &webuistorage.Device{
-		Name: "core-01", Address: "192.0.2.1", SNMPVersion: "v2c", Community: "public",
+		Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersionV, Community: "public",
 	}
 	if err := f.records.CreateDevice(ctx, device); err != nil {
 		t.Fatalf("create device: %v", err)

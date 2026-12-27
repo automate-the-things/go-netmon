@@ -56,12 +56,7 @@ func newTestServer(t testing.TB) *Server {
 func storeDevice(t *testing.T, s *Server, name, address string) int64 {
 	t.Helper()
 
-	device := &storage.Device{
-		Name:        name,
-		Address:     address,
-		SNMPVersion: "v2c",
-		Community:   "public",
-	}
+	device := pollableDevice(name, address)
 	if err := s.storage.CreateDevice(context.Background(), device); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
@@ -290,9 +285,7 @@ func TestProbeHonoursCallerCancellation(t *testing.T) {
 	}()
 
 	start := time.Now()
-	resp := s.performSNMPTest(ctx, snmpProbe{
-		Device: "bastion", Address: silentAgent(t), SNMPVersion: "2c", Community: "public",
-	})
+	resp := s.performSNMPTest(ctx, probeForDevice(pollableDevice("bastion", silentAgent(t))))
 	elapsed := time.Since(start)
 
 	if elapsed >= SNMPProbeBudget {
