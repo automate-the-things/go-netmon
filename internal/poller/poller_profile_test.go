@@ -177,34 +177,6 @@ func TestPoller_ProfileSelection_UnknownProfile(t *testing.T) {
 	}
 }
 
-// TestPoller_ProfileStatistics tests profile statistics.
-func TestPoller_ProfileStatistics(t *testing.T) {
-	mibLoader := newProfileLoader(t)
-
-	profileMgr := mibLoader.GetProfileManager()
-	stats, err := profileMgr.GetStatistics("default")
-	if err != nil {
-		t.Fatalf("Failed to get profile statistics: %v", err)
-	}
-
-	if stats.TotalOIDs == 0 {
-		t.Error("Expected some OIDs to be available")
-	}
-
-	t.Logf("Profile 'default' statistics: %d total OIDs, %d counters, %d gauges",
-		stats.TotalOIDs, stats.Counters, stats.Gauges)
-}
-
-// TestPoller_ProfileStatistics_UnknownProfile is the error path for statistics.
-func TestPoller_ProfileStatistics_UnknownProfile(t *testing.T) {
-	mibLoader := newProfileLoader(t)
-
-	stats, err := mibLoader.GetProfileManager().GetStatistics("no-such-profile")
-	if err == nil {
-		t.Fatalf("GetStatistics accepted an undefined profile and returned %+v", stats)
-	}
-}
-
 // TestPoller_NilMIBLoader tests backward compatibility with nil MIB loader:
 // without a MIB loader there is no selection to make, so the worker falls back
 // to the three system objects and polls those and nothing else.

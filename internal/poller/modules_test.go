@@ -177,16 +177,16 @@ func TestHydrateModulesLeavesALoadedModuleAlone(t *testing.T) {
 	mibLoader := newHydrationLoader(t, []string{"SNMPv2-MIB"})
 	device := &config.Device{Name: "core-01", Modules: []string{"SNMPv2-MIB"}}
 
-	first, err := mibLoader.GetModuleStatistics("SNMPv2-MIB")
+	first, err := mibLoader.GetStorage().GetModule("SNMPv2-MIB")
 	if err != nil {
-		t.Fatalf("read module statistics: %v", err)
+		t.Fatalf("read the module record: %v", err)
 	}
 
 	newHydrationPoller(t, mibLoader).hydrateModules(context.Background(), device)
 
-	second, err := mibLoader.GetModuleStatistics("SNMPv2-MIB")
+	second, err := mibLoader.GetStorage().GetModule("SNMPv2-MIB")
 	if err != nil {
-		t.Fatalf("read module statistics: %v", err)
+		t.Fatalf("read the module record: %v", err)
 	}
 	if !second.LoadedAt.Equal(first.LoadedAt) {
 		t.Errorf("SNMPv2-MIB was reloaded (%s, was %s); a module already in the store must be left alone",
@@ -250,12 +250,12 @@ func TestHydrateModulesLoadsASharedModuleOnce(t *testing.T) {
 			})
 
 			for _, module := range modules {
-				stats, err := mibLoader.GetModuleStatistics(module)
+				info, err := mibLoader.GetStorage().GetModule(module)
 				if err != nil {
 					loadedAt[i] = append(loadedAt[i], "missing: "+err.Error())
 					continue
 				}
-				loadedAt[i] = append(loadedAt[i], stats.LoadedAt.String())
+				loadedAt[i] = append(loadedAt[i], info.LoadedAt.String())
 			}
 		}()
 	}

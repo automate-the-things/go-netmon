@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
@@ -442,35 +441,6 @@ func (l *Loader) Close() error {
 	return nil
 }
 
-// GetModuleStatistics returns statistics about a loaded module
-func (l *Loader) GetModuleStatistics(moduleName string) (*ModuleStats, error) {
-	moduleInfo, err := l.storage.GetModule(moduleName)
-	if err != nil {
-		return nil, &ModuleNotFoundError{Module: moduleName}
-	}
-
-	// Get all OIDs for this module
-	oids, err := l.storage.GetPollableOIDs(moduleName)
-	if err != nil {
-		return nil, &StoreError{Op: "read pollable OIDs of " + moduleName, Err: err}
-	}
-
-	// Get tables
-	tables, err := l.storage.ListTables(moduleName)
-	if err != nil {
-		// Tables might not exist
-		tables = nil
-	}
-
-	return &ModuleStats{
-		Name:         moduleInfo.Name,
-		TotalOIDs:    moduleInfo.OIDCount,
-		PollableOIDs: len(oids),
-		Tables:       len(tables),
-		LoadedAt:     moduleInfo.LoadedAt,
-	}, nil
-}
-
 // ListLoadedModules returns all loaded modules
 func (l *Loader) ListLoadedModules() ([]string, error) {
 	modules, err := l.storage.ListModules()
@@ -484,13 +454,4 @@ func (l *Loader) ListLoadedModules() ([]string, error) {
 	}
 
 	return names, nil
-}
-
-// ModuleStats contains statistics about a loaded module
-type ModuleStats struct {
-	Name         string
-	TotalOIDs    int
-	PollableOIDs int
-	Tables       int
-	LoadedAt     time.Time
 }
