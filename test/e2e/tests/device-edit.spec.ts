@@ -42,7 +42,9 @@ const DEVICE = {
   name: 'bastion',
   address: '198.51.100.14',
   snmp_version: 'v2c',
-  community: 'public',
+  community_set: true,
+  auth_password_set: false,
+  priv_password_set: false,
   port: 161,
   created_at: '2026-08-09T21:36:41Z',
 };
@@ -116,9 +118,12 @@ test('a device that never said is shown polled, and switching it off sends enabl
   expect(sent().enabled).toBe(false);
 });
 
-test('changing the SNMP version to v1 sends v1 and a community string', async ({ page }) => {
+test('changing the SNMP version to v1 with a blank community keeps the stored one', async ({ page }) => {
   const sent = await captureSave(page);
   await openEditForm(page);
+
+  // The API does not return the community string, so the form opens without it.
+  await expect(page.locator('#deviceForm input[name="community"]')).toHaveValue('');
 
   await page.locator('#deviceSNMPVersion').selectOption('v1');
   await page.locator('#deviceForm button[type="submit"]').click();
@@ -126,9 +131,19 @@ test('changing the SNMP version to v1 sends v1 and a community string', async ({
 
   const body = sent();
   expect(body.snmp_version).toBe('v1');
-  // v1 authenticates with a community string, exactly as v2c does.
-  expect(body.community).toBe('public');
+  expect(body.community, 'a blank community means unchanged').toBeUndefined();
   expect(body.username, 'v1 has no user').toBeUndefined();
+});
+
+test('a community string that is typed is sent', async ({ page }) => {
+  const sent = await captureSave(page);
+  await openEditForm(page);
+
+  await page.locator('#deviceForm input[name="community"]').fill('replacement');
+  await page.locator('#deviceForm button[type="submit"]').click();
+  await expect.poll(() => sent() !== null, { timeout: 10000 }).toBe(true);
+
+  expect(sent().community).toBe('replacement');
 });
 
 test('selecting SNMPv3 swaps the community field for the credentials', async ({ page }) => {

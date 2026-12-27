@@ -94,6 +94,10 @@ Every method below takes a `context.Context` first. It is omitted here.
 | `WalkDevice(deviceID int64, oid string, limit int) (*SNMPWalkResponse, error)` | `GET /api/devices/{id}/walk` |
 
 `UpdateDevice` replaces the record. Read the device, change it and send it back.
+`Community`, `AuthPassword` and `PrivPassword` are write-only: a device that was read
+has them empty, and states in `CommunitySet`, `AuthPasswordSet` and `PrivPasswordSet`
+whether they are stored. Left empty, they keep the stored values. A change of `Address`
+or `Port` must carry every credential the device uses.
 
 ### Device MIBs and profiles
 
@@ -188,7 +192,7 @@ JSON names and field meanings are in [api.md](api.md).
 
 | Type | Fields |
 |---|---|
-| `Device` | `ID`, `Name`, `Address`, `SNMPVersion`, `Community`, `Port`, `CreatedAt`, `Username`, `AuthProtocol`, `AuthPassword`, `PrivProtocol`, `PrivPassword`, `PollInterval *int`, `Enabled *bool`, `EffectivePollInterval`, `Warnings` |
+| `Device` | `ID`, `Name`, `Address`, `SNMPVersion`, `Community`, `Port`, `CreatedAt`, `Username`, `AuthProtocol`, `AuthPassword`, `PrivProtocol`, `PrivPassword`, `CommunitySet`, `AuthPasswordSet`, `PrivPasswordSet`, `PollInterval *int`, `Enabled *bool`, `EffectivePollInterval`, `Warnings` |
 | `DeviceStatus` | `Name`, `Connected`, `LastPollTime`, `LastPollSuccess`, `LastError`, `MetricsCollected`, `PollInterval`, `Tags`, `Unreachable`, `ConsecutiveFailures`, `NextPollTime`, `Address` |
 | `DeviceMIBs` | `DirectMIBs`, `AllMIBs` (`[]AssignedMIB`) |
 | `Profile` | `ID`, `Name`, `Description`, `CreatedAt` |

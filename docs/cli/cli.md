@@ -217,10 +217,13 @@ netmon device status router-1
 netmon device delete router-1 --force
 ```
 
-`device update` sends the stored record with only the given flags changed.
+`device update` sends the stored record with only the given flags changed. The server
+keeps the credentials you do not pass, except that a change of `--address` or `--port`
+must pass every credential the device uses.
 
 There is no flag to enable or disable a device. Use the web UI or the API.
-`device show` does not print the enabled flag or the SNMPv3 user; `--json` does.
+`device show` prints whether each credential is set, never its value. It does not print
+the enabled flag or the SNMPv3 user; `--json` does.
 
 ### SNMP flags
 

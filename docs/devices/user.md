@@ -40,12 +40,17 @@ netmon device update router-1 --community newsecret
 netmon device update router-1 --poll-interval 300
 ```
 
-Prefer the CLI when a device uses SNMPv3 or its own poll interval. The web UI form
-has two limits:
+A community or password that you do not enter stays as it is, in the CLI and in the web
+UI form. go-netmon shows whether one is set, never its value.
 
-- Enter the SNMPv3 passwords again on every save. A password left blank is erased,
-  although the form says it is kept.
-- Saving resets the device's own poll interval to the default.
+To change the address or the port, enter the community or the SNMPv3 passwords again:
+
+```bash
+netmon device update router-1 --address 198.51.100.20 --community public
+```
+
+Prefer the CLI when a device has its own poll interval: saving the web UI form resets it
+to the default.
 
 To rename a device, delete it and add it again. A renamed device keeps being polled
 under its old name as well until the poller restarts.

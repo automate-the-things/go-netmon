@@ -2130,6 +2130,10 @@ class MonitoringApp {
 
     renderDeviceInfo(device) {
         const container = document.getElementById('deviceInfo');
+        // The server states only whether a credential is set.
+        const credentials = /^v?3$/i.test(device.snmp_version || '')
+            ? [['Authentication password', device.auth_password_set], ['Privacy password', device.priv_password_set]]
+            : [['Community', device.community_set]];
         container.innerHTML = `
             <div class="info-grid">
                 <div class="info-item">
@@ -2146,12 +2150,13 @@ class MonitoringApp {
                 </div>
                 <div class="info-item">
                     <label>SNMP Version:</label>
-                    <span>${device.snmp_version || 'v2c'}</span>
+                    <span>${this.escapeHtml(device.snmp_version || 'v2c')}</span>
                 </div>
+                ${credentials.map(([label, set]) => `
                 <div class="info-item">
-                    <label>Community:</label>
-                    <span>${this.escapeHtml(device.community || 'public')}</span>
-                </div>
+                    <label>${label}:</label>
+                    <span>${set ? 'Set' : 'Not set'}</span>
+                </div>`).join('')}
             </div>
         `;
     }
@@ -2232,6 +2237,8 @@ class MonitoringApp {
         document.querySelector('#deviceForm input[name="id"]').value = '';
         // Enable name field for new devices
         document.querySelector('#deviceForm input[name="name"]').readOnly = false;
+        document.querySelector('#deviceForm input[name="community"]').placeholder = 'public';
+        document.getElementById('deviceMoveHint').hidden = true;
         this.syncDeviceVersionFields();
         this.showModal('deviceModal');
     }
@@ -2247,16 +2254,24 @@ class MonitoringApp {
             form.querySelector('input[name="name"]').value = device.name;
             form.querySelector('input[name="address"]').value = device.address;
             form.querySelector('select[name="snmp_version"]').value = device.snmp_version || 'v2c';
-            form.querySelector('input[name="community"]').value = device.community || 'public';
             form.querySelector('input[name="port"]').value = device.port || 161;
             // Absent is enabled: a device stored before the field existed is polled.
             form.querySelector('input[name="enabled"]').checked = device.enabled !== false;
 
             form.querySelector('input[name="username"]').value = device.username || '';
-            form.querySelector('select[name="auth_protocol"]').value = device.auth_protocol || 'SHA';
-            form.querySelector('select[name="priv_protocol"]').value = device.priv_protocol || 'AES';
-            // The password fields stay empty. The stored secret is not put back
-            // into the page, and blank means "unchanged" on save.
+            // A v3 device shows the protocols it has, none included: the server
+            // drops a password whose protocol an update takes away.
+            const isV3 = device.snmp_version === 'v3';
+            this.selectStoredOption(form.querySelector('select[name="auth_protocol"]'),
+                device.auth_protocol || (isV3 ? '' : 'SHA'));
+            this.selectStoredOption(form.querySelector('select[name="priv_protocol"]'),
+                device.priv_protocol || (isV3 ? '' : 'AES'));
+            // The credential fields stay empty: the server does not return a
+            // stored credential, and blank means "unchanged" on save.
+            const community = form.querySelector('input[name="community"]');
+            community.value = '';
+            community.placeholder = device.community_set ? 'leave blank to keep the stored one' : 'public';
+            document.getElementById('deviceMoveHint').hidden = false;
             form.querySelector('input[name="auth_password"]').value = '';
             form.querySelector('input[name="priv_password"]').value = '';
 
@@ -2291,7 +2306,21 @@ class MonitoringApp {
         const username = form.querySelector('input[name="username"]');
         if (username) username.required = isV3;
         const communityInput = form.querySelector('input[name="community"]');
-        if (communityInput) communityInput.required = !isV3;
+        // An edit may leave it blank: the server keeps the stored one.
+        const isEdit = form.querySelector('input[name="id"]').value !== '';
+        if (communityInput) communityInput.required = !isV3 && !isEdit;
+    }
+
+    // selectStoredOption selects a stored value, adding an option for one the
+    // form does not offer, such as a protocol set through the CLI.
+    selectStoredOption(select, value) {
+        if (![...select.options].some(option => option.value === value)) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = value;
+            select.appendChild(option);
+        }
+        select.value = value;
     }
 
     async saveDevice(formData) {
@@ -2324,7 +2353,9 @@ class MonitoringApp {
             if (auth) device.auth_password = auth;
             if (priv) device.priv_password = priv;
         } else {
-            device.community = formData.get('community');
+            // A blank community on an edit keeps the stored one.
+            const community = formData.get('community');
+            if (community) device.community = community;
         }
 
         if (isEdit) {
@@ -2343,7 +2374,9 @@ class MonitoringApp {
             });
 
             if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
+                // Show the server's reason, such as a credential it needs.
+                const reason = (await response.text()).trim();
+                throw new Error(reason || `HTTP error! status: ${response.status}`);
             }
 
             this.showNotification(`Device ${isEdit ? 'updated' : 'created'} successfully`, 'success');
@@ -2351,7 +2384,7 @@ class MonitoringApp {
             await this.loadStoredDevices();
         } catch (error) {
             console.error('Error saving device:', error);
-            this.showNotification(`Failed to ${isEdit ? 'update' : 'create'} device`, 'error');
+            this.showNotification(`Failed to ${isEdit ? 'update' : 'create'} device: ${error.message}`, 'error', 6000);
         }
     }
 

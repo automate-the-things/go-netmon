@@ -157,7 +157,9 @@ func renderDeviceDetail(
 		[2]string{"Address", device.Address},
 		[2]string{"Port", fmt.Sprint(device.Port)},
 		[2]string{"SNMP version", device.SNMPVersion},
-		[2]string{"Community", dash(device.Community)},
+		[2]string{"Community", setOrNot(device.CommunitySet)},
+		[2]string{"Auth password", setOrNot(device.AuthPasswordSet)},
+		[2]string{"Privacy password", setOrNot(device.PrivPasswordSet)},
 		[2]string{"Poll interval", describePollInterval(*device)},
 		[2]string{"Added", device.CreatedAt.Format("2006-01-02 15:04:05")},
 	)
@@ -191,6 +193,14 @@ func renderDeviceDetail(
 		return renderDeviceMIBTable(out, wholeList(mibs.AllMIBs, "MIBs"), mibs.DirectMIBs, "  ")
 	}
 	return nil
+}
+
+// setOrNot words a credential the server states only the presence of.
+func setOrNot(set bool) string {
+	if set {
+		return "set"
+	}
+	return "not set"
 }
 
 // renderDeviceMIBTable lists a device's MIBs with source and polling state.
@@ -288,6 +298,8 @@ func newDeviceUpdateCommand(env *Env) *cobra.Command {
 		Short: "Update a device's configuration",
 		Long: "Change a device's settings. Only the flags you pass are changed;\n" +
 			"everything else keeps its current value.\n\n" +
+			"A change of --address or --port must also pass every credential the\n" +
+			"device uses: the community string, or the SNMPv3 passphrases.\n\n" +
 			"--poll-interval 0 clears a device's own schedule so that it follows\n" +
 			"the server's global default again.",
 		Args:              cobra.ExactArgs(1),
@@ -311,6 +323,9 @@ func newDeviceUpdateCommand(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// A credential is sent only when the user names it: the server keeps
+			// the one an update omits.
+			current.Community, current.AuthPassword, current.PrivPassword = "", "", ""
 			readV3Passwords(cmd, &device.AuthPassword, &device.PrivPassword)
 			applyDeviceFlagOverrides(cmd, current, device)
 			applyPollInterval(cmd, current, pollInterval)

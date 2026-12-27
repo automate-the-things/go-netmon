@@ -29,27 +29,14 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 
 // handleCreateDevice creates a new device
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
-	var device storage.Device
-	if err := json.NewDecoder(r.Body).Decode(&device); err != nil {
-		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	// Validate required fields
-	if device.Name == "" {
-		http.Error(w, "name is required", http.StatusBadRequest)
-		return
-	}
-	if device.Address == "" {
-		http.Error(w, "address is required", http.StatusBadRequest)
-		return
-	}
-	if device.SNMPVersion == "" {
-		http.Error(w, "snmp_version is required", http.StatusBadRequest)
-		return
-	}
-	if err := storage.ValidatePollInterval(device.Name, device.PollInterval); err != nil {
+	req, err := decodeDeviceWrite(r)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	device, err := mergeDeviceWrite(nil, req)
+	if err != nil {
+		writeDeviceWriteError(w, err)
 		return
 	}
 
@@ -103,37 +90,27 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var device storage.Device
-	if err := json.NewDecoder(r.Body).Decode(&device); err != nil {
-		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	device.ID = id
-
-	// Validate required fields
-	if device.Name == "" {
-		http.Error(w, "name is required", http.StatusBadRequest)
-		return
-	}
-	if device.Address == "" {
-		http.Error(w, "address is required", http.StatusBadRequest)
-		return
-	}
-	if device.SNMPVersion == "" {
-		http.Error(w, "snmp_version is required", http.StatusBadRequest)
-		return
-	}
-	if err := storage.ValidatePollInterval(device.Name, device.PollInterval); err != nil {
+	req, err := decodeDeviceWrite(r)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// A device this build does not permit is refused for that reason, before
+	// anything is asked of the caller's credentials.
+	if err = snmppolicy.Check(req.SNMPVersion, req.AuthProtocol, req.PrivProtocol); err != nil {
+		writeDeviceWriteError(w, err)
+		return
+	}
 
-	// An update that omits enabled keeps the stored value.
-	if device.Enabled == nil {
-		if stored, err := s.storage.GetDevice(r.Context(), id); err == nil {
-			device.Enabled = stored.Enabled
-		}
+	stored, err := s.storage.GetDevice(r.Context(), id)
+	if err != nil {
+		writeDeviceWriteError(w, err)
+		return
+	}
+	device, err := mergeDeviceWrite(stored, req)
+	if err != nil {
+		writeDeviceWriteError(w, err)
+		return
 	}
 
 	// Update device in storage
@@ -159,12 +136,13 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, newDeviceView(device, s.polling()))
 }
 
-// writeDeviceWriteError answers 400 for a rejected poll interval or a device
-// this build does not permit, 500 otherwise.
+// writeDeviceWriteError answers 400 for a rejected poll interval, a device this
+// build does not permit or a move without credentials, 500 otherwise.
 func writeDeviceWriteError(w http.ResponseWriter, err error) {
 	var invalidInterval *storage.InvalidPollIntervalError
 	var refused *snmppolicy.RefusedError
-	if errors.As(err, &invalidInterval) || errors.As(err, &refused) {
+	var credentialRequired *CredentialRequiredError
+	if errors.As(err, &invalidInterval) || errors.As(err, &refused) || errors.As(err, &credentialRequired) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

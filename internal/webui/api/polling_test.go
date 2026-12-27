@@ -236,11 +236,16 @@ func TestDeviceViewIsAdditive(t *testing.T) {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 
-	for _, key := range []string{"id", "name", "address", "snmp_version", "community",
-		"port", "created_at", "effective_poll_interval"} {
+	for _, key := range []string{"id", "name", "address", "snmp_version",
+		"port", "created_at", "effective_poll_interval",
+		"community_set", "auth_password_set", "priv_password_set"} {
 		if _, ok := body[key]; !ok {
 			t.Errorf("the response lost %q: %s", key, encoded)
 		}
+	}
+	// A credential is write-only.
+	if _, ok := body["community"]; ok {
+		t.Errorf("the response carries the community string: %s", encoded)
 	}
 	// A device that inherits carries no poll_interval, which is how a client
 	// tells "inherits" from "explicitly 30".
@@ -255,7 +260,7 @@ func TestDeviceViewIsAdditive(t *testing.T) {
 		t.Fatalf("an existing consumer could not decode the response: %v", err)
 	}
 	if device.ID != 7 || device.Name != "core-01" || !device.CreatedAt.Equal(created) {
-		t.Errorf("decoded %+v, want the stored record unchanged", device)
+		t.Errorf("decoded %+v, want the stored record without its credentials", device)
 	}
 }
 

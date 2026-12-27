@@ -334,7 +334,7 @@ func TestPollerFailuresDoNotUndoADurableChange(t *testing.T) {
 	}
 
 	rec = do(t, s, http.MethodPut, "/api/devices/"+itoa(created.ID),
-		`{"name":"bastion","address":"192.0.2.15","snmp_version":"`+pollableVersionV+`"}`)
+		`{"name":"bastion-02","address":"192.0.2.14","snmp_version":"`+pollableVersionV+`"}`)
 	if rec.Code != http.StatusOK {
 		t.Errorf("update status = %d, want 200 despite the poller being down", rec.Code)
 	}
