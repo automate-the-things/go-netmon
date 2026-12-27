@@ -227,7 +227,7 @@ func TestConfigExportNarrowsTheModeOfAnExistingFile(t *testing.T) {
 	}
 	defer func() { _ = reader.Close() }()
 
-	if err := exportTo(t, path); err != nil {
+	if err = exportTo(t, path); err != nil {
 		t.Fatalf("config export: %v", err)
 	}
 	assertFile(t, path, configBundleBytes, 0o600)
@@ -299,7 +299,7 @@ func TestConfigExportWritesToANamedPipe(t *testing.T) {
 	}
 	defer func() { _ = pipe.Close() }()
 
-	if err := exportTo(t, path); err != nil {
+	if err = exportTo(t, path); err != nil {
 		t.Fatalf("config export: %v", err)
 	}
 	info, err := os.Lstat(path)
@@ -329,14 +329,14 @@ func TestConfigExportWritesThroughADescriptor(t *testing.T) {
 
 	device := filepath.Join(t.TempDir(), "stdout")
 	descriptor := fmt.Sprintf("/dev/fd/%d", redirected.Fd())
-	if _, err := os.Stat(descriptor); err != nil {
+	if _, err = os.Stat(descriptor); err != nil {
 		t.Skipf("no descriptor files here: %v", err)
 	}
-	if err := os.Symlink(descriptor, device); err != nil {
+	if err = os.Symlink(descriptor, device); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
 
-	if err := exportTo(t, device); err != nil {
+	if err = exportTo(t, device); err != nil {
 		t.Fatalf("config export: %v", err)
 	}
 	got, err := io.ReadAll(redirected)
