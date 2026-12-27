@@ -343,11 +343,11 @@ func (l *OIDLearner) ExportToIndexCache(indexCache *TableIndexCache) int {
 }
 
 // GetStats returns statistics about learned tables
-func (l *OIDLearner) GetStats() map[string]interface{} {
+func (l *OIDLearner) GetStats() map[string]any {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	stats := make(map[string]interface{})
+	stats := make(map[string]any)
 	stats["total_tables"] = len(l.learnedTables)
 	stats["total_patterns"] = len(l.oidPatterns)
 
