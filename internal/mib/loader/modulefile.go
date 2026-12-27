@@ -3,7 +3,7 @@ package loader
 import (
 	"bufio"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,10 +44,10 @@ func (m *moduleFiles) find(module, preferred string) string {
 		}
 	}
 	if len(found) > 1 {
-		log.Printf("Warning: MIB module %s is declared by %d files (%s); using %s",
-			module, len(found), strings.Join(found, ", "), chosen)
+		slog.Warn("Several files declare a MIB module",
+			"module", module, "files", found, "using", chosen)
 	} else {
-		log.Printf("MIB module %s is declared by %s", module, chosen)
+		slog.Info("Found the file that declares a MIB module", "module", module, "file", chosen)
 	}
 	return filepath.Base(chosen)
 }

@@ -3,7 +3,7 @@
 package loader
 
 import (
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,13 +105,13 @@ func (l *Loader) report(done, total int, module string) {
 // changed is parsed again here, in the list or not, because later is too late:
 // see EnsureModule.
 func (l *Loader) Load() error {
-	log.Println("Loading MIB modules...")
+	slog.Info("Loading MIB modules...")
 
 	// Load built-in profiles first
 	if err := l.profileManager.LoadBuiltInProfiles(); err != nil {
 		return &ProfileLoadError{Err: err}
 	}
-	log.Printf("Loaded %d built-in profiles", len(l.profileManager.ListProfiles()))
+	slog.Info("Loaded built-in profiles", "profiles", len(l.profileManager.ListProfiles()))
 
 	// At startup a changed file can be detected reliably, so reparse only changed modules.
 	modules := slices.Concat(l.config.AutoLoad, l.changedModules())
@@ -121,7 +121,7 @@ func (l *Loader) Load() error {
 			load = l.refreshModule
 		}
 		if err := load(moduleName); err != nil {
-			log.Printf("Warning: failed to load module %s: %v", moduleName, err)
+			slog.Warn("Failed to load MIB module", "module", moduleName, "error", err)
 			// Continue loading other modules
 		}
 		// Reported for the failures too: an operator watching a start needs to
@@ -136,8 +136,8 @@ func (l *Loader) Load() error {
 		return &StoreError{Op: "count stored MIB metadata", Err: err}
 	}
 
-	log.Printf("MIB loading complete: %d OIDs, %d modules, %d tables",
-		oidCount, moduleCount, tableCount)
+	slog.Info("MIB loading complete",
+		"oids", oidCount, "modules", moduleCount, "tables", tableCount)
 
 	return nil
 }
@@ -148,7 +148,7 @@ func (l *Loader) Load() error {
 func (l *Loader) changedModules() []string {
 	stored, err := l.storage.ListModules()
 	if err != nil {
-		log.Printf("Warning: failed to look for changed MIB files: %v", err)
+		slog.Warn("Failed to look for changed MIB files", "error", err)
 		return nil
 	}
 
@@ -158,7 +158,7 @@ func (l *Loader) changedModules() []string {
 			continue
 		}
 		if _, err := os.Stat(info.Path); err != nil {
-			log.Printf("Warning: the file of MIB module %s cannot be read, keeping its stored objects: %v", info.Name, err)
+			slog.Warn("Failed to read the file of a MIB module; keeping its stored objects", "module", info.Name, "error", err)
 			continue
 		}
 		if moduleFileIsNewer(info) {
@@ -427,8 +427,8 @@ func (l *Loader) storeModule(info *mib.ModuleInfo) error {
 		return err
 	}
 
-	log.Printf("Loaded MIB module %s: %d OIDs, %d tables",
-		info.Name, len(parsed.oids), len(parsed.tables))
+	slog.Info("Loaded MIB module",
+		"module", info.Name, "oids", len(parsed.oids), "tables", len(parsed.tables))
 
 	return nil
 }
@@ -476,7 +476,7 @@ func (l *Loader) parseModule(info *mib.ModuleInfo) (*parsedModule, error) {
 
 	// Unresolved IMPORTS leave some objects untyped; the module still loads.
 	if degraded := report.Err(); degraded != nil {
-		log.Printf("Warning: %v", degraded)
+		slog.Warn("MIB module loaded with unresolved imports", "module", moduleName, "error", degraded)
 	}
 
 	// Table metadata is an enrichment: a module with no tables is perfectly
@@ -484,7 +484,7 @@ func (l *Loader) parseModule(info *mib.ModuleInfo) (*parsedModule, error) {
 	// leaves every object usable. So this failure is reported and not fatal.
 	tables, err := l.parser.GetTableInfo(moduleName)
 	if err != nil {
-		log.Printf("Warning: failed to read table metadata for %s: %v", moduleName, err)
+		slog.Warn("Failed to read MIB table metadata", "module", moduleName, "error", err)
 		tables = nil
 	}
 
@@ -509,7 +509,7 @@ func (l *Loader) replaceModule(parsed *parsedModule) error {
 	storedOIDs := 0
 	for _, oid := range parsed.oids {
 		if err := l.storeOID(oid); err != nil {
-			log.Printf("Warning: failed to store OID %s of %s: %v", oid.OID, moduleName, err)
+			slog.Warn("Failed to store OID", "oid", oid.OID, "module", moduleName, "error", err)
 			if storeErr == nil {
 				storeErr = err
 			}
@@ -518,12 +518,13 @@ func (l *Loader) replaceModule(parsed *parsedModule) error {
 		storedOIDs++
 	}
 	if storedOIDs < len(parsed.oids) {
-		log.Printf("Stored %d of %d OIDs from %s", storedOIDs, len(parsed.oids), moduleName)
+		slog.Warn("Stored only part of a MIB module",
+			"module", moduleName, "stored", storedOIDs, "oids", len(parsed.oids))
 	}
 
 	for _, table := range parsed.tables {
 		if err := l.storage.StoreTable(table); err != nil {
-			log.Printf("Warning: failed to store table %s of %s: %v", table.Name, moduleName, err)
+			slog.Warn("Failed to store MIB table", "table", table.Name, "module", moduleName, "error", err)
 		}
 	}
 
@@ -563,12 +564,12 @@ func (l *Loader) clearModule(moduleName string) error {
 		}
 	}
 	if staleOIDs > 0 {
-		log.Printf("Failed to delete %d of %d OIDs for module %s; the reload may leave stale entries",
-			staleOIDs, len(moduleOIDs), moduleName)
+		slog.Warn("Failed to delete some OIDs of a MIB module; the reload may leave stale entries",
+			"module", moduleName, "failed", staleOIDs, "oids", len(moduleOIDs))
 	}
 
 	if err := l.storage.DeleteModule(moduleName); err != nil {
-		log.Printf("Failed to delete module metadata for %s: %v", moduleName, err)
+		slog.Warn("Failed to delete MIB module metadata", "module", moduleName, "error", err)
 	}
 
 	return nil
