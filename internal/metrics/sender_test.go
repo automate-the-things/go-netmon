@@ -195,7 +195,7 @@ func TestARefusalTheEndpointWillRepeatIsNotRetried(t *testing.T) {
 		t.Fatalf("Export: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if testutil.ToFloat64(own.dropped.WithLabelValues("rejected")) > 0 {
 			break
@@ -257,6 +257,7 @@ func TestAnOutageIsRetriedUntilItRecovers(t *testing.T) {
 	}
 
 	failing.Store(false)
+	deadline = time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if exporter.BufferedSamples() == 0 {
 			return
@@ -303,6 +304,7 @@ func TestAQueuedBatchIsRetriedWithoutNewSamples(t *testing.T) {
 	}
 	failing.Store(false)
 
+	deadline = time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if exporter.BufferedSamples() == 0 {
 			return
@@ -608,7 +610,7 @@ func TestAFailedWriteDoesNotCountAsWritten(t *testing.T) {
 		t.Fatalf("Export: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if testutil.ToFloat64(own.dropped.WithLabelValues("rejected")) > 0 {
 			break
@@ -937,7 +939,7 @@ func TestCloseReportsWhatAnUnendingOutageLeftUnwritten(t *testing.T) {
 
 	// Let it be refused a few times, so this is unmistakably the retry path
 	// rather than a batch that never reached the endpoint at all.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for requests.Load() < 3 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -1881,7 +1883,7 @@ func TestSendCatalogAfterCloseIsRefused(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), eventLimit)
 	defer cancel()
 	var refused *ClosedError
 	if err := exporter.SendCatalog(ctx, samplesFrom(catalogBase, 5, time.Now())); !errors.As(err, &refused) {
@@ -1992,7 +1994,7 @@ func TestASecondConcurrentCatalogIsRefused(t *testing.T) {
 	at := time.Now()
 	assertBusy := func(when string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventLimit)
 		defer cancel()
 		var busy *CatalogBusyError
 		if err := exporter.SendCatalog(ctx, samplesFrom(catalogBase, 5, at)); !errors.As(err, &busy) {
