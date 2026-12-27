@@ -157,8 +157,8 @@ type MIBObject struct {
 	Index []string `json:"index,omitempty"`
 }
 
-// newMIBObject converts stored OID metadata to its wire representation.
-func newMIBObject(oid *mib.OIDMetadata) MIBObject {
+// NewMIBObject converts stored OID metadata to its wire representation.
+func NewMIBObject(oid *mib.OIDMetadata) MIBObject {
 	return MIBObject{
 		OID:         oid.OID,
 		Name:        oid.Name,
