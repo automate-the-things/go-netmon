@@ -242,14 +242,9 @@ func (s *Server) moduleParser() (*parser.Parser, error) {
 		return nil, &MIBLoaderError{Reason: "MIB loader not available"}
 	}
 
-	parserInterface := s.mibLoader.GetParser()
-	if parserInterface == nil {
+	loaderParser := s.mibLoader.GetParser()
+	if loaderParser == nil {
 		return nil, &MIBLoaderError{Reason: "MIB parser not available"}
-	}
-
-	loaderParser, ok := parserInterface.(*parser.Parser)
-	if !ok {
-		return nil, &MIBLoaderError{Reason: "MIB parser type assertion failed"}
 	}
 	return loaderParser, nil
 }

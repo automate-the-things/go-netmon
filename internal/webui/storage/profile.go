@@ -64,10 +64,7 @@ func (s *Storage) GetDeviceProfile(ctx context.Context, id int64) (*DeviceProfil
 	key := []byte(PrefixProfile + formatID(id))
 	var p DeviceProfile
 	if err := s.getJSON(key, &p); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return nil, fmt.Errorf("device profile not found")
-		}
-		return nil, fmt.Errorf("failed to get device profile: %w", err)
+		return nil, recordError(err, errDeviceProfileNotFound, "failed to get device profile")
 	}
 
 	return &p, nil
@@ -116,7 +113,7 @@ func (s *Storage) UpdateDeviceProfile(ctx context.Context, p *DeviceProfile) err
 	key := []byte(PrefixProfile + formatID(p.ID))
 	var existing DeviceProfile
 	if err := s.getJSON(key, &existing); err != nil {
-		return fmt.Errorf("device profile not found")
+		return recordError(err, errDeviceProfileNotFound, "failed to get device profile")
 	}
 
 	// If name changed, update name index
@@ -163,7 +160,7 @@ func (s *Storage) DeleteDeviceProfile(ctx context.Context, id int64) error {
 	key := []byte(PrefixProfile + formatID(id))
 	var p DeviceProfile
 	if err := s.getJSON(key, &p); err != nil {
-		return fmt.Errorf("device profile not found")
+		return recordError(err, errDeviceProfileNotFound, "failed to get device profile")
 	}
 
 	// Find every assignment before deleting anything, so that a failed read
@@ -262,7 +259,7 @@ func (s *Storage) AssignMIBToProfile(ctx context.Context, profileID, mibID int64
 		return fmt.Errorf("failed to check profile: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("profile not found")
+		return ErrProfileNotFound
 	}
 
 	// Check if MIB exists
@@ -272,7 +269,7 @@ func (s *Storage) AssignMIBToProfile(ctx context.Context, profileID, mibID int64
 		return fmt.Errorf("failed to check MIB: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("MIB not found")
+		return ErrMIBNotFound
 	}
 
 	// Create the association, leaving an existing row and its filters untouched.
@@ -299,7 +296,7 @@ func (s *Storage) RemoveMIBFromProfile(ctx context.Context, profileID, mibID int
 		return fmt.Errorf("failed to check association: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("MIB not assigned to profile")
+		return ErrMIBNotAssignedToProfile
 	}
 
 	return s.deleteKey(key)

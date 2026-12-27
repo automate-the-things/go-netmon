@@ -13,7 +13,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 )
 
 // TestHandleGenerate_ModuleFailure checks a module that fails is logged and the
@@ -31,10 +30,7 @@ func TestHandleGenerate_ModuleFailure(t *testing.T) {
 			t.Errorf("close the loader: %v", err)
 		}
 	})
-	store, ok := mibLoader.GetStorage().(*storage.Storage)
-	if !ok {
-		t.Fatal("the loader has no store")
-	}
+	store := mibLoader.GetStorage()
 
 	// A record without a name fails the dashboard's own validation.
 	for _, name := range []string{"GOOD-MIB", ""} {
