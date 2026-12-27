@@ -289,12 +289,13 @@ func (s *Server) importMIBSource(
 		log.Printf("Warning: %v", degraded)
 	}
 
-	stored, err := s.storeParsedMIB(ctx, moduleInfo.Name, storage.MIBContent{
+	stored, reloadFrom, err := s.storeParsedMIB(ctx, moduleInfo.Name, storage.MIBContent{
 		FilePath:    upload.path,
 		Description: moduleInfo.Description,
 		ObjectCount: len(oids),
 	}, tags, replace)
 	if err != nil {
+		s.undoStore(upload, loaderParser, reloadFrom)
 		return nil, err
 	}
 	stored.unresolved = report.UnresolvedCount()
@@ -377,38 +378,68 @@ func undoUpload(upload *mibUpload, stage string) {
 	}
 }
 
+// undoStore rolls back an upload that parsed but could not be stored. A
+// non-empty reloadFrom names the module file whose objects the failed store may
+// have replaced.
+func (s *Server) undoStore(upload *mibUpload, loaderParser *parser.Parser, reloadFrom string) {
+	undoUpload(upload, "store")
+
+	// The parser still holds the refused bytes and would keep serving them.
+	loaderParser.Reload()
+
+	if reloadFrom == "" {
+		return
+	}
+	if err := s.refreshModuleObjects(reloadFrom); err != nil {
+		log.Printf("WARNING: store failed and the previous MIB objects could not be reloaded: %v", err)
+	}
+}
+
+// storedModuleFile names a stored module the way the loader finds its file,
+// which need not be called after the module it declares.
+func storedModuleFile(m *storage.MIB) string {
+	if m.FilePath == "" {
+		return m.Name
+	}
+	base := filepath.Base(m.FilePath)
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
 // storeParsedMIB records a freshly parsed module, either as a new import or as
-// an in-place refresh of the record that already holds its name.
+// an in-place refresh of the record that already holds its name. When it fails
+// after touching the module's objects, the string names the file to reload them
+// from.
 func (s *Server) storeParsedMIB(
 	ctx context.Context,
 	name string,
 	content storage.MIBContent,
 	tags []string,
 	replace bool,
-) (*importedMIB, error) {
+) (*importedMIB, string, error) {
 	existing, err := s.storage.GetMIBByName(ctx, name)
 
 	var notFound *storage.MIBNotFoundError
 	switch {
 	case errors.As(err, &notFound):
 		// Not imported yet: a refresh imports it.
-		return s.createParsedMIB(ctx, name, content, tags)
+		created, createErr := s.createParsedMIB(ctx, name, content, tags)
+		return created, "", createErr
 	case err != nil:
-		return nil, err
+		return nil, "", err
 	case !replace:
-		return nil, &storage.MIBExistsError{Name: existing.Name, ID: existing.ID}
+		return nil, "", &storage.MIBExistsError{Name: existing.Name, ID: existing.ID}
 	}
 
 	// Reload the objects before the record, so RefreshedAt advances only when objects changed.
 	if refreshErr := s.refreshModuleObjects(name); refreshErr != nil {
-		return nil, refreshErr
+		return nil, storedModuleFile(existing), refreshErr
 	}
 
 	record, err := s.storage.ReplaceMIBContent(ctx, name, content)
 	if err != nil {
-		return nil, err
+		return nil, storedModuleFile(existing), err
 	}
-	return &importedMIB{record: record, replaced: true}, nil
+	return &importedMIB{record: record, replaced: true}, "", nil
 }
 
 // createParsedMIB stores a module that has not been imported before.
