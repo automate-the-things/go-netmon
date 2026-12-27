@@ -428,7 +428,6 @@ func syncConfigurationFromWebUI(ctx context.Context, poll *poller.Poller, webuiU
 		return fmt.Errorf("failed to apply configuration: %w", err)
 	}
 
-	log.Printf("Successfully synchronized %d devices from WebUI", len(syncConfig.Devices))
 	return nil
 }
 

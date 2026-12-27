@@ -34,8 +34,8 @@ not contact the web UI.
 | MIB modules | the local file and the web UI |
 
 The local `devices` list is not replaced. Keep it empty (`devices: []`, as in
-`deploy/config.yaml`) when the web UI holds the devices. **Do not name one device
-in both places**: it is then polled twice.
+`deploy/config.yaml`) when the web UI holds the devices. A device named in both
+places is polled once, with the web UI's settings.
 
 If the sync fails, only the local devices are polled.
 
@@ -46,7 +46,8 @@ If the sync fails, only the local devices are polled.
 2. `syncConfigurationFromWebUI` (`cmd/go-netmon/main.go`) fetches the
    configuration and applies it. Each synced device is polled from the moment it
    is added.
-3. `Poller.Start` starts the enabled devices of the local file.
+3. `Poller.Start` starts the enabled devices of the local file. It skips, and logs,
+   a name that is already polled.
 
 ## Client
 
@@ -71,9 +72,8 @@ device is skipped, and the rest continue, when:
 | It fails validation | `Warning: invalid device configuration` |
 | It cannot be added, for example because the name is taken | `Warning: failed to add device` |
 
-- `snmp_version` `v2c` and `v3` become `2c` and `3`. `v1` is not converted, so an
-  SNMPv1 device fails validation and is skipped. It is polled once the web UI
-  registers it through the control API.
+- `snmp_version` `v1`, `v2c` and `v3` become `1`, `2c` and `3`. A FIPS build refuses
+  SNMPv1 and SNMPv2c, so such a device is skipped there.
 - A device with no enabled module is polled with the poller's built-in profile
   named by `profile`, or `default` when that is empty. A name that is not a
   built-in profile cannot be added, and the device is skipped.
@@ -124,7 +124,7 @@ storage and every MIB the web UI knows.
 
 - `name`: unique device name
 - `address`: host, with `:port` appended unless the port is 0 or 161
-- `snmp_version`: the web UI's value (`v1`, `v2c` or `v3`); the poller converts `v2c` and `v3` to `2c` and `3`, but not `v1`
+- `snmp_version`: the web UI's value (`v1`, `v2c` or `v3`); the poller drops the `v`
 - `community`: SNMP v1/v2c community string
 - `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password`: SNMPv3 credentials, omitted when empty
 - `poll_interval`: the device's own interval in seconds; 0 when it inherits, and the poller then applies `global.default_poll_interval`
@@ -152,11 +152,13 @@ Starting configuration synchronization with WebUI at http://webui:8080
 Successfully synchronized configuration: 3 devices, 5 MIB modules (version: 1730000000)
 Applying synchronized configuration to poller...
 Added device router1 (address: 203.0.113.1:161, profile: cisco)
-Successfully applied configuration: 3/3 devices enabled and added
-Successfully synchronized 3 devices from WebUI
+Applied configuration from WebUI: 3 devices added, 0 failed, 0 disabled
 No enabled devices to poll - poller will wait for devices to be added via API
 Poller started successfully with 0 enabled devices
 ```
+
+The `Successfully synchronized configuration` line counts what the web UI sent, and
+the `Applied configuration` line what became of it.
 
 The `Loaded configuration` line and the last two lines count the devices of the
 local file only. They do not mean that the synced devices are missing.

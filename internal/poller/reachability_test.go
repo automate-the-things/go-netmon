@@ -218,7 +218,7 @@ func TestReachabilityBacksOffAndRecovers(t *testing.T) {
 	if r.unreachable() {
 		t.Error("a newly registered device starts out unreachable")
 	}
-	if due := r.due(); !due.IsZero() {
+	if due := r.snapshot().nextPoll; !due.IsZero() {
 		t.Errorf("due = %s before any cycle has been recorded, want the zero time", due)
 	}
 
@@ -229,9 +229,9 @@ func TestReachabilityBacksOffAndRecovers(t *testing.T) {
 		t.Errorf("first recorded cycle earned %s, want the device's own interval %s", got, interval)
 	}
 
-	// due() must equal record()'s own now plus the returned delay, bracketed by readings around the call.
+	// nextPoll must equal record()'s own now plus the returned delay, bracketed by readings around the call.
 	earliest, latest := before.Add(got), after.Add(got)
-	if due := r.due(); due.Before(earliest) || due.After(latest) {
+	if due := r.snapshot().nextPoll; due.Before(earliest) || due.After(latest) {
 		t.Errorf("due = %s, want the scheduled instant within [%s, %s]", due, earliest, latest)
 	}
 
@@ -277,7 +277,7 @@ func TestReachabilityPublishesTheOutcomeAndItsRetryTogether(t *testing.T) {
 	if !r.unreachable() {
 		t.Fatal("a cycle the device answered nothing of left it reported reachable")
 	}
-	due := r.due()
+	due := r.snapshot().nextPoll
 	if due.IsZero() {
 		t.Fatal("the device is unreachable and has no scheduled retry: a status read here tells an operator the device is down and never says when it will be tried")
 	}

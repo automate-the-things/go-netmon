@@ -135,10 +135,6 @@ func (r *reachability) unreachable() bool { return r.state.Load().consecutive > 
 // failures reports how many cycles in a row the device has answered nothing.
 func (r *reachability) failures() int { return int(r.state.Load().consecutive) }
 
-// due reports when the next poll is scheduled, or the zero time before the
-// first cycle has been recorded.
-func (r *reachability) due() time.Time { return r.state.Load().nextPoll }
-
 // delay reports the wait the last recorded cycle earned, which is the device's
 // own interval until one has been.
 func (r *reachability) delay() time.Duration { return r.state.Load().delay }

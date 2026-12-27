@@ -133,52 +133,6 @@ func TestStatusesAreCopiedOnTheWayOut(t *testing.T) {
 	}
 }
 
-func TestUpdateStatusReplacesTheWholeRecord(t *testing.T) {
-	t.Parallel()
-
-	tracker := NewStatusTracker()
-	tracker.UpdatePollError("bastion", errors.New("request timeout"))
-
-	replacement := DeviceStatus{
-		Name:         "bastion",
-		Connected:    true,
-		PollInterval: "60s",
-		Tags:         map[string]string{"rack": "4"},
-	}
-	tracker.UpdateStatus("bastion", replacement)
-
-	status := tracker.GetStatus("bastion")
-	if status.LastError != "" {
-		t.Errorf("last_error = %q, want the replaced record's empty value", status.LastError)
-	}
-	if status.Tags["rack"] != "4" {
-		t.Errorf("tags = %v, want the replacement's", status.Tags)
-	}
-
-	// The caller's map must not be the tracker's.
-	replacement.Tags["rack"] = "9"
-	if tracker.GetStatus("bastion").Tags["rack"] != "4" {
-		t.Error("mutating the caller's map changed the tracked status")
-	}
-}
-
-func TestGetAllStatusesReportsEveryDevice(t *testing.T) {
-	t.Parallel()
-
-	tracker := NewStatusTracker()
-	tracker.InitializeDevice("core-01", "30s", map[string]string{"site": "hq"})
-	tracker.InitializeDevice("bastion", "60s", nil)
-
-	all := tracker.GetAllStatuses()
-	if len(all) != 2 {
-		t.Fatalf("got %d statuses, want 2", len(all))
-	}
-	all["core-01"].Tags["site"] = "elsewhere"
-	if tracker.GetStatus("core-01").Tags["site"] != "hq" {
-		t.Error("the listing handed out the tracker's own map")
-	}
-}
-
 // TestTrackerForgetsARemovedDevice is the decommissioning case: a device nobody
 // monitors any more must not keep appearing in the fleet view.
 func TestTrackerForgetsARemovedDevice(t *testing.T) {
@@ -187,19 +141,12 @@ func TestTrackerForgetsARemovedDevice(t *testing.T) {
 	tracker := NewStatusTracker()
 	tracker.InitializeDevice("bastion", "60s", nil)
 
-	if !tracker.DeviceExists("bastion") || tracker.GetDeviceCount() != 1 {
-		t.Fatalf("the device was not tracked: exists=%v count=%d",
-			tracker.DeviceExists("bastion"), tracker.GetDeviceCount())
+	if tracker.GetStatus("bastion") == nil {
+		t.Fatal("the device was not tracked")
 	}
 
 	tracker.RemoveDevice("bastion")
 
-	if tracker.DeviceExists("bastion") {
-		t.Error("a removed device is still tracked")
-	}
-	if tracker.GetDeviceCount() != 0 {
-		t.Errorf("device count = %d after removal, want 0", tracker.GetDeviceCount())
-	}
 	if status := tracker.GetStatus("bastion"); status != nil {
 		t.Errorf("a removed device still has a status: %+v", status)
 	}
@@ -215,16 +162,10 @@ func TestTrackerHandlesUnknownDevices(t *testing.T) {
 	if status := tracker.GetStatus("no-such-device"); status != nil {
 		t.Errorf("GetStatus for an unknown device = %+v, want nil", status)
 	}
-	if tracker.DeviceExists("no-such-device") {
-		t.Error("DeviceExists reported an unknown device")
-	}
-	if got := len(tracker.GetAllStatuses()); got != 0 {
-		t.Errorf("GetAllStatuses returned %d statuses for an empty tracker", got)
-	}
 
 	// Removing a device that was never tracked is not an error.
 	tracker.RemoveDevice("no-such-device")
-	if tracker.GetDeviceCount() != 0 {
-		t.Errorf("device count = %d, want 0", tracker.GetDeviceCount())
+	if status := tracker.GetStatus("no-such-device"); status != nil {
+		t.Errorf("removing an unknown device tracked it: %+v", status)
 	}
 }

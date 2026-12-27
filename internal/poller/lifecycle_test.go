@@ -80,8 +80,8 @@ func TestRemoveDeviceDoesNotWaitForAnInFlightPoll(t *testing.T) {
 	if elapsed >= budget {
 		t.Fatalf("RemoveDevice took %v: it waited for the device's SNMP budget (%v per attempt)", elapsed, budget)
 	}
-	if p.GetPoolSize() != 0 {
-		t.Errorf("pool size = %d, want the removed device's client released", p.GetPoolSize())
+	if p.pool.Size() != 0 {
+		t.Errorf("pool size = %d, want the removed device's client released", p.pool.Size())
 	}
 }
 

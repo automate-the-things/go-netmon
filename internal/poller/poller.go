@@ -4,6 +4,7 @@ package poller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -158,6 +159,12 @@ func (w *worker) awaitCommit() {
 	w.commitMu.Unlock() //nolint:gocritic,staticcheck // a barrier: the wait IS the point
 }
 
+// awaitClient waits until no client is being created for the worker.
+func (w *worker) awaitClient() {
+	w.clientMu.Lock()
+	w.clientMu.Unlock() //nolint:gocritic,staticcheck // a barrier: the wait IS the point
+}
+
 // retired reports whether this worker's device has been removed; a poll in flight is not interrupted.
 func (w *worker) retired() bool {
 	select {
@@ -232,7 +239,15 @@ func (p *Poller) Start(ctx context.Context) error {
 			// OIDs can be selected.
 			p.hydrateModules(ctx, device)
 
-			if err := p.startWorker(device); err != nil {
+			// The startup sync runs before Start and may have added this name.
+			// Its device stays, and the local one is not polled beside it.
+			err := p.whenFree(ctx, device.Name, func() error { return p.startWorker(device) })
+			var exists *DeviceExistsError
+			if errors.As(err, &exists) {
+				log.Printf("Device %s is already polled; skipping the one in the local configuration", device.Name)
+				continue
+			}
+			if err != nil {
 				return fmt.Errorf("failed to start worker for device %s: %w", device.Name, err)
 			}
 		}
@@ -282,13 +297,14 @@ func (p *Poller) Stop() error {
 	for _, c := range creds {
 		_ = c.Destroy()
 	}
+
+	// Close the result channel whatever happened to the connections: a second
+	// Stop does nothing, so its reader would wait for good.
+	close(p.resultChan)
+
 	if closeErr != nil {
 		return fmt.Errorf("error closing SNMP connections: %w", closeErr)
 	}
-
-	// Close result channel
-	close(p.resultChan)
-
 	return nil
 }
 
@@ -297,8 +313,19 @@ func (p *Poller) Results() <-chan *PollResult {
 	return p.resultChan
 }
 
-// startWorker starts a polling worker for a device
+// startWorker starts a polling worker for a device; the caller holds p.mu.
 func (p *Poller) startWorker(device *config.Device) error {
+	w, err := p.newWorker(device)
+	if err != nil {
+		return err
+	}
+	p.launch(w)
+	return nil
+}
+
+// newWorker builds a device's worker without starting it. Everything that can refuse a device happens here, so an update
+// can fail before it removes the device it replaces. The caller destroys the credentials of a worker it does not launch.
+func (p *Poller) newWorker(device *config.Device) (*worker, error) {
 	// Select OIDs based on device modules or profile (if MIB loader is available)
 	var oids []*mib.OIDMetadata
 	if p.mibLoader != nil {
@@ -308,7 +335,7 @@ func (p *Poller) startWorker(device *config.Device) error {
 			storageInterface := p.mibLoader.GetStorage()
 			mibStorage, ok := storageInterface.(*storage.Storage)
 			if !ok || mibStorage == nil {
-				return fmt.Errorf("failed to get MIB storage")
+				return nil, fmt.Errorf("failed to get MIB storage")
 			}
 
 			// Read only the modules this device polls, not the whole store.
@@ -316,7 +343,7 @@ func (p *Poller) startWorker(device *config.Device) error {
 			for _, module := range device.Modules {
 				found, err := mibStorage.ListModuleOIDs(module)
 				if err != nil {
-					return fmt.Errorf("failed to list OIDs for module %s: %w", module, err)
+					return nil, fmt.Errorf("failed to list OIDs for module %s: %w", module, err)
 				}
 				moduleOIDs = append(moduleOIDs, found...)
 			}
@@ -336,7 +363,7 @@ func (p *Poller) startWorker(device *config.Device) error {
 			var err error
 			oids, err = profileMgr.SelectOIDsForProfile(profileName)
 			if err != nil {
-				return fmt.Errorf("failed to select OIDs for profile %s: %w", profileName, err)
+				return nil, fmt.Errorf("failed to select OIDs for profile %s: %w", profileName, err)
 			}
 
 			if len(oids) == 0 {
@@ -353,7 +380,7 @@ func (p *Poller) startWorker(device *config.Device) error {
 		// Rejected rather than defaulted: a worker whose schedule is zero polls
 		// in a loop as fast as the device will answer, and the device did not
 		// ask to be polled at all.
-		return &IntervalError{Device: device.Name, Interval: interval}
+		return nil, &IntervalError{Device: device.Name, Interval: interval}
 	}
 
 	// The worker keeps its own copy of the device, and the copy keeps no
@@ -361,10 +388,10 @@ func (p *Poller) startWorker(device *config.Device) error {
 	owned := *device
 	creds, err := snmp.SealCredentials(context.Background(), p.sealer, &owned)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	w := &worker{
+	return &worker{
 		device:     &owned,
 		creds:      creds,
 		client:     nil, // Lazy initialization
@@ -376,20 +403,22 @@ func (p *Poller) startWorker(device *config.Device) error {
 		pool:       p.pool, // Need pool reference for lazy client creation
 		logger:     p.logger.With("device", device.Name),
 		removed:    make(chan struct{}),
-		health:     newReachability(device.Name, interval),
-	}
+	}, nil
+}
 
-	// Store worker (caller must hold p.mu lock)
-	p.registry[device.Name] = &registration{worker: w}
+// launch registers a worker under its device's name and starts it; the caller holds p.mu and has found the name free.
+func (p *Poller) launch(w *worker) {
+	name := w.device.Name
 
-	// Start worker goroutine. ctx bounds the work this call may do; the worker
-	// itself runs under the poller's own lifetime.
+	// Created here and not in newWorker: it publishes the gauge, which belongs to the previous worker until now.
+	w.health = newReachability(name, w.interval)
+	p.registry[name] = &registration{worker: w}
+
+	// The worker runs under the poller's own lifetime.
 	p.wg.Add(1)
 	go w.run(p.baseCtx, &p.wg)
 
-	log.Printf("Started worker for device %s (profile: %s, interval: %s)", device.Name, device.Profile, interval)
-
-	return nil
+	log.Printf("Started worker for device %s (profile: %s, interval: %s)", name, w.device.Profile, w.interval)
 }
 
 // run executes a worker's polling loop, asking for the next wait after each poll so retries can back off.
@@ -445,26 +474,26 @@ func (w *worker) ensureClient() error {
 		return nil
 	}
 
+	if w.retired() {
+		return errDeviceRemoved
+	}
+
 	// Create SNMP client
 	client, err := w.pool.GetOrCreateWithCredentials(w.device, w.creds)
 	if err != nil {
 		return fmt.Errorf("failed to create SNMP client: %w", err)
 	}
 
+	// RemoveDevice waits for clientMu before it frees the name, so the client
+	// dropped here is this worker's and not a replacement's.
+	if w.retired() {
+		_ = w.pool.Remove(w.device.Name)
+		return errDeviceRemoved
+	}
+
 	w.client = client
 	log.Printf("Initialized SNMP client for device %s", w.device.Name)
 	return nil
-}
-
-// isScalarOID determines if an OID is a scalar that needs .0 appended
-// An OID is scalar if it's NOT a table, column, or table entry
-func isScalarOID(oid *mib.OIDMetadata) bool {
-	// If it's a table, column, or table entry, it's NOT scalar
-	if oid.IsTable || oid.IsColumn || oid.IsTableEntry {
-		return false
-	}
-	// Everything else (including objects marked as IsScalar=false) is scalar
-	return true
 }
 
 // ensureScalarSuffix ensures a scalar OID ends with .0
@@ -557,7 +586,8 @@ func (w *worker) poll(ctx context.Context) {
 	var health cycle
 
 	// planned counts this cycle's SNMP operations and attempted those sent.
-	planned := len(tableOIDs) + (len(scalarOIDs)+maxOIDsPerRequest-1)/maxOIDsPerRequest
+	chunks := (len(scalarOIDs) + maxOIDsPerRequest - 1) / maxOIDsPerRequest
+	planned := len(tableOIDs) + chunks
 	attempted := 0
 
 	// Poll scalar OIDs using GetMultiple (batch operation with chunking)
@@ -578,7 +608,7 @@ func (w *worker) poll(ctx context.Context) {
 			w.logger.DebugContext(ctx, "polling scalar OID chunk",
 				"oids", len(chunk),
 				"chunk", i/maxOIDsPerRequest+1,
-				"chunks", (len(scalarOIDs)+maxOIDsPerRequest-1)/maxOIDsPerRequest)
+				"chunks", chunks)
 			// Slicing the sample is only worth doing if it will be printed.
 			if i == 0 && len(chunk) > 0 && traceOIDs {
 				w.logger.DebugContext(ctx, "first chunk sample", "oids", chunk[:min(5, len(chunk))])
@@ -600,7 +630,7 @@ func (w *worker) poll(ctx context.Context) {
 
 		if pollErr == nil && len(allResults) > 0 {
 			log.Printf("Successfully polled %d scalar OIDs in %d chunks for device %s",
-				len(scalarOIDs), (len(scalarOIDs)+maxOIDsPerRequest-1)/maxOIDsPerRequest, w.device.Name)
+				len(scalarOIDs), chunks, w.device.Name)
 		}
 	}
 
@@ -767,7 +797,48 @@ func (p *Poller) AddDevice(ctx context.Context, device *config.Device) error {
 	// slow enough to be felt: see hydrateModules.
 	p.hydrateModules(ctx, device)
 
-	// Wait for a retiring device of this name and register under one hold of p.mu, re-checking at the top of the loop.
+	return p.whenFree(ctx, device.Name, func() error { return p.startWorker(device) })
+}
+
+// UpdateDevice replaces a polled device, or adds it when the name is free.
+//
+// Removing a device destroys its credentials, so it cannot be put back. The
+// replacement is therefore built first, and an error from building it, or a
+// canceled ctx, leaves the old device polled.
+func (p *Poller) UpdateDevice(ctx context.Context, device *config.Device) error {
+	if err := device.Validate(); err != nil {
+		return fmt.Errorf("invalid device: %w", err)
+	}
+
+	p.hydrateModules(ctx, device)
+
+	replacement, err := p.newWorker(device)
+	if err != nil {
+		return err
+	}
+
+	// The last point at which the caller can give up. From here the update runs to its end.
+	if err = ctx.Err(); err != nil {
+		_ = replacement.creds.Destroy()
+		return fmt.Errorf("update device %s: %w", device.Name, err)
+	}
+
+	if err = p.RemoveDevice(device.Name); err != nil {
+		log.Printf("Warning: failed to remove old device %s: %v", device.Name, err)
+	}
+
+	err = p.whenFree(context.WithoutCancel(ctx), device.Name, func() error {
+		p.launch(replacement)
+		return nil
+	})
+	if err != nil {
+		_ = replacement.creds.Destroy()
+	}
+	return err
+}
+
+// whenFree waits for a retiring device of this name, then runs register under the same hold of p.mu that found the name free.
+func (p *Poller) whenFree(ctx context.Context, name string, register func() error) error {
 	p.mu.Lock()
 	for {
 		if p.stopped {
@@ -775,16 +846,14 @@ func (p *Poller) AddDevice(ctx context.Context, device *config.Device) error {
 			return fmt.Errorf("poller is stopped")
 		}
 
-		// ONE lookup answers the whole question. Absent is free, a worker is
-		// taken, a retirement is wait -- and there is no fourth reading to
-		// forget, which is what the two maps kept producing.
-		entry, held := p.registry[device.Name]
+		// One registry lookup answers: absent is free, a worker is taken, a retirement is wait.
+		entry, held := p.registry[name]
 		if !held {
 			break
 		}
 		if entry.live() {
 			p.mu.Unlock()
-			return &DeviceExistsError{Device: device.Name}
+			return &DeviceExistsError{Device: name}
 		}
 
 		retired := entry.retired
@@ -792,14 +861,13 @@ func (p *Poller) AddDevice(ctx context.Context, device *config.Device) error {
 		select {
 		case <-retired:
 		case <-ctx.Done():
-			return fmt.Errorf("add device %s: %w", device.Name, ctx.Err())
+			return fmt.Errorf("add device %s: %w", name, ctx.Err())
 		}
 		p.mu.Lock()
 	}
 	defer p.mu.Unlock()
 
-	// Start worker for the new device
-	return p.startWorker(device)
+	return register()
 }
 
 // RemoveDevice dynamically removes a device from the poller.
@@ -837,8 +905,11 @@ func (p *Poller) RemoveDevice(deviceName string) error {
 	// the map and keeps polling a device nobody asked for any more.
 	w.stop()
 
+	// Wait out a client being created, which the connect timeout bounds. A later
+	// ensureClient sees the removal and creates none.
+	w.awaitClient()
+
 	// Wait out a commit in progress (bounded, no network I/O), not the poll itself.
-	//
 	w.awaitCommit()
 
 	// Now that nothing more can be published for this device, its series goes.
@@ -859,14 +930,4 @@ func (p *Poller) RemoveDevice(deviceName string) error {
 	}
 
 	return nil
-}
-
-// GetPoolSize returns the number of SNMP clients in the pool
-func (p *Poller) GetPoolSize() int {
-	return p.pool.Size()
-}
-
-// HealthCheck performs a health check on all devices
-func (p *Poller) HealthCheck() map[string]error {
-	return p.pool.HealthCheck()
 }
