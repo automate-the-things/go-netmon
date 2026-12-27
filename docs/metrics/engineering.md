@@ -51,7 +51,6 @@ No consumer builds one by hand.
 | `MetricName("ifInOctets")` | `snmp_ifInOctets` |
 | `InfoMetricName("ifDescr")` | `snmp_ifdescr_info` |
 | `IndexLabel("ifIndex")` | `ifindex` |
-| `RawOIDMetricName(oid)` | the unresolved-OID name |
 | `EntitySensorMetricName` | the entity sensor name for a sensor type |
 | `IsInfoMetric` | whether a name is an info metric |
 | `IdentityLabel` | the reading's label that holds an info metric's value |
