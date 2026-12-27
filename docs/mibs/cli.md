@@ -146,7 +146,16 @@ Prints the name, module, type and polling flags of one stored object.
 go run ./cmd/check-oid 1.3.6.1.2.1.2.2.1.10
 ```
 
-It takes one argument, the OID, and no flags. It always opens
-`/app/data/mib-storage`, and fails while the poller holds that store. It exits 1
-when the argument is missing, the store cannot be opened or the OID is not
-stored. It is a development tool and is not part of a release.
+It takes one argument, the OID, after the flag:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-storage` | `mib.storage_path` of the file `CONFIG_PATH` names, or `./data/mib-storage` when there is no such file | MIB store to open |
+
+A relative path is relative to the working directory, as in the poller. In the
+container that is `/app`, so the default store is `/app/data/mib-storage`.
+
+It fails while the poller holds the store. It exits 1 when the argument is
+missing, the configuration is invalid and `-storage` is not given, the store
+does not exist or cannot be opened, or the OID is not stored. It is a
+development tool and is not part of a release.
