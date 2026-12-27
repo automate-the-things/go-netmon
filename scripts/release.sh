@@ -96,12 +96,9 @@ remote_main="${remote_main%%[[:space:]]*}"
 "$script_dir/release-version-check.sh" "$version"
 
 mapfile -t fragments < <(changelog_fragments)
-if [ "${#fragments[@]}" -eq 0 ] && [ -z "$(changelog_unreleased_body)" ]; then
-    die "nothing to release: changelog.d/ holds no fragment and [Unreleased] is empty"
-fi
-# The fold itself, checked without writing: a malformed or empty fragment, a
-# section that already exists for the version or a CHANGELOG.md with no
-# [Unreleased] fails here, a dry run included.
+# The fold itself, checked without writing: nothing to release, a malformed or
+# empty fragment, a section that already exists for the version or a
+# CHANGELOG.md with no [Unreleased] fails here, a dry run included.
 "$script_dir/changelog-assemble.sh" --check "$version"
 
 if [ "$dry_run" = 1 ]; then

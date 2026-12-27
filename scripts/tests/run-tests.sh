@@ -1702,6 +1702,54 @@ CASES
     [ "$failed" -eq 0 ]
 }
 
+# netmon-backup restores what backup.sh wrote, and the other way round, so the
+# lists in netmon-stack.sh and in internal/backup/component.go must agree.
+test_component_and_file_lists_match_netmon_backup() {
+    local go_file="$SCRIPTS_DIR/../internal/backup/component.go" go_lists shell_lists
+    # Prints "component NAME VOLUME DESCRIPTION" per component in restore order,
+    # then each file list.
+    go_lists="$(awk '
+        function quoted(line, out) {
+            while (match(line, /"[^"]*"/)) {
+                out = out " " substr(line, RSTART + 1, RLENGTH - 2)
+                line = substr(line, RSTART + RLENGTH)
+            }
+            return out
+        }
+        /^\tComponent[A-Za-z]+ +Component = "/ { split($0, q, "\""); name[$1] = q[2]; next }
+        /^func AllComponents\(/ { mode = "all" }
+        /^func \(c Component\) Volume\(/ { mode = "volume" }
+        /^func \(c Component\) Description\(/ { mode = "text" }
+        /^func ConfigFiles\(/ { config = quoted($0) }
+        /^func ReferenceFiles\(/ { reference = quoted($0) }
+        /^}/ { mode = "" }
+        mode == "all" && /^\t\tComponent/ { sub(/,$/, "", $1); order[++n] = $1 }
+        /^\tcase Component/ { current = $2; sub(/:$/, "", current) }
+        /^\tdefault:/ { current = "" }
+        mode == "volume" && /return "/ { split($0, q, "\""); volume[current] = q[2] }
+        mode == "text" && /return "/ && current != "ComponentConfig" { split($0, q, "\""); text[current] = q[2] }
+        END {
+            for (i = 1; i <= n; i++)
+                printf "component %s|%s|%s\n", name[order[i]], volume[order[i]], text[order[i]]
+            print "config" config
+            print "reference" reference
+        }' "$go_file")" || fail "cannot read $go_file" || return 1
+    shell_lists="$(
+        # shellcheck source=lib/netmon-stack.sh
+        source "$SCRIPTS_DIR/lib/netmon-stack.sh"
+        for c in "${NETMON_COMPONENTS[@]}"; do
+            text="$(component_description "$c")"
+            [ "$c" = config ] && text=""
+            printf 'component %s|%s|%s\n' "$c" "$(component_volume "$c")" "$text"
+        done
+        printf 'config %s\n' "${NETMON_CONFIG_FILES[*]}"
+        printf 'reference %s\n' "${NETMON_REFERENCE_FILES[*]}"
+    )"
+    # The volume and the text of a known component show that the Go file was read.
+    assert_contains "reads the Go lists" "$go_lists" "component grafana|grafana-data|Grafana database" || return 1
+    assert_eq "component and file lists" "$shell_lists" "$go_lists"
+}
+
 # A guard is not a guard until it has been seen to refuse. This is the meta
 # test for assert_contains's empty-needle check: the helper every other
 # assertion in this file is built on.

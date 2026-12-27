@@ -30,14 +30,9 @@ Options:
                          directory the compose file bind-mounts
   -h, --help             Show this help
 
-Components: config, mibs, webui, poller, metrics, grafana
-
-  config   bind-mounted repository config (config.yaml, prometheus.yml)
-  mibs     MIB source tree bind-mounted read-only into the poller and web UI
-  webui    devices, profiles, MIB assignments, poll intervals, MIB catalog
-  poller   poller MIB metadata store and uploaded MIB files
-  metrics  Prometheus TSDB - all metric history
-  grafana  Grafana database and dashboards
+EOF
+    component_help
+    cat <<'EOF'
 
 Restoring 'mibs' writes into the host directory the stack bind-mounts, i.e.
 your working copy - not a Docker volume. The directory is emptied first and the
