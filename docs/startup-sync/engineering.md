@@ -72,9 +72,8 @@ device is skipped, and the rest continue, when:
 | It fails validation | `Warning: invalid device configuration` |
 | It cannot be added, for example because the name is taken | `Warning: failed to add device` |
 
-- `snmp_version` `v2c` and `v3` become `2c` and `3`. `v1` is not converted, so an
-  SNMPv1 device fails validation and is skipped. It is polled once the web UI
-  registers it through the control API.
+- `snmp_version` `v1`, `v2c` and `v3` become `1`, `2c` and `3`. A FIPS build refuses
+  SNMPv1 and SNMPv2c, so such a device is skipped there.
 - A device with no enabled module is polled with the poller's built-in profile
   named by `profile`, or `default` when that is empty. A name that is not a
   built-in profile cannot be added, and the device is skipped.
@@ -125,7 +124,7 @@ storage and every MIB the web UI knows.
 
 - `name`: unique device name
 - `address`: host, with `:port` appended unless the port is 0 or 161
-- `snmp_version`: the web UI's value (`v1`, `v2c` or `v3`); the poller converts `v2c` and `v3` to `2c` and `3`, but not `v1`
+- `snmp_version`: the web UI's value (`v1`, `v2c` or `v3`); the poller drops the `v`
 - `community`: SNMP v1/v2c community string
 - `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password`: SNMPv3 credentials, omitted when empty
 - `poll_interval`: the device's own interval in seconds; 0 when it inherits, and the poller then applies `global.default_poll_interval`
