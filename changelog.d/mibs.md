@@ -8,3 +8,5 @@
 - **mibs**: A MIB store that cannot be read is reported when a device's profile is applied, instead of looking like a profile with no objects. ([#36](../../issues/36))
 - **mibs**: A module of which some objects could not be stored is reported as failed and loaded again on the next request, instead of being recorded as complete. ([#36](../../issues/36))
 - **mibs**: Closing a MIB store, or failing to open one, releases its block cache of up to 64 MB instead of holding it. ([#36](../../issues/36))
+- **mibs**: A restart loads a changed MIB file for every stored module, not only for those in `mib.auto_load`, and warns about a stored module whose file is gone. ([#36](../../issues/36))
+- **mibs**: A module assigned to a device is loaded and polled when its file has another name than the module. ([#36](../../issues/36))
