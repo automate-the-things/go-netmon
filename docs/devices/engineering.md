@@ -53,8 +53,9 @@ Fields and status codes are in [api.md](../api/api.md#devices).
 
 ## Known gaps
 
-- Renaming a device registers the new name and leaves the old one polling until the
-  poller restarts.
+- Renaming a device removes the old name from the poller, then registers the new one. A
+  failed removal is only logged, and leaves the old name polling until the poller
+  restarts.
 - Creating a device with a name already in use answers `500`, as do an update and a
   delete of an unknown ID.
 - The startup sync does not convert `v1`, so the poller skips an SNMPv1 device until

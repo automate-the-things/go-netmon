@@ -74,7 +74,8 @@ triggered alarms.
 - Turn **Polled** off to keep a device without polling it.
 - The form has no poll interval field. An interval set through the API is
   cleared when you save the device in the form.
-- After you rename a device, the poller can go on polling the old name until it
+- When you rename a device, the poller stops polling the old name. If the poller
+  cannot be reached at that moment, it can go on polling the old name until it
   restarts.
 - A device is deleted only when the poller confirms it has stopped polling it.
   If that fails, nothing is deleted. Try again when the poller is reachable.

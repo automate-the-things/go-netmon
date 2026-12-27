@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
@@ -46,19 +47,7 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Register device with poller (graceful degradation - don't fail if poller is down)
-	if s.pollerClient != nil {
-		modules, err := s.getDeviceModules(r.Context(), device.ID)
-		if err != nil {
-			log.Printf("Warning: failed to get device modules: %v", err)
-			modules = moduleSelection{}
-		}
-
-		if err := s.pollerClient.RegisterDevice(r.Context(), &device, modules.Modules, modules.Filters); err != nil {
-			log.Printf("Warning: failed to register device with poller: %v", err)
-			// Don't fail - device is saved in DB
-		}
-	}
+	s.pushDevice(r.Context(), &device, "register device with poller", PollerClient.RegisterDevice)
 
 	respondJSON(w, http.StatusCreated, newDeviceView(device, s.polling()))
 }
@@ -119,21 +108,40 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update device in poller (graceful degradation - don't fail if poller is down)
-	if s.pollerClient != nil {
-		modules, err := s.getDeviceModules(r.Context(), device.ID)
-		if err != nil {
-			log.Printf("Warning: failed to get device modules: %v", err)
-			modules = moduleSelection{}
-		}
-
-		if err := s.pollerClient.UpdateDevice(r.Context(), &device, modules.Modules, modules.Filters); err != nil {
-			log.Printf("Warning: failed to update device in poller: %v", err)
-			// Don't fail - device is updated in DB
+	ctx := r.Context()
+	if stored.Name != device.Name {
+		// The poller knows a device by its name. Both calls share one budget, so a silent poller cannot outlast the response.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, HandlerBudget)
+		defer cancel()
+		if err := s.detachFromPoller(ctx, stored.Name); err != nil {
+			// The wrapper's text is about a delete, so only its cause is logged.
+			log.Printf("Warning: failed to remove the old name %q of a renamed device from poller: %v", stored.Name, errors.Unwrap(err))
 		}
 	}
+	s.pushDevice(ctx, &device, "update device in poller", PollerClient.UpdateDevice)
 
 	respondJSON(w, http.StatusOK, newDeviceView(device, s.polling()))
+}
+
+// pushDevice sends a saved device and its modules to the poller with push. A failure is only logged: the device is saved.
+func (s *Server) pushDevice(
+	ctx context.Context, device *storage.Device, action string,
+	push func(PollerClient, context.Context, *storage.Device, []string, map[string]config.ModuleFilter) error,
+) {
+	if s.pollerClient == nil {
+		return
+	}
+
+	modules, err := s.getDeviceModules(ctx, device.ID)
+	if err != nil {
+		log.Printf("Warning: failed to get device modules: %v", err)
+		modules = moduleSelection{}
+	}
+
+	if err := push(s.pollerClient, ctx, device, modules.Modules, modules.Filters); err != nil {
+		log.Printf("Warning: failed to %s: %v", action, err)
+	}
 }
 
 // writeDeviceWriteError answers 400 for a rejected poll interval, a device this
