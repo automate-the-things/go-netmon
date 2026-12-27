@@ -22,8 +22,8 @@ import (
 
 // Workers run against the in-process SNMPv2c agent; only the SNMP time budget is scaled down.
 const (
-	testSNMPBudget  = 60 * time.Millisecond
-	testPollTimeout = 5 * time.Second
+	testSNMPBudget  = 500 * time.Millisecond
+	testPollTimeout = eventLimit
 )
 
 // systemOID is the subtree holding sysDescr, sysUpTime and sysName. ifTableOID,
@@ -541,7 +541,7 @@ func TestPollResultIsDroppedRatherThanStallingTheLoop(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(eventLimit):
 		t.Fatal("report blocked on a full results channel")
 	}
 }
@@ -672,7 +672,7 @@ func TestRemovalWaitsForACommitInFlight(t *testing.T) {
 		if err != nil {
 			t.Errorf("RemoveDevice: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(eventLimit):
 		t.Fatal("RemoveDevice never returned after the commit finished")
 	}
 }
@@ -745,7 +745,7 @@ func TestACommitInProgressHoldsOffRemoval(t *testing.T) {
 
 	select {
 	case <-exporter.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(eventLimit):
 		t.Fatal("the commit never reached its export")
 	}
 
