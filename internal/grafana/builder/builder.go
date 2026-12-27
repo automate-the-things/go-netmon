@@ -15,12 +15,8 @@ import (
 
 // Config contains builder configuration
 type Config struct {
-	PrometheusDataSource string
-	RefreshInterval      string
-	DeviceLabel          string
-	OIDLabel             string
-	MetricPrefix         string
-	PrometheusURL        string // URL for querying Prometheus to check metric existence
+	MetricPrefix  string
+	PrometheusURL string // URL for querying Prometheus to check metric existence
 }
 
 // Builder generates Grafana dashboards from MIB storage
@@ -29,7 +25,6 @@ type Builder struct {
 	storage    *storage.Storage
 	panelGen   *PanelGenerator
 	varGen     *VariableGenerator
-	queryGen   *QueryBuilder
 	promClient *PrometheusClient
 }
 
@@ -53,8 +48,7 @@ func New(config *Config, store *storage.Storage) *Builder {
 		config:     config,
 		storage:    store,
 		panelGen:   NewPanelGenerator(config.MetricPrefix),
-		varGen:     NewVariableGenerator(config.MetricPrefix),
-		queryGen:   NewQueryBuilder(config.MetricPrefix),
+		varGen:     NewVariableGenerator(),
 		promClient: promClient,
 	}
 }
@@ -62,11 +56,7 @@ func New(config *Config, store *storage.Storage) *Builder {
 // DefaultConfig returns default builder configuration
 func DefaultConfig() *Config {
 	return &Config{
-		PrometheusDataSource: "Prometheus",
-		RefreshInterval:      "30s",
-		DeviceLabel:          promname.DeviceLabel,
-		OIDLabel:             promname.OIDLabel,
-		MetricPrefix:         promname.Prefix,
+		MetricPrefix: promname.Prefix,
 	}
 }
 
@@ -127,11 +117,7 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 	spec := template.NewDashboardSpec(module)
 
 	// Add device variable (using template types)
-	sampleOID := pollableOIDs[0].OID
-	deviceVar := b.varGen.GenerateDeviceVariable(sampleOID)
-
-	templateVar := b.convertToTemplateVariable(deviceVar)
-	spec.AddVariable(templateVar)
+	spec.AddVariable(b.convertToTemplateVariable(b.varGen.GenerateDeviceVariable()))
 
 	// Get tables in this module
 	tables, err := b.storage.ListTables(moduleName)
@@ -157,15 +143,7 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 
 	// Add interface variable if this dashboard has table columns
 	if len(tableOIDMap) > 0 {
-		// Use first table's first OID to query interface names
-		for _, columns := range tableOIDMap {
-			if len(columns) > 0 {
-				interfaceVar := b.varGen.GenerateInterfaceVariable(columns[0].OID)
-				interfaceTemplateVar := b.convertToTemplateVariable(interfaceVar)
-				spec.AddVariable(interfaceTemplateVar)
-				break
-			}
-		}
+		spec.AddVariable(b.convertToTemplateVariable(b.varGen.GenerateInterfaceVariable()))
 	}
 
 	// Generate panels

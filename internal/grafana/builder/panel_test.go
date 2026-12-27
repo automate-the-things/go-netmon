@@ -150,7 +150,7 @@ func TestPanelGenerator_GenerateScalarPanel(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pg.ResetPanelID()
+			pg.nextPanelID = 1
 			panel, err := pg.GenerateScalarPanel(tt.oid, tt.gridPos)
 
 			if (err != nil) != tt.wantErr {
@@ -217,7 +217,7 @@ func TestPanelGenerator_GenerateCounterPanel(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pg.ResetPanelID()
+			pg.nextPanelID = 1
 			panel, err := pg.GenerateCounterPanel(tt.oid, tt.gridPos)
 
 			if (err != nil) != tt.wantErr {
@@ -291,7 +291,7 @@ func TestPanelGenerator_GenerateGaugePanel(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pg.ResetPanelID()
+			pg.nextPanelID = 1
 			panel, err := pg.GenerateGaugePanel(tt.oid, tt.gridPos)
 
 			if (err != nil) != tt.wantErr {
@@ -369,7 +369,7 @@ func TestPanelGenerator_GenerateTablePanels(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pg.ResetPanelID()
+			pg.nextPanelID = 1
 			panels, err := pg.GenerateTablePanels(tt.table, tt.columns, tt.startY)
 
 			if (err != nil) != tt.wantErr {
@@ -656,32 +656,6 @@ func TestPanelGenerator_buildThresholds(t *testing.T) {
 	}
 }
 
-func TestPanelGenerator_ResetPanelID(t *testing.T) {
-	pg := NewPanelGenerator("snmp__")
-
-	// Generate some panels to increment ID
-	oid := &mib.OIDMetadata{
-		OID:      "1.3.6.1.2.1.1.1.0",
-		Name:     "sysDescr",
-		Type:     "OctetString",
-		IsScalar: true,
-	}
-	gridPos := grafana.GridPos{H: 8, W: 12, X: 0, Y: 0}
-
-	_, _ = pg.GenerateScalarPanel(oid, gridPos)
-	_, _ = pg.GenerateScalarPanel(oid, gridPos)
-
-	if pg.nextPanelID == 1 {
-		t.Error("Panel ID should have incremented")
-	}
-
-	pg.ResetPanelID()
-
-	if pg.nextPanelID != 1 {
-		t.Errorf("ResetPanelID() nextPanelID = %v, want 1", pg.nextPanelID)
-	}
-}
-
 // Benchmark tests
 func BenchmarkPanelGenerator_GenerateScalarPanel(b *testing.B) {
 	pg := NewPanelGenerator("snmp__")
@@ -695,7 +669,7 @@ func BenchmarkPanelGenerator_GenerateScalarPanel(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		pg.ResetPanelID()
+		pg.nextPanelID = 1
 		_, _ = pg.GenerateScalarPanel(oid, gridPos)
 	}
 }
