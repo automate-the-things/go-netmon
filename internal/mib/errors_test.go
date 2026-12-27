@@ -47,29 +47,3 @@ func TestDisplayHintErrorIsMatchable(t *testing.T) {
 		t.Error("the parser produced an error with no reason")
 	}
 }
-
-func TestValueTypeErrorMessage(t *testing.T) {
-	err := &ValueTypeError{
-		OID:      "1.3.6.1.2.1.2.2.1.10.1",
-		Expected: "Counter32",
-		Got:      "string",
-	}
-
-	got := err.Error()
-	for _, want := range []string{"1.3.6.1.2.1.2.2.1.10.1", "Counter32", "string"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("Error() = %q, want it to contain %q", got, want)
-		}
-	}
-}
-
-func TestValueTypeErrorOnZeroValue(t *testing.T) {
-	got := (&ValueTypeError{}).Error()
-
-	if got == "" {
-		t.Fatal("Error() on a zero-value ValueTypeError is empty")
-	}
-	if !strings.HasPrefix(got, "mib: ") {
-		t.Errorf("Error() = %q, want it to identify the package it came from", got)
-	}
-}

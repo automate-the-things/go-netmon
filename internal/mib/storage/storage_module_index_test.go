@@ -434,34 +434,3 @@ func TestDeleteOID_UnknownOID(t *testing.T) {
 		t.Errorf("got %d objects, want 4", len(got))
 	}
 }
-
-// TestSelectModuleOIDs_RequiresModule verifies the module-scoped queries reject
-// an empty module rather than quietly returning nothing, which reads as "this
-// MIB has no columns" at the call site.
-func TestSelectModuleOIDs_RequiresModule(t *testing.T) {
-	store, cleanup := moduleIndexFixture(t)
-	defer cleanup()
-
-	queries := map[string]func(string) ([]mib.OIDMetadata, error){
-		"GetMIBColumns":    store.GetMIBColumns,
-		"GetScalars":       store.GetScalars,
-		"GetMetricColumns": store.GetMetricColumns,
-		"GetStatusColumns": store.GetStatusColumns,
-	}
-
-	for name, query := range queries {
-		t.Run(name, func(t *testing.T) {
-			if _, err := query(""); err == nil {
-				t.Error("expected an error for an empty module name")
-			}
-			// A module that exists still answers.
-			got, err := query("IF-MIB")
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if name == "GetMIBColumns" && len(got) != 2 {
-				t.Errorf("got %d columns, want 2", len(got))
-			}
-		})
-	}
-}

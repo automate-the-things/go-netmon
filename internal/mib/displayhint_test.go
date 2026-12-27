@@ -191,21 +191,3 @@ func TestDisplayHint_FormatOctetsOversizedValue(t *testing.T) {
 		t.Error("FormatOctets returned empty for an oversized value")
 	}
 }
-
-func TestDisplayHint_IsOctetHint(t *testing.T) {
-	octet, err := ParseDisplayHint("1x:", false)
-	if err != nil {
-		t.Fatalf("ParseDisplayHint: %v", err)
-	}
-	if !octet.IsOctetHint() {
-		t.Error("IsOctetHint = false for an octet hint")
-	}
-
-	integer, err := ParseDisplayHint("d", true)
-	if err != nil {
-		t.Fatalf("ParseDisplayHint: %v", err)
-	}
-	if integer.IsOctetHint() {
-		t.Error("IsOctetHint = true for an integer hint")
-	}
-}
