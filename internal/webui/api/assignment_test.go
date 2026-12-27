@@ -355,7 +355,7 @@ func TestResolveDeviceModules(t *testing.T) {
 				if err := store.AssignMIBToDevice(ctx, deviceID, pausedID); err != nil {
 					t.Fatalf("failed to assign MIB: %v", err)
 				}
-				if err := store.SetDeviceMIBAssignment(ctx, deviceID, pausedID, storage.MIBAssignment{Enabled: false}); err != nil {
+				if err := store.SetDeviceMIBAssignment(deviceID, pausedID, storage.MIBAssignment{Enabled: false}); err != nil {
 					t.Fatalf("failed to disable MIB: %v", err)
 				}
 			},
@@ -369,7 +369,7 @@ func TestResolveDeviceModules(t *testing.T) {
 					t.Fatalf("failed to assign MIB: %v", err)
 				}
 				assignment := storage.MIBAssignment{Enabled: true, IncludeNames: []string{"^ifIn"}, MaxOIDs: 8}
-				if err := store.SetDeviceMIBAssignment(ctx, deviceID, mibID, assignment); err != nil {
+				if err := store.SetDeviceMIBAssignment(deviceID, mibID, assignment); err != nil {
 					t.Fatalf("failed to set assignment: %v", err)
 				}
 			},
@@ -390,7 +390,7 @@ func TestResolveDeviceModules(t *testing.T) {
 				if err := store.AssignProfileToDevice(ctx, deviceID, profileID); err != nil {
 					t.Fatalf("failed to assign profile: %v", err)
 				}
-				if err := store.SetProfileMIBAssignment(ctx, profileID, mibID, storage.MIBAssignment{
+				if err := store.SetProfileMIBAssignment(profileID, mibID, storage.MIBAssignment{
 					Enabled:      true,
 					IncludeNames: []string{"^fromProfile"},
 				}); err != nil {
@@ -400,7 +400,7 @@ func TestResolveDeviceModules(t *testing.T) {
 				if err := store.AssignMIBToDevice(ctx, deviceID, mibID); err != nil {
 					t.Fatalf("failed to assign MIB to device: %v", err)
 				}
-				if err := store.SetDeviceMIBAssignment(ctx, deviceID, mibID, storage.MIBAssignment{
+				if err := store.SetDeviceMIBAssignment(deviceID, mibID, storage.MIBAssignment{
 					Enabled:      true,
 					IncludeNames: []string{"^fromDevice"},
 				}); err != nil {
@@ -427,7 +427,7 @@ func TestResolveDeviceModules(t *testing.T) {
 				if err := store.AssignMIBToDevice(ctx, deviceID, mibID); err != nil {
 					t.Fatalf("failed to assign MIB to device: %v", err)
 				}
-				if err := store.SetDeviceMIBAssignment(ctx, deviceID, mibID, storage.MIBAssignment{Enabled: false}); err != nil {
+				if err := store.SetDeviceMIBAssignment(deviceID, mibID, storage.MIBAssignment{Enabled: false}); err != nil {
 					t.Fatalf("failed to disable MIB: %v", err)
 				}
 			},
@@ -449,14 +449,14 @@ func TestResolveDeviceModules(t *testing.T) {
 					}
 				}
 
-				if err := store.SetProfileMIBAssignment(ctx, first, mibID, storage.MIBAssignment{
+				if err := store.SetProfileMIBAssignment(first, mibID, storage.MIBAssignment{
 					Enabled:      true,
 					IncludeNames: []string{"^ifIn"},
 					MaxOIDs:      20,
 				}); err != nil {
 					t.Fatalf("failed to set profile assignment: %v", err)
 				}
-				if err := store.SetProfileMIBAssignment(ctx, second, mibID, storage.MIBAssignment{
+				if err := store.SetProfileMIBAssignment(second, mibID, storage.MIBAssignment{
 					Enabled:      true,
 					IncludeNames: []string{"^ifOut"},
 					MaxOIDs:      6,
@@ -481,7 +481,7 @@ func TestResolveDeviceModules(t *testing.T) {
 				if err := store.AssignProfileToDevice(ctx, deviceID, profileID); err != nil {
 					t.Fatalf("failed to assign profile: %v", err)
 				}
-				if err := store.SetProfileMIBAssignment(ctx, profileID, mibID, storage.MIBAssignment{Enabled: false}); err != nil {
+				if err := store.SetProfileMIBAssignment(profileID, mibID, storage.MIBAssignment{Enabled: false}); err != nil {
 					t.Fatalf("failed to disable MIB: %v", err)
 				}
 			},
@@ -581,7 +581,7 @@ func TestHandleDeviceMIBAssignment(t *testing.T) {
 			t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
 		}
 
-		stored, err := server.storage.DeviceMIBAssignment(ctx, deviceID, pausedID)
+		stored, err := server.storage.DeviceMIBAssignment(deviceID, pausedID)
 		if err != nil {
 			t.Fatalf("failed to read back assignment: %v", err)
 		}
@@ -611,7 +611,7 @@ func TestHandleDeviceMIBAssignment(t *testing.T) {
 			t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
 		}
 
-		stored, err := server.storage.DeviceMIBAssignment(ctx, deviceID, mibID)
+		stored, err := server.storage.DeviceMIBAssignment(deviceID, mibID)
 		if err != nil {
 			t.Fatalf("failed to read back assignment: %v", err)
 		}
@@ -640,7 +640,7 @@ func TestHandleDeviceMIBAssignment(t *testing.T) {
 			t.Errorf("response %q does not name the offending pattern", rec.Body.String())
 		}
 
-		stored, err := server.storage.DeviceMIBAssignment(ctx, deviceID, mibID)
+		stored, err := server.storage.DeviceMIBAssignment(deviceID, mibID)
 		if err != nil {
 			t.Fatalf("failed to read back assignment: %v", err)
 		}
@@ -820,7 +820,7 @@ func TestHandleGetDeviceMIBsCarriesAssignments(t *testing.T) {
 	if err := server.storage.AssignMIBToDevice(ctx, deviceID, directID); err != nil {
 		t.Fatalf("failed to assign MIB: %v", err)
 	}
-	if err := server.storage.SetDeviceMIBAssignment(ctx, deviceID, directID, storage.MIBAssignment{Enabled: false}); err != nil {
+	if err := server.storage.SetDeviceMIBAssignment(deviceID, directID, storage.MIBAssignment{Enabled: false}); err != nil {
 		t.Fatalf("failed to disable MIB: %v", err)
 	}
 	if err := server.storage.AssignMIBToProfile(ctx, profileID, profileMIBID); err != nil {
@@ -878,7 +878,7 @@ func TestHandleGetProfileMIBsCarriesAssignments(t *testing.T) {
 			t.Fatalf("failed to assign MIB: %v", err)
 		}
 	}
-	if err := server.storage.SetProfileMIBAssignment(ctx, profileID, filteredID, storage.MIBAssignment{
+	if err := server.storage.SetProfileMIBAssignment(profileID, filteredID, storage.MIBAssignment{
 		Enabled:     true,
 		ExcludeOIDs: []string{"^1\\.3\\.6\\.1\\.2\\.1\\.2\\.2\\.1\\.1"},
 	}); err != nil {
@@ -962,7 +962,7 @@ func TestGetDeviceMIBNames(t *testing.T) {
 				t.Fatalf("failed to assign MIB: %v", err)
 			}
 		}
-		if err := server.storage.SetDeviceMIBAssignment(ctx, deviceID, pausedID, storage.MIBAssignment{Enabled: false}); err != nil {
+		if err := server.storage.SetDeviceMIBAssignment(deviceID, pausedID, storage.MIBAssignment{Enabled: false}); err != nil {
 			t.Fatalf("failed to disable MIB: %v", err)
 		}
 
