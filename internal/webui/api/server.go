@@ -464,9 +464,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 
 	log.Printf("Web UI server serving on %s", listener.Addr())
 
+	drained := make(chan struct{})
 	// #nosec G118 -- the shutdown deadline must not inherit ctx: this goroutine
 	// only wakes once ctx is already canceled.
-	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
 		<-ctx.Done()
