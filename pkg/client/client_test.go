@@ -125,6 +125,21 @@ func TestListDevices_ServerError(t *testing.T) {
 	}
 }
 
+func TestListDevicesBoundsALongErrorBody(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, strings.Repeat("x", 8192), http.StatusBadGateway)
+	})
+
+	_, err := c.ListDevices(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error is %T, want *APIError", err)
+	}
+	if len(apiErr.Body) != 2048 {
+		t.Errorf("error body is %d bytes, want 2048", len(apiErr.Body))
+	}
+}
+
 func TestGetDevice_NotFound(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "device not found", http.StatusNotFound)
