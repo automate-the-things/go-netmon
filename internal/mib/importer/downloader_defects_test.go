@@ -40,31 +40,42 @@ func TestDownloadAllRejectsConcurrencyBelowOne(t *testing.T) {
 	}
 }
 
-// downloadGoroutines counts the live goroutines DownloadAll started. Counting
-// by stack keeps idle HTTP connections and other tests out of the number.
+// downloadGoroutines counts the live goroutines DownloadAll started: its
+// workers and its progress report. Counting by stack keeps idle HTTP
+// connections and other tests out of the number.
 func downloadGoroutines() int {
 	buf := make([]byte, 1<<20)
 	count := 0
 	for _, stack := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-		if strings.Contains(stack, "DownloadAll.func") {
+		if strings.Contains(stack, "DownloadAll.func") || strings.Contains(stack, "(*progressCounts).report") {
 			count++
 		}
 	}
 	return count
 }
 
+// TestDownloadAllEndsItsProgressGoroutine cancels the download before it
+// starts: with MIBs left over, only DownloadAll's stop call ends the progress
+// report, which otherwise ends by itself at its next tick.
 func TestDownloadAllEndsItsProgressGoroutine(t *testing.T) {
-	outputDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outputDir, "IF-MIB.my"), []byte("present"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
 	before := downloadGoroutines()
-	if _, err := NewDownloader("http://127.0.0.1:0", time.Second).DownloadAll(context.Background(), []string{"IF-MIB"},
-		&DownloadOptions{OutputDir: outputDir, MaxConcurrency: 1, ProgressUpdates: true}); err != nil {
-		t.Fatalf("DownloadAll: %v", err)
+	if _, err := NewDownloader("http://127.0.0.1:0", time.Second).DownloadAll(ctx, []string{"IF-MIB"},
+		&DownloadOptions{OutputDir: t.TempDir(), MaxConcurrency: 1, ProgressUpdates: true}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
 	}
-	if after := downloadGoroutines(); after > before {
+
+	// A goroutine that has called Done can still be listed while it exits, so
+	// the count gets time to settle.
+	deadline := time.Now().Add(3 * time.Second)
+	after := downloadGoroutines()
+	for after > before && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		after = downloadGoroutines()
+	}
+	if after > before {
 		t.Errorf("DownloadAll left %d goroutine(s) running", after-before)
 	}
 }
