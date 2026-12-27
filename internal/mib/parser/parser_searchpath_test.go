@@ -3,6 +3,7 @@ package parser
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
@@ -110,6 +111,64 @@ func TestLoadExactFile(t *testing.T) {
 		if info, err := p.LoadExactFile(filepath.Join(dir, name)); err == nil {
 			t.Errorf("LoadExactFile of a missing %s read %s", name, info.Path)
 		}
+	}
+}
+
+// TestLoadUploadedFile checks the file at the path is read when the parser holds
+// the module from another file, and that a module new to the parser can import
+// one loaded from a file not called after it.
+func TestLoadUploadedFile(t *testing.T) {
+	earlier, dir := t.TempDir(), t.TempDir()
+	p := New(standardMIBs(t), earlier, dir)
+	if err := p.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(p.Close)
+
+	load := func(path, module string) {
+		t.Helper()
+		info, err := p.LoadUploadedFile(path)
+		if err != nil {
+			t.Fatalf("LoadUploadedFile(%s): %v", path, err)
+		}
+		if info.Name != module || info.Path != path {
+			t.Errorf("LoadUploadedFile(%s) read module %s from %s", path, info.Name, info.Path)
+		}
+	}
+	resolved := func(want bool) {
+		t.Helper()
+		objects, _, err := p.ParseModuleWithReport("TEST-LEAF-MIB")
+		if err != nil {
+			t.Fatalf("parse the leaf: %v", err)
+		}
+		if (len(objects) > 0) != want {
+			t.Errorf("the leaf has %d resolved objects, want resolved = %t", len(objects), want)
+		}
+	}
+
+	writeModule(t, earlier, "vendor", rootModule)
+	load(writeModule(t, dir, "root-alias", rootModule), "TEST-ROOT-SMI")
+	load(writeModule(t, dir, "vendor", leafModule), "TEST-LEAF-MIB")
+	resolved(true)
+
+	// The leaf is loaded, so this one discards it and the aliased root.
+	load(writeModule(t, dir, "TEST-LEAF-MIB", leafModule), "TEST-LEAF-MIB")
+	resolved(false)
+
+	writeModule(t, dir, "TEST-ROOT-SMI", rootModule)
+	resolved(true)
+
+	// gosmi does not know this extension, so it finds the earlier file.
+	path := filepath.Join(dir, "vendor.upload")
+	if err := os.WriteFile(path, []byte(leafModule), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	info, err := p.LoadUploadedFile(path)
+	if err == nil {
+		t.Fatalf("LoadUploadedFile(%s) read %s", path, info.Path)
+	}
+	if strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), earlier) {
+		t.Errorf("the error names a directory: %v", err)
 	}
 }
 

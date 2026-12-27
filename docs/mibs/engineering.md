@@ -30,12 +30,17 @@ Main methods:
   whose `Unresolved` lists the objects that came out without an OID,
   `MissingImports` the modules named in IMPORTS that could not be loaded, and
   `Untyped` the scalars and columns kept without a resolved type. See §1.6.
-  If no object resolved, it reloads gosmi once and parses again, because gosmi
-  caches a failed import.
+  If no object resolved, it reloads gosmi once and parses the module's file
+  again, because gosmi caches a failed import.
 - `GetTableInfo(name)`: returns a `TableInfo` for every table node in the module.
 - `LoadModuleFromFile(path)`: loads the module in one file, adding the file's
   directory to the search path for that load only. The file name may differ from
-  the module name; the returned `ModuleInfo.Name` is the declared name.
+  the module name; the returned `ModuleInfo.Name` is the declared name. A module
+  gosmi already holds is returned as it was first read.
+- `LoadUploadedFile(path)`: loads the module in exactly this file, for an import.
+  It reloads gosmi first if a module of the declared name is already loaded.
+- `LoadExactFile(path)`: reloads gosmi, then loads the module in exactly this
+  file. The undo of a failed import uses it.
 - `Close()`: shuts gosmi down and drops every module it has loaded.
 
 ### 1.1 What `parseNode` extracts
@@ -284,7 +289,9 @@ module record is returned. Clearing a module does not delete its `tbl:` records,
 so a table the file no longer defines stays in the store.
 
 `LoadModule` does not call `Reload`. gosmi keeps each module it has loaded, so a
-second load of an edited file in the same process stores the earlier content.
+second load of an edited file in the same process stores the earlier content. A
+web UI import is not affected: it loads the uploaded file with `LoadUploadedFile`
+first, and is refused if the parser holds the module from another file.
 
 ### 4.2 File names and module names
 
