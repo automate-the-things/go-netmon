@@ -92,6 +92,11 @@ var systemInfoOIDs = map[string]string{
 	"1.3.6.1.2.1.1.6.0":  "sys_location",  // sysLocation (without leading dot)
 }
 
+// numericMetricName is the name an object's numeric readings are published under; infoMetricName is its text counterpart.
+func numericMetricName(objectName string) string {
+	return metricNamePrefix + SanitizeMetricName(objectName)
+}
+
 // SanitizeMetricName converts an OID or name to a valid Prometheus metric name
 // Prometheus metric names must match [a-zA-Z_:][a-zA-Z0-9_:]*
 func SanitizeMetricName(name string) string {
