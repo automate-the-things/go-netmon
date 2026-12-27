@@ -213,27 +213,16 @@ func (s *Storage) ListOIDs(oidPrefix string) ([]*mib.OIDMetadata, error) {
 func (s *Storage) listOIDsLocked(oidPrefix string) ([]*mib.OIDMetadata, error) {
 	lower, upper := oidScanBounds(oidPrefix)
 
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: lower,
-		UpperBound: upper,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
 	var oids []*mib.OIDMetadata
-	for iter.First(); iter.Valid(); iter.Next() {
+	err := s.scanLocked(lower, upper, func(value []byte) {
 		var meta mib.OIDMetadata
-		if err := json.Unmarshal(iter.Value(), &meta); err != nil {
-			continue // Skip entries that are not valid OID metadata.
+		if err := json.Unmarshal(value, &meta); err != nil {
+			return // Skip entries that are not valid OID metadata.
 		}
 		oids = append(oids, &meta)
-	}
-
-	if err := iter.Error(); err != nil {
-		return nil, fmt.Errorf("iterator error: %w", err)
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return oids, nil
@@ -294,23 +283,11 @@ func (s *Storage) listModuleOIDsLocked(module string) ([]*mib.OIDMetadata, bool,
 
 // moduleOIDKeysLocked returns the OID keys the index holds for a module.
 func (s *Storage) moduleOIDKeysLocked(module string) ([]string, error) {
-	lower := PrefixModuleOID + module + ":"
-
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: []byte(lower),
-		UpperBound: []byte(prefixSuccessor(lower)),
+	var keys []string
+	err := s.scanPrefixLocked(PrefixModuleOID+module+":", func(value []byte) {
+		keys = append(keys, string(value))
 	})
 	if err != nil {
-		return nil, &IndexError{Module: module, Op: "scan", Cause: err}
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
-	var keys []string
-	for iter.First(); iter.Valid(); iter.Next() {
-		keys = append(keys, string(iter.Value()))
-	}
-	if err := iter.Error(); err != nil {
 		return nil, &IndexError{Module: module, Op: "scan", Cause: err}
 	}
 
@@ -379,6 +356,33 @@ func (s *Storage) backfillModuleIndex(module string) ([]*mib.OIDMetadata, error)
 	}
 
 	return matched, nil
+}
+
+// scanLocked calls visit with each value in the key range [lower, upper), in
+// key order. The value is only valid during the call. An iterator that cannot
+// be created, or that stops early, is an error, and what visit has gathered by
+// then is incomplete. The caller holds s.mu.
+func (s *Storage) scanLocked(lower, upper []byte, visit func(value []byte)) error {
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: lower, UpperBound: upper})
+	if err != nil {
+		return fmt.Errorf("failed to create iterator: %w", err)
+	}
+	// Iteration has finished; a close error cannot change the rows already read.
+	defer func() { _ = iter.Close() }()
+
+	for iter.First(); iter.Valid(); iter.Next() {
+		visit(iter.Value())
+	}
+	if err := iter.Error(); err != nil {
+		return fmt.Errorf("iterator error: %w", err)
+	}
+
+	return nil
+}
+
+// scanPrefixLocked is scanLocked over every key that starts with prefix.
+func (s *Storage) scanPrefixLocked(prefix string, visit func(value []byte)) error {
+	return s.scanLocked([]byte(prefix), []byte(prefixSuccessor(prefix)), visit)
 }
 
 // oidScanBounds returns the key range [P, P+"/") covering an OID subtree, or the whole OID keyspace.
@@ -492,28 +496,15 @@ func (s *Storage) ListModules() ([]*mib.ModuleInfo, error) {
 	defer s.mu.RUnlock()
 
 	var modules []*mib.ModuleInfo
-
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: []byte(PrefixModule),
-		UpperBound: []byte(prefixSuccessor(PrefixModule)),
+	err := s.scanPrefixLocked(PrefixModule, func(value []byte) {
+		var info mib.ModuleInfo
+		if err := json.Unmarshal(value, &info); err != nil {
+			return // Skip invalid entries
+		}
+		modules = append(modules, &info)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
-	for iter.First(); iter.Valid(); iter.Next() {
-		var info mib.ModuleInfo
-		if err := json.Unmarshal(iter.Value(), &info); err != nil {
-			continue // Skip invalid entries
-		}
-
-		modules = append(modules, &info)
-	}
-
-	if err := iter.Error(); err != nil {
-		return nil, fmt.Errorf("iterator error: %w", err)
+		return nil, err
 	}
 
 	return modules, nil
@@ -580,29 +571,15 @@ func (s *Storage) ListTables(module string) ([]*mib.TableInfo, error) {
 	defer s.mu.RUnlock()
 
 	var tables []*mib.TableInfo
-	keyPrefix := PrefixTable + module + ":"
-
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: []byte(keyPrefix),
-		UpperBound: []byte(prefixSuccessor(keyPrefix)),
+	err := s.scanPrefixLocked(PrefixTable+module+":", func(value []byte) {
+		var table mib.TableInfo
+		if err := json.Unmarshal(value, &table); err != nil {
+			return // Skip invalid entries
+		}
+		tables = append(tables, &table)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
-	for iter.First(); iter.Valid(); iter.Next() {
-		var table mib.TableInfo
-		if err := json.Unmarshal(iter.Value(), &table); err != nil {
-			continue // Skip invalid entries
-		}
-
-		tables = append(tables, &table)
-	}
-
-	if err := iter.Error(); err != nil {
-		return nil, fmt.Errorf("iterator error: %w", err)
+		return nil, err
 	}
 
 	return tables, nil
@@ -658,25 +635,9 @@ func (s *Storage) Count() (oids, modules, tables int, err error) {
 
 // countPrefix reports how many keys share a prefix, returning iteration errors; the caller holds s.mu.
 func (s *Storage) countPrefix(prefix string) (int, error) {
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: []byte(prefix),
-		UpperBound: []byte(prefixSuccessor(prefix)),
-	})
-	if err != nil {
-		return 0, fmt.Errorf("failed to create iterator: %w", err)
-	}
-	defer func() {
-		// Iteration has finished; a close error cannot change the rows read.
-		_ = iter.Close()
-	}()
-
 	count := 0
-	for iter.First(); iter.Valid(); iter.Next() {
-		count++
-	}
-
-	if err := iter.Error(); err != nil {
-		return 0, fmt.Errorf("iterator error: %w", err)
+	if err := s.scanPrefixLocked(prefix, func([]byte) { count++ }); err != nil {
+		return 0, err
 	}
 
 	return count, nil
