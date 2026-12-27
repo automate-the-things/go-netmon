@@ -38,13 +38,19 @@ type catalogCache struct {
 	// without a Prometheus.
 	read func(context.Context) metricCatalogResult
 
-	mu     sync.RWMutex
+	mu     sync.Mutex
 	held   metricCatalogResult
 	primed bool
 
-	// filling serializes fetches, so a burst of dashboard loads against a
-	// cold cache makes one request to Prometheus rather than one each.
-	filling sync.Mutex
+	// running is the read in progress, or nil. There is one at a time, and a
+	// burst of dashboard loads against a cold cache shares its answer.
+	running *catalogAttempt
+}
+
+// catalogAttempt is one read of the catalog. result is set before done is closed.
+type catalogAttempt struct {
+	done   chan struct{}
+	result metricCatalogResult
 }
 
 func newCatalogCache(read func(context.Context) metricCatalogResult) *catalogCache {
@@ -57,28 +63,30 @@ func newCatalogCache(read func(context.Context) metricCatalogResult) *catalogCac
 // dashboard opened in the seconds after a restart should wait and get labeled
 // panels, not render unlabeled ones and leave the operator wondering why the
 // units are missing.
+//
+// Callers that arrive during a read share its answer, a failure included: each
+// waits for one read at most, and only a later call reads again.
 func (c *catalogCache) Catalog(ctx context.Context) metricCatalogResult {
-	c.mu.RLock()
+	c.mu.Lock()
 	if c.primed {
 		held := c.held
-		c.mu.RUnlock()
+		c.mu.Unlock()
 		return held
 	}
-	c.mu.RUnlock()
-
-	c.filling.Lock()
-	defer c.filling.Unlock()
-
-	// Another caller may have filled it while this one waited for the lock.
-	c.mu.RLock()
-	primed := c.primed
-	held := c.held
-	c.mu.RUnlock()
-	if primed {
-		return held
+	attempt := c.running
+	if attempt == nil {
+		// Other callers may share this read, so it outlives the request that
+		// started it. The Prometheus client's own timeout bounds it.
+		attempt = c.start(context.WithoutCancel(ctx))
 	}
+	c.mu.Unlock()
 
-	return c.fill(ctx)
+	select {
+	case <-attempt.done:
+		return attempt.result
+	case <-ctx.Done():
+		return metricCatalogResult{entries: map[string]CatalogEntry{}}
+	}
 }
 
 // Refresh re-reads the catalog and replaces what is held.
@@ -88,26 +96,47 @@ func (c *catalogCache) Catalog(ctx context.Context) metricCatalogResult {
 // blanking it: the descriptions it holds are still the best available answer,
 // and replacing them with nothing would strip every panel of its units and
 // enumerations because Prometheus was briefly unwell.
+//
+// It never shares a read already in progress, which may predate the change that
+// asked for this one.
 func (c *catalogCache) Refresh(ctx context.Context) {
-	c.filling.Lock()
-	defer c.filling.Unlock()
+	c.mu.Lock()
+	for c.running != nil {
+		earlier := c.running
+		c.mu.Unlock()
+		<-earlier.done
+		c.mu.Lock()
+	}
+	attempt := c.start(ctx)
+	c.mu.Unlock()
 
-	c.fill(ctx)
+	<-attempt.done
 }
 
-// fill reads the catalog and stores it when it is readable. The caller holds c.filling.
-func (c *catalogCache) fill(ctx context.Context) metricCatalogResult {
-	fresh := c.read(ctx)
+// start begins a read of the catalog. The caller holds c.mu, and c.running is nil.
+func (c *catalogCache) start(ctx context.Context) *catalogAttempt {
+	attempt := &catalogAttempt{done: make(chan struct{})}
+	c.running = attempt
 
-	c.mu.RLock()
-	primed, held := c.primed, c.held
-	c.mu.RUnlock()
+	go func() {
+		fresh := c.read(ctx)
 
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		attempt.result = c.keep(fresh)
+		c.running = nil
+		close(attempt.done)
+	}()
+	return attempt
+}
+
+// keep stores a readable catalog and returns the one to serve. The caller holds c.mu.
+func (c *catalogCache) keep(fresh metricCatalogResult) metricCatalogResult {
 	// An unreadable catalog is not an empty one: keep what is held.
-	if !fresh.readable && primed {
+	if !fresh.readable && c.primed {
 		log.Printf("WARNING: the metric catalog could not be re-read; keeping %d entries",
-			len(held.entries))
-		return held
+			len(c.held.entries))
+		return c.held
 	}
 
 	// Nor is it a first fill: the next load must ask again.
@@ -115,11 +144,8 @@ func (c *catalogCache) fill(ctx context.Context) metricCatalogResult {
 		return fresh
 	}
 
-	c.mu.Lock()
 	c.held = fresh
 	c.primed = true
-	c.mu.Unlock()
-
 	return fresh
 }
 

@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // The catalog is cached between reads.
@@ -147,4 +149,109 @@ func TestAFailedFirstReadIsNotHeld(t *testing.T) {
 	if calls != 2 {
 		t.Errorf("Prometheus was asked %d times, want 2", calls)
 	}
+}
+
+// stalledRead is a catalog read that answers only after stall.
+func stalledRead(source *countingRead, stall time.Duration) func(context.Context) metricCatalogResult {
+	return func(ctx context.Context) metricCatalogResult {
+		answer := source.read(ctx)
+		select {
+		case <-time.After(stall):
+			return answer
+		case <-ctx.Done():
+			return metricCatalogResult{entries: map[string]CatalogEntry{}}
+		}
+	}
+}
+
+// TestLoadsWaitingOnAFailedFirstReadShareTheFailure checks that a stalled
+// Prometheus holds each waiting load for one read, and that a later load asks again.
+func TestLoadsWaitingOnAFailedFirstReadShareTheFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const stall = 10 * time.Second
+		source := &countingRead{result: metricCatalogResult{entries: map[string]CatalogEntry{}}}
+		cache := newCatalogCache(stalledRead(source, stall))
+
+		var wait sync.WaitGroup
+		for range 5 {
+			wait.Go(func() {
+				start := time.Now()
+				if cache.Catalog(t.Context()).readable {
+					t.Error("a load that shared a failed read was given a readable catalog")
+				}
+				if waited := time.Since(start); waited != stall {
+					t.Errorf("a load waited %v, want the %v of one read", waited, stall)
+				}
+			})
+		}
+		wait.Wait()
+		if got := source.calls.Load(); got != 1 {
+			t.Errorf("five simultaneous loads made %d reads, want 1", got)
+		}
+
+		source.result = describing("snmp_ifInOctets")
+		if held := cache.Catalog(t.Context()); !held.readable || len(held.entries) != 1 {
+			t.Errorf("the next load: readable = %v, entries = %d, want true and 1",
+				held.readable, len(held.entries))
+		}
+		if got := source.calls.Load(); got != 2 {
+			t.Errorf("the next load brought the reads to %d, want 2", got)
+		}
+	})
+}
+
+// TestALoadThatGoesAwayDoesNotFailTheOthers checks that the load that started
+// the read can be canceled without failing the loads that share it.
+func TestALoadThatGoesAwayDoesNotFailTheOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &countingRead{result: describing("snmp_ifInOctets")}
+		cache := newCatalogCache(stalledRead(source, 10*time.Second))
+
+		leaving, leave := context.WithCancel(t.Context())
+		start := time.Now()
+		var wait sync.WaitGroup
+		wait.Go(func() {
+			if left := cache.Catalog(leaving); left.readable || left.entries == nil {
+				t.Errorf("the canceled load: readable = %v, entries = %v, want false and an empty map",
+					left.readable, left.entries)
+			}
+			if waited := time.Since(start); waited != time.Second {
+				t.Errorf("the canceled load returned after %v, want 1s", waited)
+			}
+		})
+		synctest.Wait()
+		wait.Go(func() {
+			if !cache.Catalog(t.Context()).readable {
+				t.Error("a load failed because the one that started the read was canceled")
+			}
+		})
+		time.Sleep(time.Second)
+		leave()
+		wait.Wait()
+
+		if got := source.calls.Load(); got != 1 {
+			t.Errorf("Prometheus was asked %d times, want 1", got)
+		}
+	})
+}
+
+// TestARefreshReadsAgainAfterTheReadInProgress checks that a refresh does not
+// take the answer of a read that began before it.
+func TestARefreshReadsAgainAfterTheReadInProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &countingRead{result: describing("snmp_ifInOctets")}
+		cache := newCatalogCache(stalledRead(source, 10*time.Second))
+
+		var wait sync.WaitGroup
+		wait.Go(func() { cache.Catalog(t.Context()) })
+		synctest.Wait()
+
+		source.result = describing("snmp_ifInOctets", "snmp_newlyImported")
+		cache.Refresh(t.Context())
+		wait.Wait()
+
+		if _, described := cache.Catalog(t.Context()).entries["snmp_newlyImported"]; !described {
+			t.Error("the refresh kept the answer of a read that began before the import")
+		}
+	})
 }
