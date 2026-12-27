@@ -454,7 +454,7 @@ func TestHandleGetDeviceMIBObjects(t *testing.T) {
 func TestHandleGetDeviceMIBObjectsFollowsTheStoredAssignment(t *testing.T) {
 	server := newObjectPlanServer(t)
 
-	err := server.storage.SetDeviceMIBAssignment(context.Background(), 1, 1, webuistorage.MIBAssignment{
+	err := server.storage.SetDeviceMIBAssignment(1, 1, webuistorage.MIBAssignment{
 		Enabled:      true,
 		ExcludeNames: []string{"^ifTable$"},
 	})
@@ -480,7 +480,7 @@ func TestHandleGetDeviceMIBObjectsFollowsTheStoredAssignment(t *testing.T) {
 func TestHandleGetDeviceMIBObjectsDisabled(t *testing.T) {
 	server := newObjectPlanServer(t)
 
-	err := server.storage.SetDeviceMIBAssignment(context.Background(), 1, 1,
+	err := server.storage.SetDeviceMIBAssignment(1, 1,
 		webuistorage.MIBAssignment{Enabled: false})
 	if err != nil {
 		t.Fatalf("set assignment: %v", err)
@@ -529,7 +529,7 @@ func TestHandleGetDeviceMIBObjectsThroughAProfile(t *testing.T) {
 	if err := server.storage.AssignProfileToDevice(ctx, 2, 1); err != nil {
 		t.Fatalf("assign profile to device: %v", err)
 	}
-	err := server.storage.SetProfileMIBAssignment(ctx, 1, 1, webuistorage.MIBAssignment{
+	err := server.storage.SetProfileMIBAssignment(1, 1, webuistorage.MIBAssignment{
 		Enabled:      true,
 		ExcludeNames: []string{"^sysDescr$"},
 	})

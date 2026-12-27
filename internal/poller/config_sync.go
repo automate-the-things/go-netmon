@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"time"
@@ -84,20 +84,20 @@ func NewConfigSyncClient(baseURL string, timeout time.Duration) *ConfigSyncClien
 
 // SyncConfiguration fetches configuration from WebUI with exponential backoff retry
 func (c *ConfigSyncClient) SyncConfiguration(ctx context.Context) (*ConfigResponse, error) {
-	log.Printf("Starting configuration synchronization with WebUI at %s", c.baseURL)
+	slog.InfoContext(ctx, "Starting configuration synchronization with WebUI", "url", c.baseURL)
 
 	var lastErr error
 
 	for attempt := 0; attempt < c.maxRetries; attempt++ {
 		if attempt > 0 {
-			// Exponential backoff: 1s, 2s, 4s, 8s, 16s
+			// Exponential backoff: 2s, 4s, 8s, 16s
 			backoff := time.Duration(math.Pow(2, float64(attempt))) * time.Second
 			if backoff > 30*time.Second {
 				backoff = 30 * time.Second
 			}
 
-			log.Printf("Configuration sync attempt %d/%d failed, retrying in %v: %v",
-				attempt, c.maxRetries, backoff, lastErr)
+			slog.WarnContext(ctx, "Configuration sync attempt failed, retrying",
+				"attempt", attempt, "max_attempts", c.maxRetries, "retry_in", backoff.String(), "error", lastErr)
 
 			select {
 			case <-ctx.Done():
@@ -108,8 +108,8 @@ func (c *ConfigSyncClient) SyncConfiguration(ctx context.Context) (*ConfigRespon
 
 		resp, err := c.fetchConfiguration(ctx)
 		if err == nil {
-			log.Printf("Successfully synchronized configuration: %d devices, %d MIB modules (version: %d)",
-				len(resp.Devices), len(resp.MIBModules), resp.Version)
+			slog.InfoContext(ctx, "Successfully synchronized configuration",
+				"devices", len(resp.Devices), "mib_modules", len(resp.MIBModules), "version", resp.Version)
 			return resp, nil
 		}
 
@@ -239,7 +239,7 @@ func toConfigModuleFilters(filters map[string]ModuleFilterConfig) map[string]con
 
 // ApplyConfiguration applies fetched configuration to the poller
 func ApplyConfiguration(ctx context.Context, p *Poller, syncedConfig *ConfigResponse) error {
-	log.Println("Applying synchronized configuration to poller...")
+	p.logger.InfoContext(ctx, "Applying synchronized configuration to poller...")
 
 	// Load the globally enabled MIB modules; AddDevice loads each device's own.
 	if mibLoader := p.GetMIBLoader(); mibLoader != nil {
@@ -248,7 +248,7 @@ func ApplyConfiguration(ctx context.Context, p *Poller, syncedConfig *ConfigResp
 				continue
 			}
 			if err := mibLoader.EnsureModule(mibModule.Name); err != nil {
-				log.Printf("Warning: failed to load MIB module %s: %v", mibModule.Name, err)
+				p.logger.WarnContext(ctx, "Failed to load MIB module", "module", mibModule.Name, "error", err)
 				// Continue loading other modules
 				continue
 			}
@@ -259,7 +259,7 @@ func ApplyConfiguration(ctx context.Context, p *Poller, syncedConfig *ConfigResp
 	for i := range syncedConfig.Devices {
 		device := &syncedConfig.Devices[i]
 		if !device.Enabled {
-			log.Printf("Skipping disabled device: %s", device.Name)
+			p.logger.InfoContext(ctx, "Skipping disabled device", "device", device.Name)
 			disabled++
 			continue
 		}
@@ -270,24 +270,25 @@ func ApplyConfiguration(ctx context.Context, p *Poller, syncedConfig *ConfigResp
 
 		// Validate device
 		if err := configDevice.Validate(); err != nil {
-			log.Printf("Warning: invalid device configuration for %s: %v", device.Name, err)
+			p.logger.WarnContext(ctx, "Invalid device configuration", "device", device.Name, "error", err)
 			failed++
 			continue
 		}
 
 		// Add device to poller
 		if err := p.AddDevice(ctx, configDevice); err != nil {
-			log.Printf("Warning: failed to add device %s: %v", device.Name, err)
+			p.logger.WarnContext(ctx, "Failed to add device", "device", device.Name, "error", err)
 			failed++
 			continue
 		}
 
 		added++
-		log.Printf("Added device %s (address: %s, profile: %s)", device.Name, device.Address, device.Profile)
+		p.logger.InfoContext(ctx, "Added device",
+			"device", device.Name, "address", device.Address, "profile", device.Profile)
 	}
 
-	log.Printf("Applied configuration from WebUI: %d devices added, %d failed, %d disabled",
-		added, failed, disabled)
+	p.logger.InfoContext(ctx, "Applied configuration from WebUI",
+		"added", added, "failed", failed, "disabled", disabled)
 
 	return nil
 }

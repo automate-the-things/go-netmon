@@ -10,7 +10,7 @@ that can `sudo` without a password prompt. The appliance is x86-64.
 
 | Target | What it does |
 |---|---|
-| `make deploy HOST=… [USER=…]` | Build, ship, install, enable and start. |
+| `make deploy HOST=… [USER=…]` | Build, ship, install, enable, start and check. |
 | `make deploy-dry-run HOST=…` | Print the plan; change nothing. |
 | `make prometheus-bin` | Extract the Prometheus binary into `dist/`. |
 | `make migrate HOST=… FROM=…` | Restore a backup onto the appliance. |
@@ -42,7 +42,7 @@ deploy.sh --host HOST [options]
 | `--prometheus-bin PATH` | string | `PROMETHEUS_BIN` | `dist/prometheus` | Binary to ship. Implies `--with-prometheus`. |
 | `--skip-build` | bool | `SKIP_BUILD` | off | Use the binaries already in `bin/`. |
 | `--force-config` | bool | `FORCE_CONFIG` | off | Replace `config.yaml` on the target, and `prometheus.yml` when Prometheus is deployed. |
-| `--no-start` | bool | `NO_START` | off | Skips the final check only. The services are still started. |
+| `--no-start` | bool | `NO_START` | off | Install and enable the units, start nothing and skip the final check. Services that already run are not stopped, see below. |
 | `--dry-run` | bool | `DRY_RUN` | off | Print the plan; change nothing. |
 | `-h`, `--help` | bool | — | off | Print the usage and exit 0. |
 | — | string | `SSH_OPTS` | empty | Extra arguments for `ssh`. |
@@ -53,6 +53,10 @@ deploy.sh --host HOST [options]
 | 0 | Every unit is active and the web UI answers 200. With `--dry-run` or `--no-start`: the steps finished, and the services were not checked. |
 | 1 | A step failed. The last 30 journal lines of each failed unit go to stderr. |
 | 2 | Usage error. |
+
+`--no-start` does not stop services that are already running. They run the old
+binaries until they are restarted. The units are enabled, so they also start at
+the next boot.
 
 A dry run contacts no host. With `--with-prometheus` it still needs the
 Prometheus binary, so run `make prometheus-bin` first.
@@ -65,7 +69,7 @@ make deploy HOST=monitor.example.com USER=ops
 # Redeploy new binaries, leaving configuration alone
 make deploy HOST=monitor.example.com USER=ops
 
-# Deploy without waiting for the final check; the services are still started
+# Install and enable the units, but start nothing
 ./scripts/deploy.sh --host monitor.example.com --user ops --with-prometheus --no-start
 
 # Deploy against a Prometheus that lives elsewhere
@@ -93,7 +97,7 @@ migrate.sh --host HOST --backup DIR [options]
 ready, for up to 5 minutes. It stops all three units, restores, and starts them
 again. It refuses
 to touch a destination that is not empty unless `--replace` is given. A
-`make deploy` starts the services, which creates data, so a migration onto a
+deploy creates `poller/uploaded`, also with `--no-start`, so a migration onto a
 deployed appliance needs `--replace`. The old directories are kept as
 `<dir>.replaced`, and a `<dir>.replaced` from an earlier migration is deleted.
 
