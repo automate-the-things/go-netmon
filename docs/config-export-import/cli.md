@@ -35,5 +35,6 @@ netmon config import netmon-config.tar.gz
 netmon config import netmon-config.tar.gz --yes
 ```
 
-An apply erases the SNMPv3 credentials of the devices it writes. See the
-[user guide](user.md#after-an-import-re-enter-snmpv3-credentials).
+The file holds no SNMPv3 credentials. An apply keeps the stored ones of a device
+that stays on SNMPv3; a new device arrives without them. See the
+[user guide](user.md#after-an-import-snmpv3-credentials-of-new-devices).

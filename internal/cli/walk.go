@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -66,7 +65,13 @@ func newDeviceWalkCommand(env *Env) *cobra.Command {
 				}
 
 				if env.Opts.JSON {
-					return writeJSON(out, result)
+					if err := writeJSON(out, result); err != nil {
+						return err
+					}
+					if !result.Success {
+						return newWalkError(result)
+					}
+					return nil
 				}
 				return renderWalk(out, result)
 			})
@@ -106,14 +111,12 @@ func renderWalk(out io.Writer, result *client.SNMPWalkResponse) error {
 		return nil
 	}
 
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "OID\tNAME\tMODULE\tTYPE\tVALUE")
+	t := newTable(out, "OID", "NAME", "MODULE", "TYPE", "VALUE")
 	for _, varbind := range result.Varbinds {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-			varbind.OID, orDash(varbind.Name), orDash(varbind.Module),
+		t.Row(varbind.OID, dash(varbind.Name), dash(varbind.Module),
 			varbind.Type, oneLine(varbind.Value))
 	}
-	if err := w.Flush(); err != nil {
+	if err := t.Flush(); err != nil {
 		return err
 	}
 
@@ -131,20 +134,17 @@ func renderWalk(out io.Writer, result *client.SNMPWalkResponse) error {
 
 // renderFailedWalk explains a walk that did not happen.
 func renderFailedWalk(out io.Writer, result *client.SNMPWalkResponse) error {
-	reason := result.Error
-	if reason == "" {
-		reason = "the walk failed for an unstated reason"
-	}
+	failure := newWalkError(result)
 
 	switch {
 	case result.TimedOut:
-		fmt.Fprintf(out, "%s did not answer: %s\n", walkSubject(result), reason)
+		fmt.Fprintf(out, "%s did not answer: %s\n", walkSubject(result), failure.Reason)
 	case result.Rejected:
-		fmt.Fprintf(out, "The request was refused: %s\n", reason)
+		fmt.Fprintf(out, "The request was refused: %s\n", failure.Reason)
 	default:
-		fmt.Fprintf(out, "Walking %s failed: %s\n", walkSubject(result), reason)
+		fmt.Fprintf(out, "Walking %s failed: %s\n", walkSubject(result), failure.Reason)
 	}
-	return &WalkError{Device: result.Device, Root: result.Root, Reason: reason}
+	return failure
 }
 
 // walkSubject names the box a walk was about.
@@ -162,11 +162,20 @@ func walkSubject(result *client.SNMPWalkResponse) string {
 }
 
 // WalkError reports a walk that did not complete, so the command exits non-zero
-// while the explanation has already been printed.
+// after its explanation or JSON document has been printed.
 type WalkError struct {
 	Device string
 	Root   string
 	Reason string
+}
+
+// newWalkError builds the error for a walk the server reported as failed.
+func newWalkError(result *client.SNMPWalkResponse) *WalkError {
+	return &WalkError{
+		Device: result.Device,
+		Root:   result.Root,
+		Reason: firstNonEmpty(result.Error, "the walk failed for an unstated reason"),
+	}
 }
 
 func (e *WalkError) Error() string {
@@ -185,12 +194,4 @@ func oneLine(value string) string {
 	}
 	collapsed := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(value)
 	return strings.Join(strings.Fields(collapsed), " ")
-}
-
-// orDash renders an absent field as a dash rather than a hole in the table.
-func orDash(value string) string {
-	if value == "" {
-		return "-"
-	}
-	return value
 }

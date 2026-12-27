@@ -28,9 +28,14 @@ function tileElement() {
 // getElementById answers with the given element. globals replace those of the
 // browser it is given by default.
 function loadWithElement(element, globals = {}) {
+    return loadWithLookup(() => element, globals);
+}
+
+// The same, from a document that looks elements up with getElementById.
+function loadWithLookup(getElementById, globals = {}) {
     const context = {
         console: { log() {}, warn() {}, error() {} },
-        document: { addEventListener() {}, getElementById: () => element },
+        document: { addEventListener() {}, getElementById },
         window: {},
         WebSocket: { OPEN: 1 },
         setTimeout, clearTimeout,
@@ -118,6 +123,61 @@ test('a successful subscribeToPanels records and sends the subscription', () => 
     app.subscribeToPanels('dev', 'MIB', [{ type: 'gauge', query: 'q1', metric: 'm1' }]);
     assert.strictEqual(app.activeSubscriptions.has('dev-MIB'), true);
     assert.deepStrictEqual(sent.map(m => m.queries), [['q1']]);
+});
+
+// renderBell draws an /api/alarms answer and returns what the bell shows.
+function renderBell(state) {
+    const element = () => {
+        const classes = new Set();
+        return {
+            textContent: '', innerHTML: '', hidden: false, classes,
+            classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) },
+            setAttribute() {},
+        };
+    };
+    const elements = {
+        alarmBadge: element(), alarmBellBtn: element(),
+        alarmList: element(), alarmWatching: element(),
+    };
+    loadWithLookup(id => elements[id]).renderAlarms(state);
+    return {
+        list: elements.alarmList.innerHTML,
+        watching: elements.alarmWatching.textContent,
+        degraded: elements.alarmBellBtn.classes.has('is-degraded'),
+    };
+}
+
+test('an empty bell says how many rules could not be evaluated when only some failed', () => {
+    const bell = renderBell({ alarms: [], count: 0, configured: 6, unevaluated: 2 });
+    assert.match(bell.list, /2 of 6 rules could not be evaluated/);
+    assert.match(bell.list, /not an all-clear/);
+    assert.doesNotMatch(bell.list, /None of the rules/);
+    assert.strictEqual(bell.watching, '2 of 6 rules could not be evaluated');
+    assert.strictEqual(bell.degraded, true);
+});
+
+test('an empty bell says none of the rules could be evaluated when all failed', () => {
+    const bell = renderBell({ alarms: [], count: 0, configured: 6, unevaluated: 6 });
+    assert.match(bell.list, /None of the rules could be evaluated/);
+    assert.match(bell.list, /not an all-clear/);
+    assert.strictEqual(bell.watching, '6 of 6 rules could not be evaluated');
+    assert.strictEqual(bell.degraded, true);
+});
+
+test('a bell with alarms firing still says which rules could not be evaluated', () => {
+    const alarm = { rule: 'link-down', severity: 'critical', summary: 'Link down' };
+    const bell = renderBell({ alarms: [alarm], count: 1, configured: 6, unevaluated: 1 });
+    assert.match(bell.list, /Link down/);
+    assert.strictEqual(bell.watching, '1 of 6 rules could not be evaluated');
+    assert.strictEqual(bell.degraded, true);
+});
+
+test('a bell whose rules were all evaluated reads as an all-clear', () => {
+    // The API leaves the field out when it is zero.
+    const bell = renderBell({ alarms: [], count: 0, configured: 6 });
+    assert.match(bell.list, /Nothing is firing/);
+    assert.strictEqual(bell.watching, '6 rules watching');
+    assert.strictEqual(bell.degraded, false);
 });
 
 // The device form as the app touches it: fields by name, and the elements it

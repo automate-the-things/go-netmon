@@ -33,7 +33,7 @@ the two differ.
 | `--server` | string | `http://localhost:8081` | Management API URL. Env `NETMON_SERVER` |
 | `--json` | bool | `false` | Write JSON instead of tables |
 | `--refresh` | float | `0` | Redraw every N seconds, minimum 0.1. `0` prints once |
-| `--timeout` | duration | `1m` | Timeout for one API request |
+| `--timeout` | duration | `1m` | Timeout for one API request. `0` is no limit |
 | `-v`, `--version` | bool | | Print the version and exit |
 | `-h`, `--help` | bool | | Help for any command |
 
@@ -47,7 +47,10 @@ the two differ.
 | `1` | Any error. The reason is on stderr as `Error: ...` |
 
 - `netmon health` exits `1` when a service is down.
-- `netmon device walk` exits `1` when the walk fails.
+- `netmon device walk` exits `1` when the walk fails, also under `--json`.
+- `profile show`, `device show` and `monitor <device>` exit `0` when a secondary lookup
+  fails. Under `--json` that lookup is `null` and `mibs_error`, `devices_error`,
+  `profiles_error` or `status_error` holds the reason.
 - `netmon device test` exits `0` even when the probe fails. Read `success` under `--json`.
 
 ## Names and IDs
