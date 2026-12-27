@@ -26,7 +26,7 @@ type MetricsQueryRequest struct {
 type TimeSeriesData struct {
 	Metric string            `json:"metric"`
 	Labels map[string]string `json:"labels"`
-	Values [][]interface{}   `json:"values"` // [[timestamp, value], ...]
+	Values [][]any           `json:"values"` // [[timestamp, value], ...]
 }
 
 // SystemInfoRequest represents a request for system info
@@ -231,7 +231,7 @@ func calculateStep(duration time.Duration) time.Duration {
 }
 
 // convertToTimeSeries converts MetricValue array to time series format; a nil logger discards fallbacks.
-func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSeriesData {
+func convertToTimeSeries(metrics []any, logger *slog.Logger) []TimeSeriesData {
 	logger = logging.OrDiscard(logger)
 	ctx := context.Background()
 
@@ -240,18 +240,18 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 
 	for _, m := range metrics {
 		// Type assert to map
-		metricMap, ok := m.(map[string]interface{})
+		metricMap, ok := m.(map[string]any)
 		if !ok {
 			logger.DebugContext(ctx, "metric is not a map", "type", fmt.Sprintf("%T", m))
 			continue
 		}
 
-		// Extract metric labels - handle both map[string]string and map[string]interface{}
+		// Extract metric labels - handle both map[string]string and map[string]any
 		var labelMap map[string]string
 		var metricName string
 
 		// prometheus.go's QueryRange yields map[string]string; JSON-decoded
-		// payloads yield map[string]interface{}.
+		// payloads yield map[string]any.
 		labelMap = make(map[string]string)
 		switch labels := metricMap["metric"].(type) {
 		case map[string]string:
@@ -262,7 +262,7 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 					labelMap[k] = v
 				}
 			}
-		case map[string]interface{}:
+		case map[string]any:
 			for k, v := range labels {
 				str, ok := v.(string)
 				if !ok {
@@ -285,22 +285,22 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 			series = &TimeSeriesData{
 				Metric: metricName,
 				Labels: labelMap,
-				Values: [][]interface{}{},
+				Values: [][]any{},
 			}
 			seriesMap[labelStr] = series
 		}
 
-		// Extract values array - FIX: Try [][]interface{} first since prometheus.go returns that type
+		// Extract values array - FIX: Try [][]any first since prometheus.go returns that type
 		switch values := metricMap["values"].(type) {
-		case [][]interface{}:
-			// Direct assignment - values is already [][]interface{}
-			logger.DebugContext(ctx, "values are [][]interface{}", "count", len(values))
+		case [][]any:
+			// Direct assignment - values is already [][]any
+			logger.DebugContext(ctx, "values are [][]any", "count", len(values))
 			series.Values = append(series.Values, values...)
-		case []interface{}:
-			// Fallback for JSON-unmarshaled data where nested arrays become []interface{}
-			logger.DebugContext(ctx, "values are []interface{}", "count", len(values))
+		case []any:
+			// Fallback for JSON-unmarshaled data where nested arrays become []any
+			logger.DebugContext(ctx, "values are []any", "count", len(values))
 			for _, v := range values {
-				if valPair, ok := v.([]interface{}); ok && len(valPair) == 2 {
+				if valPair, ok := v.([]any); ok && len(valPair) == 2 {
 					series.Values = append(series.Values, valPair)
 				} else {
 					logger.DebugContext(ctx, "value is not a timestamp/value pair",
@@ -308,7 +308,7 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 				}
 			}
 		default:
-			value, ok := metricMap["value"].([]interface{})
+			value, ok := metricMap["value"].([]any)
 			switch {
 			case ok && len(value) == 2:
 				// Single value for instant queries
@@ -331,7 +331,7 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 }
 
 // getKeys returns the keys of a map for debugging
-func getKeys(m map[string]interface{}) []string {
+func getKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)

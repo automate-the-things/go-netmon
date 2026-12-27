@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // The metric catalog: global constant-1 info series describing every published metric, since remote write v1 carries no metadata.
@@ -288,7 +289,7 @@ func catalogEntryFor(
 	// tableSet and statusColumns are both keyed by the normalized entry OID,
 	// which carries a leading dot. Keying on the raw EntryOID here would miss
 	// every table and leave every column without an index or an identity.
-	entryOID := normalizeOID(object.EntryOID)
+	entryOID := snmpoid.DotOID(object.EntryOID)
 	if tables != nil {
 		if table := tables.tables[entryOID]; table != nil {
 			entry.IndexLabels = indexLabelNames(table)
