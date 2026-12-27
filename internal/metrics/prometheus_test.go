@@ -56,6 +56,17 @@ func captureLogs(t *testing.T) *syncBuffer {
 	return buf
 }
 
+// eventLimit is how long a test waits for something that must happen; only a failing test reaches it.
+const eventLimit = 10 * time.Second
+
+// waitFor returns once happened reports true or eventLimit has passed; the caller's own check then decides.
+func waitFor(happened func() bool) {
+	deadline := time.Now().Add(eventLimit)
+	for !happened() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestNewPrometheusExporter(t *testing.T) {
 	exporter, err := NewPrometheusExporter("http://localhost:9090/api/v1/write", 1000, 10*time.Second, nil)
 	if err != nil {
@@ -174,7 +185,7 @@ func TestPrometheusExporter_Export(t *testing.T) {
 	}
 
 	// Wait for flush
-	time.Sleep(200 * time.Millisecond)
+	waitFor(func() bool { return requestCount.Load() > 0 })
 
 	if requestCount.Load() == 0 {
 		t.Error("Expected at least one request to be sent")
@@ -219,7 +230,7 @@ func TestPrometheusExporter_ExportSNMPResults(t *testing.T) {
 	}
 
 	// Wait for flush
-	time.Sleep(100 * time.Millisecond)
+	waitFor(requestReceived.Load)
 
 	if !requestReceived.Load() {
 		t.Error("Expected request to be sent")
@@ -234,7 +245,7 @@ func TestPrometheusExporter_Batching(t *testing.T) {
 	}))
 	defer server.Close()
 
-	exporter, err := NewPrometheusExporter(server.URL, 5, 1*time.Second, nil)
+	exporter, err := NewPrometheusExporter(server.URL, 5, time.Hour, nil)
 	if err != nil {
 		t.Fatalf("Failed to create exporter: %v", err)
 	}
@@ -279,7 +290,7 @@ func TestPrometheusExporter_Batching(t *testing.T) {
 	}
 
 	// Should have flushed now
-	time.Sleep(100 * time.Millisecond)
+	waitFor(func() bool { return requestCount.Load() > 0 })
 	if requestCount.Load() == 0 {
 		t.Error("Expected at least one request after reaching batch size")
 	}
@@ -442,7 +453,7 @@ func TestPrometheusExporter_RecoversAfterEndpointOutage(t *testing.T) {
 	}
 
 	// Let the flusher retry; wait on the log line, which is written after the counter.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		if testutil.ToFloat64(own.exports.WithLabelValues("error")) >= 2 &&
 			strings.Contains(buf.String(), "ERROR") {
@@ -464,7 +475,7 @@ func TestPrometheusExporter_RecoversAfterEndpointOutage(t *testing.T) {
 	// its own, without needing a restart.
 	failing.Store(false)
 
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(eventLimit)
 	for {
 		if _, ok := exporter.LastSuccessfulFlush(); ok {
 			break
@@ -475,6 +486,8 @@ func TestPrometheusExporter_RecoversAfterEndpointOutage(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
+	// The success is recorded just before the batch stops counting as in flight.
+	waitFor(func() bool { return exporter.BufferedSamples() == 0 })
 	if exporter.BufferedSamples() != 0 {
 		t.Errorf("Expected buffer to be drained after recovery, got %d buffered", exporter.BufferedSamples())
 	}
@@ -490,7 +503,7 @@ func TestPrometheusExporter_RecoversAfterEndpointOutage(t *testing.T) {
 		t.Errorf("Expected export to succeed after recovery: %v", err)
 	}
 
-	deadline = time.Now().Add(1 * time.Second)
+	deadline = time.Now().Add(eventLimit)
 	for requestCount.Load() <= countBeforeMore && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
