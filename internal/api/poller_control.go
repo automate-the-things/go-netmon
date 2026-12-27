@@ -171,18 +171,11 @@ func (h *PollerControlHandler) HandleUpdateDevice(w http.ResponseWriter, r *http
 		return
 	}
 
-	ctx := r.Context()
-
-	// Remove old device
-	if err := h.poller.RemoveDevice(deviceName); err != nil {
-		log.Printf("Warning: failed to remove old device %s: %v", deviceName, err)
-	}
-
 	// Convert request to config.Device
 	device := h.requestToDevice(&req)
 
-	// Add updated device
-	if err := h.poller.AddDevice(ctx, device); err != nil {
+	// A failed update leaves the old device polled.
+	if err := h.poller.UpdateDevice(r.Context(), device); err != nil {
 		log.Printf("Failed to update device %s: %v", deviceName, err)
 		h.respondError(w, http.StatusInternalServerError, "failed to update device", err.Error())
 		return
@@ -359,7 +352,6 @@ func (h *PollerControlHandler) validateRegisterRequest(req *RegisterDeviceReques
 	if req.SNMPVersion != "1" && req.SNMPVersion != "2c" && req.SNMPVersion != "3" {
 		return fmt.Errorf("snmp_version must be '1', '2c' or '3'")
 	}
-	// An update removes the old device before it adds the new one, so a refusal has to come first.
 	if err := snmppolicy.Check(req.SNMPVersion, req.AuthProtocol, req.PrivProtocol); err != nil {
 		return err
 	}
