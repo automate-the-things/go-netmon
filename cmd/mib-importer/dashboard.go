@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -182,13 +183,24 @@ func dashboardGenerateAll(args []string) error {
 
 	// Generate all dashboards
 	start := time.Now()
-	specs, err := b.GenerateAll()
+	specs, failures, err := b.GenerateAll()
 	if err != nil {
 		return fmt.Errorf("failed to generate dashboards: %w", err)
 	}
 
 	if len(specs) == 0 {
 		return fmt.Errorf("no dashboards generated (no modules with pollable OIDs)")
+	}
+
+	// Report the modules without a dashboard
+	notGenerated := 0
+	for _, failure := range failures {
+		if errors.Is(failure, builder.ErrNothingToShow) {
+			fmt.Printf("%s... left out (%v)\n", failure.Module, failure.Err)
+			continue
+		}
+		fmt.Printf("%s... failed (%v)\n", failure.Module, failure.Err)
+		notGenerated++
 	}
 
 	// Validate if requested
@@ -214,6 +226,8 @@ func dashboardGenerateAll(args []string) error {
 	generated := 0
 	skipped := 0
 	failed := 0
+	// The index lists only dashboards that have a file.
+	indexed := make([]*template.Spec, 0, len(specs))
 
 	for i, spec := range specs {
 		moduleName := spec.Module.Name
@@ -225,6 +239,7 @@ func dashboardGenerateAll(args []string) error {
 			if _, err := os.Stat(fullPath); err == nil {
 				fmt.Printf("[%d/%d] %s... skipped (exists)\n", i+1, len(specs), moduleName)
 				skipped++
+				indexed = append(indexed, spec)
 				continue
 			}
 		}
@@ -239,15 +254,16 @@ func dashboardGenerateAll(args []string) error {
 		panelCount := len(spec.Panels)
 		fmt.Printf("[%d/%d] %s... OK (%d panels)\n", i+1, len(specs), moduleName, panelCount)
 		generated++
+		indexed = append(indexed, spec)
 	}
 
 	// Generate index if requested
 	if *generateIndex && generated > 0 {
-		if err := writer.GenerateIndexFromSpecs(specs); err != nil {
+		if err := writer.GenerateIndexFromSpecs(indexed); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to generate index: %v\n", err)
 		} else {
 			fmt.Println()
-			fmt.Printf("Generated index.json with %d dashboards\n", len(specs))
+			fmt.Printf("Generated index.json with %d dashboards\n", len(indexed))
 		}
 	}
 
@@ -260,13 +276,20 @@ func dashboardGenerateAll(args []string) error {
 	if skipped > 0 {
 		fmt.Printf("Skipped:    %d\n", skipped)
 	}
-	if failed > 0 {
-		fmt.Printf("Failed:     %d\n", failed)
+	if failed+notGenerated > 0 {
+		fmt.Printf("Failed:     %d\n", failed+notGenerated)
 	}
 	fmt.Printf("Duration:   %v\n", duration.Round(time.Millisecond))
 	fmt.Printf("Output:     %s\n", *outputDir)
 
-	return nil
+	var errs []error
+	if notGenerated > 0 {
+		errs = append(errs, fmt.Errorf("failed to generate %d dashboards", notGenerated))
+	}
+	if failed > 0 {
+		errs = append(errs, fmt.Errorf("failed to write %d of %d dashboards", failed, len(specs)))
+	}
+	return errors.Join(errs...)
 }
 
 // dashboardList lists available modules

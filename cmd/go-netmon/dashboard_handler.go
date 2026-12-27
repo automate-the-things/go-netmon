@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -56,11 +57,18 @@ func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request
 	b := builder.New(config, mibStorage)
 
 	// Generate all dashboards
-	specs, err := b.GenerateAll()
+	specs, failures, err := b.GenerateAll()
 	if err != nil {
 		log.Printf("Failed to generate dashboards: %v", err)
 		http.Error(w, fmt.Sprintf("Failed to generate dashboards: %v", err), http.StatusInternalServerError)
 		return
+	}
+
+	// The dashboards that worked are still served.
+	for _, failure := range failures {
+		if !errors.Is(failure, builder.ErrNothingToShow) {
+			log.Printf("No dashboard for module %q: %v", failure.Module, failure.Err)
+		}
 	}
 
 	// Write to files
