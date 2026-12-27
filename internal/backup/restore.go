@@ -300,6 +300,10 @@ func (s *Service) takeSafetyBackup(ctx context.Context, plan *restorePlan, opts 
 	if errors.As(err, &notRestarted) {
 		return notRestarted.Dir, nil
 	}
+	var unverified *RestartUnverifiedError
+	if errors.As(err, &unverified) {
+		return unverified.Dir, nil
+	}
 	if err != nil {
 		return "", &SafetyBackupError{Err: err}
 	}
