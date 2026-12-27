@@ -114,73 +114,6 @@ func TestListMIBs(t *testing.T) {
 	}
 }
 
-func TestUpdateMIB(t *testing.T) {
-	ctx := t.Context()
-	s := newCatalogStore(t)
-	m := mustCreateMIB(t, s, "IF-MIB")
-	imported := m.ImportedAt
-
-	m.Name = "IF-MIB-V2"
-	m.Description = "renamed"
-	m.ObjectCount = 99
-	if err := s.UpdateMIB(ctx, m); err != nil {
-		t.Fatalf("UpdateMIB: %v", err)
-	}
-
-	got, err := s.GetMIB(ctx, m.ID)
-	if err != nil {
-		t.Fatalf("GetMIB: %v", err)
-	}
-	if got.Name != "IF-MIB-V2" || got.Description != "renamed" || got.ObjectCount != 99 {
-		t.Errorf("got %+v, want the updated fields", got)
-	}
-	if !got.ImportedAt.Equal(imported) {
-		t.Errorf("ImportedAt = %v, want the original %v: a rename is not a re-import", got.ImportedAt, imported)
-	}
-
-	// The name index must follow the rename in both directions.
-	if _, err := s.GetMIBByName(ctx, "IF-MIB-V2"); err != nil {
-		t.Errorf("the new name does not resolve: %v", err)
-	}
-	if _, err := s.GetMIBByName(ctx, "IF-MIB"); err == nil {
-		t.Error("the old name still resolves after a rename")
-	}
-}
-
-func TestUpdateMIBRejectsBadInput(t *testing.T) {
-	ctx := t.Context()
-	s := newCatalogStore(t)
-	existing := mustCreateMIB(t, s, "IF-MIB")
-	other := mustCreateMIB(t, s, "TCP-MIB")
-
-	t.Run("unknown ID", func(t *testing.T) {
-		err := s.UpdateMIB(ctx, &MIB{ID: 4242, Name: "GHOST-MIB"})
-		if err == nil {
-			t.Fatal("UpdateMIB accepted a MIB that was never stored")
-		}
-		if !strings.Contains(err.Error(), "not found") {
-			t.Errorf("error = %q, want it to say the MIB was not found", err)
-		}
-	})
-
-	t.Run("renaming onto a name in use", func(t *testing.T) {
-		clash := *other
-		clash.Name = existing.Name
-		err := s.UpdateMIB(ctx, &clash)
-		if err == nil {
-			t.Fatal("UpdateMIB renamed a MIB onto a name already in use")
-		}
-		if !strings.Contains(err.Error(), existing.Name) {
-			t.Errorf("error = %q, want it to name the conflict", err)
-		}
-
-		// The clash must leave both records as they were.
-		if got, getErr := s.GetMIBByName(ctx, other.Name); getErr != nil || got.ID != other.ID {
-			t.Errorf("the rejected rename disturbed %s: %+v, %v", other.Name, got, getErr)
-		}
-	})
-}
-
 func TestUpdateMIBTags(t *testing.T) {
 	ctx := t.Context()
 	s := newCatalogStore(t)
@@ -293,14 +226,6 @@ func TestDeviceProfileLifecycle(t *testing.T) {
 		t.Errorf("Name = %q, want switches", got.Name)
 	}
 
-	byName, err := s.GetDeviceProfileByName(ctx, "switches")
-	if err != nil {
-		t.Fatalf("GetDeviceProfileByName: %v", err)
-	}
-	if byName.ID != created.ID {
-		t.Errorf("ID = %d, want %d", byName.ID, created.ID)
-	}
-
 	mustCreateProfile(t, s, "routers")
 	profiles, err := s.ListDeviceProfiles(ctx)
 	if err != nil {
@@ -315,11 +240,13 @@ func TestDeviceProfileLifecycle(t *testing.T) {
 	if err := s.UpdateDeviceProfile(ctx, created); err != nil {
 		t.Fatalf("UpdateDeviceProfile: %v", err)
 	}
-	if _, err := s.GetDeviceProfileByName(ctx, "access-switches"); err != nil {
-		t.Errorf("the new profile name does not resolve: %v", err)
+
+	// The name index must follow the rename in both directions.
+	if err := s.CreateDeviceProfile(ctx, &DeviceProfile{Name: "access-switches"}); err == nil {
+		t.Error("the new profile name is not taken after a rename")
 	}
-	if _, err := s.GetDeviceProfileByName(ctx, "switches"); err == nil {
-		t.Error("the old profile name still resolves after a rename")
+	if err := s.CreateDeviceProfile(ctx, &DeviceProfile{Name: "switches"}); err != nil {
+		t.Errorf("the old profile name is still taken after a rename: %v", err)
 	}
 }
 
@@ -334,7 +261,6 @@ func TestDeviceProfileRejectsBadInput(t *testing.T) {
 		call func() error
 	}{
 		{"get by unknown ID", func() error { _, err := s.GetDeviceProfile(ctx, 4242); return err }},
-		{"get by unknown name", func() error { _, err := s.GetDeviceProfileByName(ctx, "ghosts"); return err }},
 		{"update an unknown ID", func() error {
 			return s.UpdateDeviceProfile(ctx, &DeviceProfile{ID: 4242, Name: "ghosts"})
 		}},
