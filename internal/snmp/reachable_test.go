@@ -28,6 +28,12 @@ func refused() error {
 	}
 }
 
+// credentialFailure is a credential error whose text says "timeout" only because
+// the device's name does.
+func credentialFailure() error {
+	return &CredentialError{Device: "timeout-sw1", Err: errors.New("memlock")}
+}
+
 // timeoutError is a net.Error that reports a timeout without being any of the
 // standard deadline errors, which is what a transport other than gosnmp's own
 // would hand back.
@@ -57,6 +63,7 @@ func TestTimedOut(t *testing.T) {
 		{"the agent refused the request", &ResponseError{Status: gosnmp.NoSuchName, Count: 4}, false},
 		{"the connection was refused", refused(), false},
 		{"a configuration mistake", errors.New("unsupported SNMP version: 4"), false},
+		{"a local credential error on a device named after a timeout", credentialFailure(), false},
 	}
 
 	for _, tt := range tests {
@@ -94,6 +101,7 @@ func TestUnanswered(t *testing.T) {
 			Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Received: 42, Err: gosnmpTimeout(),
 		}, false},
 		{"a request that named no OIDs", &NoOIDsError{}, false},
+		{"a local credential error on a device named after a timeout", credentialFailure(), false},
 	}
 
 	for _, tt := range tests {
