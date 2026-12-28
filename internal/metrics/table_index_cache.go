@@ -688,7 +688,7 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 	case "InetAddressIPv6z":
 		return renderZonedAddress(parts, 16)
 
-	case "OCTET STRING", "OctetString", "DisplayString":
+	case "OCTET STRING", "OctetString", "DisplayString", "InetAddressDNS":
 		// Variable length string
 		// First part is the length
 		length, err := strconv.Atoi(parts[0])

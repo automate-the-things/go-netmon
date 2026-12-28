@@ -142,6 +142,8 @@ func TestParsedAddressIndex(t *testing.T) {
 		{"InetAddressIPv4z", "169.254.0.1.0.0.1.2", "169.254.0.1%258"},
 		{"InetAddressIPv4z", "169.254.0.1.255.255.255.255", "169.254.0.1%4294967295"},
 		{"InetAddressIPv6z", ipv6 + ".0.0.0.3", wantIPv6 + "%3"},
+		{"InetAddressDNS", "3.110.115.49", "ns1"},
+		{"InetAddressDNS", "4.104.111.115.116", "host"},
 	}
 
 	for _, tt := range tests {
