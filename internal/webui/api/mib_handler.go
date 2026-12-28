@@ -197,7 +197,7 @@ func moduleObjects(store *mibstorage.Storage, module string) ([]*mib.OIDMetadata
 func wireObjects(oids []*mib.OIDMetadata) []MIBObject {
 	objects := make([]MIBObject, 0, len(oids))
 	for _, oid := range oids {
-		objects = append(objects, newMIBObject(oid))
+		objects = append(objects, NewMIBObject(oid))
 	}
 	return objects
 }
@@ -250,7 +250,7 @@ func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 
 			// Add column if it's pollable
 			if oidInfo.Pollable {
-				tables[tableOID].Columns = append(tables[tableOID].Columns, newMIBObject(oidInfo))
+				tables[tableOID].Columns = append(tables[tableOID].Columns, NewMIBObject(oidInfo))
 			}
 
 			// Track index column (usually column 1)

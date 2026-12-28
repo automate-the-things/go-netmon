@@ -63,5 +63,5 @@ configuration or the log file. Capture the service's standard error to keep them
 
 Some components do not set a level yet. Their lines follow `format` and `output`,
 but all of them are logged as `WARN`, progress included, and `level: "error"`
-drops them all, failures included. Examples are the exporter's flush messages,
-failed live-stream queries and the web UI's `DEBUG GetMIB` lines.
+drops them all, failures included. Examples are the poller's `[OID LEARNER]`
+lines, failed live-stream queries and the web UI's `DEBUG GetMIB` lines.
