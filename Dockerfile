@@ -14,6 +14,8 @@ COPY . .
 
 # The build stamp and variant. release.yml passes all of them; the Makefile
 # owns the flags (LDFLAGS, -trimpath and, for FIPS=1, GOFIPS140 and -tags fips).
+# GOFIPS140=latest is the standard image's module; FIPS=1 replaces it. The check
+# fails the build when a binary records another module.
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -21,9 +23,10 @@ ARG REVISION=unknown
 ARG BUILD_DATE=unknown
 ARG FIPS=0
 
-RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
+RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" GOFIPS140=latest \
     make build build-mib-importer BUILD_FLAGS=-trimpath \
-        VERSION="$VERSION" GIT_COMMIT="$REVISION" BUILD_DATE="$BUILD_DATE" FIPS="$FIPS"
+        VERSION="$VERSION" GIT_COMMIT="$REVISION" BUILD_DATE="$BUILD_DATE" FIPS="$FIPS" && \
+    make check-build-module FIPS="$FIPS"
 
 # Runtime stage: pinned by index digest, with apk upgrade picking up current security patches at build time.
 FROM alpine:3.24@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
