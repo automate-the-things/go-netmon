@@ -1,6 +1,10 @@
 package metrics
 
-import "testing"
+import (
+	"slices"
+	"sync"
+	"testing"
+)
 
 // ifTable columns, two of them, walked across three interfaces. The entry OID
 // is 1.3.6.1.2.1.2.2.1, the column follows it, and the rest is the row index.
@@ -118,5 +122,82 @@ func TestOIDLearner_SingleColumnIsNotATable(t *testing.T) {
 
 	if got := learner.GetLearnedTable(ifEntryOID); got != nil {
 		t.Errorf("got table %+v for a single column, want nil", got)
+	}
+}
+
+// learnedTableReaders are the two ways to read a learned table.
+var learnedTableReaders = map[string]func(*OIDLearner) *LearnedTableInfo{
+	"GetLearnedTable": func(l *OIDLearner) *LearnedTableInfo {
+		return l.GetLearnedTable(ifEntryOID)
+	},
+	"GetAllLearnedTables": func(l *OIDLearner) *LearnedTableInfo {
+		return l.GetAllLearnedTables()[ifEntryOID]
+	},
+}
+
+// newIfIndexCache returns a cache that names the index of ifTable.
+func newIfIndexCache() *TableIndexCache {
+	return newTestCache([]*TableIndexInfo{{
+		TableOID:   "1.3.6.1.2.1.2.2",
+		EntryOID:   ifEntryOID,
+		IndexNames: []string{"ifIndex"},
+		IndexTypes: []string{"Integer32"},
+	}}, nil)
+}
+
+// TestOIDLearner_ReturnedTableIsReadableDuringMerge reads a returned table
+// while the learner merges MIB metadata into its own; it needs -race to fail.
+func TestOIDLearner_ReturnedTableIsReadableDuringMerge(t *testing.T) {
+	for name, read := range learnedTableReaders {
+		t.Run(name, func(t *testing.T) {
+			learner := NewOIDLearner(nil)
+			learner.LearnFromResponses(ifTableWalk)
+			cache := newIfIndexCache()
+
+			table := read(learner)
+			if table == nil {
+				t.Fatalf("table %s was not discovered", ifEntryOID)
+			}
+
+			var wg sync.WaitGroup
+			wg.Go(func() { learner.MergeWithMIBMetadata(cache) })
+			if got := table.Source; got != "learned" {
+				t.Errorf("Source = %q in a table read before the merge, want %q", got, "learned")
+			}
+			if len(table.IndexNames) != 0 {
+				t.Errorf("IndexNames = %v in a table read before the merge, want none", table.IndexNames)
+			}
+			wg.Wait()
+		})
+	}
+}
+
+// TestOIDLearner_ReturnedTableIsACopy verifies that neither side sees what the
+// other changes, the slices included.
+func TestOIDLearner_ReturnedTableIsACopy(t *testing.T) {
+	for name, read := range learnedTableReaders {
+		t.Run(name, func(t *testing.T) {
+			learner := NewOIDLearner(nil)
+			learner.LearnFromResponses(ifTableWalk)
+
+			before := read(learner)
+			learner.MergeWithMIBMetadata(newIfIndexCache())
+			if before.Source != "learned" || len(before.IndexNames) != 0 {
+				t.Errorf("the merge changed a table returned before it: %+v", before)
+			}
+
+			changed := read(learner)
+			if !slices.Equal(changed.IndexNames, []string{"ifIndex"}) {
+				t.Fatalf("IndexNames = %v after the merge, want [ifIndex]", changed.IndexNames)
+			}
+			changed.IndexNames[0] = "changed"
+			changed.IndexTypes[0] = "changed"
+			changed.ColumnOIDs[0] = "changed"
+
+			after := read(learner)
+			if after.IndexNames[0] != "ifIndex" || after.IndexTypes[0] != "Integer32" || after.ColumnOIDs[0] != ifEntryOID+".10" {
+				t.Errorf("a change to a returned table reached the learner: %+v", after)
+			}
+		})
 	}
 }

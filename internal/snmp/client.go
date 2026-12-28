@@ -2,6 +2,7 @@ package snmp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -291,11 +292,11 @@ func getWithSplit(get snmpGetter, oids []string) ([]*Result, error) {
 		mid := len(oids) / 2
 		first, err := getWithSplit(get, oids[:mid])
 		if err != nil {
-			return nil, err
+			return nil, afterAnswer(err)
 		}
 		second, err := getWithSplit(get, oids[mid:])
 		if err != nil {
-			return nil, err
+			return nil, afterAnswer(err)
 		}
 		return append(first, second...), nil
 	}
@@ -312,6 +313,16 @@ func getWithSplit(get snmpGetter, oids []string) ([]*Result, error) {
 	}
 
 	return results, nil
+}
+
+// afterAnswer records on a failed half of a split GET that the agent had
+// already answered the whole request with tooBig.
+func afterAnswer(err error) error {
+	var get *GetError
+	if errors.As(err, &get) {
+		get.Answered = true
+	}
+	return err
 }
 
 // walker is one of gosnmp's walk variants: Walk or BulkWalk.

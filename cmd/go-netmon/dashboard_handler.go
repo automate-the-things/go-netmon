@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -46,7 +46,7 @@ func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	log.Println("Dashboard generation requested via API")
+	slog.DebugContext(r.Context(), "Dashboard generation requested via API")
 	start := time.Now()
 
 	mibStorage, ok := h.requireStorage(w)
@@ -60,7 +60,7 @@ func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request
 	// Generate all dashboards
 	specs, failures, err := b.GenerateAll()
 	if err != nil {
-		log.Printf("Failed to generate dashboards: %v", err)
+		slog.ErrorContext(r.Context(), "Failed to generate dashboards", "error", err)
 		http.Error(w, fmt.Sprintf("Failed to generate dashboards: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -68,21 +68,21 @@ func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request
 	// The dashboards that worked are still served.
 	for _, failure := range failures {
 		if !errors.Is(failure, builder.ErrNothingToShow) {
-			log.Printf("No dashboard for module %q: %v", failure.Module, failure.Err)
+			slog.WarnContext(r.Context(), "No dashboard for module", "module", failure.Module, "error", failure.Err)
 		}
 	}
 
 	// Write to files
 	writer := template.NewWriter(h.outputDir)
 	if err := writer.WriteAllSpecs(specs); err != nil {
-		log.Printf("Failed to write dashboards: %v", err)
+		slog.ErrorContext(r.Context(), "Failed to write dashboards", "error", err)
 		http.Error(w, fmt.Sprintf("Failed to write dashboards: %v", err), http.StatusInternalServerError)
 		return
 	}
 
 	// Generate index
 	if err := writer.GenerateIndexFromSpecs(specs); err != nil {
-		log.Printf("Warning: Failed to generate index: %v", err)
+		slog.WarnContext(r.Context(), "Failed to generate dashboard index", "error", err)
 		// Don't fail the request if index generation fails
 	}
 
@@ -97,14 +97,14 @@ func (h *DashboardHandler) HandleGenerate(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(response); err != nil {
-		log.Printf("dashboard: encoding response: %v", err)
+		slog.WarnContext(r.Context(), "Failed to encode dashboard response", "error", err)
 	}
 
-	log.Printf("Generated %d dashboards in %v", len(specs), duration)
+	slog.InfoContext(r.Context(), "Generated dashboards", "count", len(specs), "duration", duration)
 }
 
 // HandleList lists available modules
-func (h *DashboardHandler) HandleList(w http.ResponseWriter, _ *http.Request) {
+func (h *DashboardHandler) HandleList(w http.ResponseWriter, r *http.Request) {
 	mibStorage, ok := h.requireStorage(w)
 	if !ok {
 		return
@@ -123,6 +123,6 @@ func (h *DashboardHandler) HandleList(w http.ResponseWriter, _ *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(response); err != nil {
-		log.Printf("dashboard: encoding response: %v", err)
+		slog.WarnContext(r.Context(), "Failed to encode dashboard response", "error", err)
 	}
 }

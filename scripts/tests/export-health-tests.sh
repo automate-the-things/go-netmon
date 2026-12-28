@@ -178,6 +178,141 @@ test_out_of_order_with_superseded_absent_is_unexpected() {
     done
 }
 
+test_an_appeared_counter_is_judged_against_a_baseline_of_zero() {
+    load_measure
+    assert_contains "zero, moved" "$(judge aged 'appeared(500)' zero x)" "UNEXPECTED" || return 1
+    assert_contains "zero, flat" "$(judge aged 'appeared(0)' zero x)" "MATCH" || return 1
+    assert_contains "non-negative" "$(judge repaired 'appeared(4)' non-negative x)" "MATCH" || return 1
+    assert_contains "equal" "$(judge out_of_order 'appeared(4)' 'matches:appeared(4)' x)" "MATCH" || return 1
+    assert_contains "equal to a delta" "$(judge out_of_order 4 'matches:appeared(4)' x)" "MATCH" || return 1
+    assert_contains "not equal" "$(judge out_of_order 'appeared(9)' 'matches:appeared(4)' x)" "UNEXPECTED" || return 1
+}
+
+# --- the edit arm end to end, with the metrics stubbed ----------------------
+
+# stub_edit_arm <state-file> serves the new-build fixture and saves it as the baseline.
+stub_edit_arm() {
+    load_measure
+    STATE_FILE="$1"
+    EXPECT_SHA256=""
+    METRICS_TEXT="$(cat "$FIXTURES/metrics-new-build.txt")"
+    # shellcheck disable=SC2317,SC2329  # invoked indirectly, through cmd_edit
+    fetch_metrics() { printf '%s\n' "$METRICS_TEXT"; }
+    # shellcheck disable=SC2317,SC2329  # invoked indirectly, through assert_build
+    running_image_sha() { printf 'abc123\n'; }
+    # shellcheck disable=SC2317,SC2329  # invoked indirectly, through drive_edit
+    sleep() { :; }
+    snapshot >"${STATE_FILE:?}"
+}
+
+test_an_absent_baseline_that_reads_500_fails_the_edit_arm() {
+    local out rc=0 aged='gonetmon_export_dropped_samples_total{reason="aged"}'
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir:?}"' EXIT
+    stub_edit_arm "$dir/state"
+    # shellcheck disable=SC2317,SC2329  # invoked indirectly, through cmd_edit
+    drive_edit() { :; }
+    out="$(cmd_edit 2>&1)" || fail "the arm failed with nothing moved: $out" || return 1
+
+    METRICS_TEXT="${METRICS_TEXT/"$aged 0"/"$aged 500"}"
+    printf '%s\n' "$(awk '$1 == "dropped_aged" { $2 = "absent" } { print }' "$STATE_FILE")" >"$dir/absent"
+    STATE_FILE="$dir/absent"
+    out="$(cmd_edit 2>&1)" || rc=$?
+    assert_contains "judges it" "$out" "UNEXPECTED aged" || return 1
+    [ "$rc" -ne 0 ] || fail "the arm exited 0 with an unexpected counter"
+}
+
+test_the_summary_does_not_deny_a_drop_the_same_run_detected() {
+    local out rc=0 dropped='gonetmon_export_dropped_samples_total'
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir:?}"' EXIT
+    stub_edit_arm "$dir/state"
+    # shellcheck disable=SC2317,SC2329  # invoked indirectly, through cmd_edit
+    drive_edit() { :; }
+
+    METRICS_TEXT="$(cat "$FIXTURES/metrics-old-build.txt")"
+    snapshot >"${STATE_FILE:?}"
+    METRICS_TEXT="$(awk -v d="$dropped" '
+        $1 == d "{reason=\"aged\"}" { $2 = 500 }
+        $1 == d "{reason=\"superseded\"}" { $2 = 0 }
+        $1 == "gonetmon_export_out_of_order_total" { $2 = 0 }
+        { print }' "$FIXTURES/metrics-new-build.txt")"
+
+    out="$(cmd_edit 2>&1)" || rc=$?
+    assert_contains "judges the drop" "$out" "UNEXPECTED aged" || return 1
+    [ "$rc" -ne 0 ] || fail "the arm exited 0 with 500 aged drops" || return 1
+    assert_contains "still reports the repair" "$out" "OBSERVED DIRECTLY" || return 1
+    assert_contains "limits the claim to ordering" "$out" "no sample was lost to ordering" || return 1
+    assert_not_contains "claims no wider" "$out" "nothing was lost" || return 1
+    assert_not_contains "claims no acceptance" "$out" "endpoint accepted" || return 1
+}
+
+test_an_unreachable_api_fails_the_edit_arm() {
+    local out rc=0
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir:?}"' EXIT
+    stub_edit_arm "$dir/state"
+    # shellcheck disable=SC2034  # read by drive_edit, which is sourced
+    API_URL="http://127.0.0.1:1"
+    out="$(cmd_edit 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || fail "the arm exited 0 with no request reaching the API" || return 1
+    assert_not_contains "stops before judging" "$out" "judged against" || return 1
+}
+
+# stub_curl <log> <create-status> <put-status> logs each method and answers it with a status.
+stub_curl() {
+    CURL_LOG="$1" CREATE_STATUS="$2" PUT_STATUS="$3"
+    # shellcheck disable=SC2317,SC2329  # invoked indirectly, through drive_edit
+    curl() {
+        local method=GET
+        while [ "$#" -gt 0 ]; do
+            [ "$1" != "-X" ] || method="$2"
+            shift
+        done
+        printf '%s\n' "$method" >>"${CURL_LOG:?}"
+        case "$method" in
+        POST) printf '%s' "$CREATE_STATUS" ;;
+        PUT) printf '%s' "$PUT_STATUS" ;;
+        DELETE) printf '204' ;;
+        GET) printf '404' ;;
+        esac
+    }
+}
+
+test_a_refused_update_fails_but_still_removes_the_assignment() {
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir:?}"' EXIT
+    stub_edit_arm "$dir/state"
+    stub_curl "$dir/log" 201 500
+    if drive_edit >/dev/null 2>&1; then
+        fail "drive_edit accepted a PUT that returned 500"
+        return 1
+    fi
+    assert_eq "requests" "$(paste -sd' ' "$dir/log")" "POST PUT DELETE GET" || return 1
+}
+
+test_a_refused_create_removes_nothing() {
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir:?}"' EXIT
+    stub_edit_arm "$dir/state"
+    stub_curl "$dir/log" 409 200
+    if drive_edit >/dev/null 2>&1; then
+        fail "drive_edit accepted a create that returned 409"
+        return 1
+    fi
+    # The assignment that was there before is not this script's to delete.
+    assert_eq "requests" "$(paste -sd' ' "$dir/log")" "POST" || return 1
+}
+
+test_an_accepted_edit_succeeds() {
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir:?}"' EXIT
+    stub_edit_arm "$dir/state"
+    stub_curl "$dir/log" 201 200
+    assert_ok "every request accepted" drive_edit || return 1
+    assert_eq "requests" "$(paste -sd' ' "$dir/log")" "POST PUT PUT PUT PUT PUT PUT DELETE GET" || return 1
+}
+
 # --- preflight: the checks that stop a failed deploy reading as a pass ------
 
 test_a_missing_series_aborts_the_post_deploy_arm() {
