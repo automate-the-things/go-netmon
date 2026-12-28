@@ -202,6 +202,91 @@ func TestPlanMaxOIDsIsPerModule(t *testing.T) {
 	assertDecision(t, byName, "sysUpTime", true, ReasonPolled)
 }
 
+// cappedTableFixture is a module in store order: a scalar, a table with its row
+// node and columns, and a scalar after them.
+func cappedTableFixture() []*mib.OIDMetadata {
+	const table = "1.3.6.1.4.1.99999.2"
+	return []*mib.OIDMetadata{
+		{OID: "1.3.6.1.4.1.99999.1", Name: "acmeBefore", Module: "ACME-MIB",
+			Access: "read-only", Status: "current", IsScalar: true},
+		{OID: table, Name: "acmeTable", Module: "ACME-MIB",
+			Access: "not-accessible", Status: "current", IsTable: true},
+		{OID: table + ".1", Name: "acmeEntry", Module: "ACME-MIB", Parent: table,
+			Access: "not-accessible", Status: "current", IsTableEntry: true},
+		{OID: table + ".1.1", Name: "acmeIndex", Module: "ACME-MIB",
+			Access: "not-accessible", Status: "current", IsColumn: true, IsIndex: true, TableOID: table},
+		{OID: table + ".1.2", Name: "acmeValue", Module: "ACME-MIB",
+			Access: "read-only", Status: "current", IsColumn: true, TableOID: table},
+		{OID: "1.3.6.1.4.1.99999.3", Name: "acmeAfter", Module: "ACME-MIB",
+			Access: "read-only", Status: "current", IsScalar: true},
+	}
+}
+
+// TestPlanMaxOIDsAroundATable moves the cap across a table. Only a table that
+// is polled covers its row node and columns; one the cap dropped does not.
+func TestPlanMaxOIDsAroundATable(t *testing.T) {
+	tests := []struct {
+		name    string
+		maxOIDs int
+		want    map[string]Reason
+	}{
+		{"spent before the table", 1, map[string]Reason{
+			"acmeBefore": ReasonPolled,
+			"acmeTable":  ReasonMaxOIDs,
+			"acmeEntry":  ReasonMaxOIDs,
+			"acmeIndex":  ReasonNotAccessible,
+			"acmeValue":  ReasonMaxOIDs,
+			"acmeAfter":  ReasonMaxOIDs,
+		}},
+		{"spent at the table", 2, map[string]Reason{
+			"acmeBefore": ReasonPolled,
+			"acmeTable":  ReasonPolled,
+			"acmeEntry":  ReasonCoveredByTable,
+			"acmeIndex":  ReasonCoveredByTable,
+			"acmeValue":  ReasonCoveredByTable,
+			"acmeAfter":  ReasonMaxOIDs,
+		}},
+		{"spent after the table", 3, map[string]Reason{
+			"acmeBefore": ReasonPolled,
+			"acmeTable":  ReasonPolled,
+			"acmeEntry":  ReasonCoveredByTable,
+			"acmeIndex":  ReasonCoveredByTable,
+			"acmeValue":  ReasonCoveredByTable,
+			"acmeAfter":  ReasonPolled,
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			filters := map[string]config.ModuleFilter{"ACME-MIB": {MaxOIDs: tt.maxOIDs}}
+
+			byName := reasons(Plan(cappedTableFixture(), []string{"ACME-MIB"}, filters))
+
+			for name, reason := range tt.want {
+				assertDecision(t, byName, name, reason == ReasonPolled, reason)
+			}
+			polled := Polled(cappedTableFixture(), []string{"ACME-MIB"}, filters)
+			if len(polled) != tt.maxOIDs {
+				t.Errorf("%d objects polled, want the cap of %d", len(polled), tt.maxOIDs)
+			}
+		})
+	}
+}
+
+// TestPlanCappedTableAfterItsColumn covers a column that arrives before its
+// table: nothing walks the capped table, so the column takes its own turn.
+func TestPlanCappedTableAfterItsColumn(t *testing.T) {
+	fixture := cappedTableFixture()
+	before, table, column := fixture[0], fixture[1], fixture[4]
+	filters := map[string]config.ModuleFilter{"ACME-MIB": {MaxOIDs: 1}}
+
+	byName := reasons(Plan([]*mib.OIDMetadata{column, before, table}, []string{"ACME-MIB"}, filters))
+
+	assertDecision(t, byName, "acmeValue", true, ReasonPolled)
+	assertDecision(t, byName, "acmeBefore", false, ReasonMaxOIDs)
+	assertDecision(t, byName, "acmeTable", false, ReasonMaxOIDs)
+}
+
 // TestPlanDisabledModulePollsNothing covers a paused MIB: every object comes
 // back with the same reason, so a client can say "the module is off" rather
 // than listing eight different excuses.
