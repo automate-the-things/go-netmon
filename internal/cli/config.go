@@ -156,10 +156,12 @@ func writeExport(path string, body []byte) (err error) {
 		return err
 	}
 	if info.Mode().IsRegular() {
-		if err = chmodExport(file, 0o600); err != nil {
+		err = chmodExport(file, 0o600)
+		if err != nil {
 			return err
 		}
-		if err = file.Truncate(0); err != nil {
+		err = file.Truncate(0)
+		if err != nil {
 			return err
 		}
 	}
