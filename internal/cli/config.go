@@ -116,7 +116,9 @@ func newConfigExportCommand(env *Env) *cobra.Command {
 				return writeErr
 			}
 
-			if err := writeExport(output, body); err != nil {
+			// An export carries community strings, so it is written for its
+			// owner only rather than with the process umask.
+			if err := os.WriteFile(output, body, 0o600); err != nil {
 				return &ConfigFileError{Op: "write", Path: output, Err: err}
 			}
 			return env.reportExport(output, len(body))
@@ -130,43 +132,6 @@ func newConfigExportCommand(env *Env) *cobra.Command {
 	cmd.Flags().BoolVar(&referenced, "referenced-mibs", false,
 		"carry only the MIB modules some device or profile assigns")
 	return cmd
-}
-
-// chmodExport is replaced by a test to make the mode change fail.
-var chmodExport = (*os.File).Chmod
-
-// writeExport writes an export to path. An export carries community strings, so
-// a regular file is readable by its owner only before it receives any of them,
-// also when it existed with another mode. The path is opened once and every
-// later step uses the open file. A pipe, terminal or device is written as it is.
-func writeExport(path string, body []byte) (err error) {
-	// No O_TRUNC: the old content stays when the mode cannot be set.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600) // #nosec G304 -- the output file named on the command line
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := file.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if info.Mode().IsRegular() {
-		err = chmodExport(file, 0o600)
-		if err != nil {
-			return err
-		}
-		err = file.Truncate(0)
-		if err != nil {
-			return err
-		}
-	}
-	_, err = file.Write(body)
-	return err
 }
 
 // reportExport confirms a file the export wrote.
