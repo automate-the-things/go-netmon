@@ -1,6 +1,6 @@
 # MIBs — User guide
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 A MIB module tells go-netmon which values a device offers and what they mean.
@@ -49,8 +49,7 @@ The command fails on `EMPTY` and `FAILED`, not on `WARN`.
 
 Import the modules that define types and identifiers first, such as
 `ACME-SMI` and `ACME-TC-MIB`, then the modules that use them. If you imported
-them in the wrong order, restart the web UI, then import the dependent modules
-again with `--update`.
+them in the wrong order, import the dependent modules again with `--update`.
 
 ## Update a module
 
@@ -58,12 +57,12 @@ again with `--update`.
 netmon mib import --update ACME-MIB.my
 ```
 
-Restart the web UI first if it has already loaded the module. The module's ID,
-tags, assignments and filters are kept. Objects the file no longer defines are
-removed.
+The web UI uses the new version at once. The module's ID, tags, assignments and
+filters are kept. Objects the file no longer defines are removed.
 
-The poller keeps its earlier copy. To replace it, list the module in
-`mib.auto_load` and restart the poller.
+The poller keeps its earlier copy until you restart it. At startup it reads a
+module again if the file it loaded the module from has changed, so upload the
+new version under the same file name.
 
 ## Assign a module to a device
 
@@ -103,7 +102,7 @@ mib:
 
 This list is not a limit. Other modules load when the poller reads the web UI's
 configuration at startup, or when a device that uses them is added. A restart
-reads a listed module again only if its file has changed.
+reads a stored module again only if its file has changed.
 
 ## Troubleshooting
 
@@ -111,7 +110,7 @@ reads a listed module again only if its file has changed.
 |---|---|
 | "is already imported" | Import it again with `--update`. Deleting it first drops its assignments |
 | Import works, but there are no objects | An imported module is missing. Run `netmon mib validate`, import what is missing, then import again with `--update` |
-| Values show as bare numbers, without labels or units | A module that defines types is missing. Import it, restart the web UI, then import the module again with `--update` |
+| Values show as bare numbers, without labels or units | A module that defines types is missing. Import it, import the module again with `--update`, then restart the poller |
 | A device polls less than you assigned | Check `gonetmon_mib_module_load_failures_total` on the poller's metrics endpoint. It names the device and the module. Make sure the file is in one of the poller's MIB directories and is named after its module. After the first import on a new Docker install, restart the poller |
 | One object is not polled | The device's MIB page in the web UI gives the reason. An object must be readable and current, and pass the assignment's filters. `capped-by-max-oids` means the assignment's maximum number of objects was reached first: raise it, or exclude objects you do not need |
 | Metrics have names like `snmp__1_3_6_1_...` | No loaded module describes those values. Import and assign the module that does |
