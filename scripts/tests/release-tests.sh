@@ -1042,7 +1042,7 @@ check_modules() {
 # The names are what the go command in use records, so a toolchain that
 # records another name for v1.26.0 fails here and not in a release.
 test_release_check_modules_refuses_another_module() {
-    local dist="$TMPDIR_TEST/module-dist" bin="$TMPDIR_TEST/module-bin" module arch
+    local dist="$TMPDIR_TEST/module-dist" bin="$TMPDIR_TEST/module-bin" module arch second
     local fips=go-netmon_9.9.9_linux_arm64_fips std=go-netmon_9.9.9_linux_arm64
     mkdir -p "$bin"
     for module in off latest v1.0.0 v1.26.0; do
@@ -1077,6 +1077,17 @@ test_release_check_modules_refuses_another_module() {
     archive "$dist" "$std" "$REPO_DIR/scripts/release.sh"
     expect_failure "an executable that is no Go binary" check_modules "$dist" || return 1
     expect_output "an executable that is no Go binary" "$std.tar.gz: netmon: no Go build information" || return 1
+
+    # A second binary that only group and others may execute is checked too, whatever the umask.
+    second="$TMPDIR_TEST/stage/$std/netmon-webui"
+    cp "$bin/v1.0.0" "$second"
+    chmod 0655 "$second"
+    archive "$dist" "$std" "$bin/latest"
+    expect_failure "a second binary of mode 0655" check_modules "$dist" || return 1
+    expect_output "a second binary of mode 0655" "$std.tar.gz: netmon-webui: records GOFIPS140=v1.0.0-" || return 1
+    (umask 077 && expect_failure "mode 0655 under umask 077" check_modules "$dist") || return 1
+    rm -f -- "${second:?}"
+
     archive "$dist" "$std" "$bin/latest"
     expect_success "the right modules again" check_modules "$dist"
 }

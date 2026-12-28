@@ -3,7 +3,7 @@
 #
 # Fails unless every binary records GOFIPS140=<recorded> in its build information,
 # as `go version -m` prints it: "latest", or a version with its hash (v1.26.0-cd900eea).
-# In an archive every executable file is a binary. POSIX sh: the image builds run it on Alpine.
+# In an archive every file with any execute bit is a binary. POSIX sh: the image builds run it on Alpine.
 
 set -eu
 
@@ -45,8 +45,9 @@ for path in "$@"; do
             n=$((n + 1))
             dir="$tmp/$n"
             mkdir "$dir"
-            tar -xzf "$path" -C "$dir" || die "$path: cannot be extracted"
-            find "$dir" -type f -perm -100 >"$tmp/list"
+            # -p keeps the modes of the archive whatever the umask.
+            tar -xpzf "$path" -C "$dir" || die "$path: cannot be extracted"
+            find "$dir" -type f \( -perm -100 -o -perm -010 -o -perm -001 \) >"$tmp/list"
             [ -s "$tmp/list" ] || die "$path: holds no binary"
             while IFS= read -r file; do
                 check_binary "$file" "$path: ${file##*/}"
