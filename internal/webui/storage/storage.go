@@ -132,6 +132,32 @@ func (s *Storage) storeJSON(key []byte, value any) error {
 	return s.db.Set(key, data, pebble.Sync)
 }
 
+// storeNamed stores a record as JSON under key and its ID under nameKey, and
+// removes oldNameKeys. When it fails, none of that has happened.
+func (s *Storage) storeNamed(key []byte, record any, id int64, nameKey []byte, oldNameKeys ...[]byte) error {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("failed to marshal JSON: %w", err)
+	}
+
+	batch := s.db.NewBatch()
+	// Close only releases the batch's memory, committed or not.
+	defer func() { _ = batch.Close() }()
+
+	for _, oldNameKey := range oldNameKeys {
+		if err := batch.Delete(oldNameKey, nil); err != nil {
+			return err
+		}
+	}
+	if err := batch.Set(nameKey, []byte(formatID(id)), nil); err != nil {
+		return err
+	}
+	if err := batch.Set(key, data, nil); err != nil {
+		return err
+	}
+	return batch.Commit(pebble.Sync)
+}
+
 // getJSON retrieves and unmarshals a JSON value
 func (s *Storage) getJSON(key []byte, value any) error {
 	data, closer, err := s.db.Get(key)

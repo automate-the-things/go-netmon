@@ -42,15 +42,10 @@ func (s *Storage) CreateDeviceProfile(ctx context.Context, p *DeviceProfile) err
 	p.ID = id
 	p.CreatedAt = time.Now()
 
-	// Store profile
+	// Store profile and name index
 	key := []byte(PrefixProfile + formatID(id))
-	if err := s.storeJSON(key, p); err != nil {
+	if err := s.storeNamed(key, p, id, nameKey); err != nil {
 		return fmt.Errorf("failed to store profile: %w", err)
-	}
-
-	// Store name index
-	if err := s.db.Set(nameKey, []byte(formatID(id)), pebble.Sync); err != nil {
-		return fmt.Errorf("failed to store profile name index: %w", err)
 	}
 
 	return nil
@@ -119,10 +114,10 @@ func (s *Storage) UpdateDeviceProfile(ctx context.Context, p *DeviceProfile) err
 		return recordError(err, errDeviceProfileNotFound, "failed to get device profile")
 	}
 
-	// If name changed, update name index
-	if existing.Name != p.Name {
-		// Check if new name already exists
-		nameKey := []byte(PrefixNameIndex + "profile:" + p.Name)
+	// If name changed, check if new name already exists
+	renamed := existing.Name != p.Name
+	nameKey := []byte(PrefixNameIndex + "profile:" + p.Name)
+	if renamed {
 		exists, err := s.keyExists(nameKey)
 		if err != nil {
 			return fmt.Errorf("failed to check profile name: %w", err)
@@ -130,24 +125,20 @@ func (s *Storage) UpdateDeviceProfile(ctx context.Context, p *DeviceProfile) err
 		if exists {
 			return fmt.Errorf("profile with name %s already exists", p.Name)
 		}
-
-		// Delete old name index
-		oldNameKey := []byte(PrefixNameIndex + "profile:" + existing.Name)
-		if err := s.deleteKey(oldNameKey); err != nil {
-			return fmt.Errorf("failed to delete old name index: %w", err)
-		}
-
-		// Store new name index
-		if err := s.db.Set(nameKey, []byte(formatID(p.ID)), pebble.Sync); err != nil {
-			return fmt.Errorf("failed to store new name index: %w", err)
-		}
 	}
 
 	// Keep original creation time
 	p.CreatedAt = existing.CreatedAt
 
-	// Update profile
-	if err := s.storeJSON(key, p); err != nil {
+	// Update profile, and name index if name changed
+	var err error
+	if renamed {
+		oldNameKey := []byte(PrefixNameIndex + "profile:" + existing.Name)
+		err = s.storeNamed(key, p, p.ID, nameKey, oldNameKey)
+	} else {
+		err = s.storeJSON(key, p)
+	}
+	if err != nil {
 		return fmt.Errorf("failed to update device profile: %w", err)
 	}
 

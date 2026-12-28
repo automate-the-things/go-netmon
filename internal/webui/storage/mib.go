@@ -106,16 +106,11 @@ func (s *Storage) CreateMIB(ctx context.Context, m *MIB) error {
 	m.ID = id
 	m.ImportedAt = time.Now()
 
-	// Store MIB
+	// Store MIB and name index
 	key := []byte(PrefixMIB + formatID(id))
-	if err := s.storeJSON(key, m); err != nil {
-		return fmt.Errorf("failed to store MIB: %w", err)
-	}
-
-	// Store name index
 	nameKey := []byte(PrefixNameIndex + "mib:" + m.Name)
-	if err := s.db.Set(nameKey, []byte(formatID(id)), pebble.Sync); err != nil {
-		return fmt.Errorf("failed to store MIB name index: %w", err)
+	if err := s.storeNamed(key, m, id, nameKey); err != nil {
+		return fmt.Errorf("failed to store MIB: %w", err)
 	}
 
 	return nil
