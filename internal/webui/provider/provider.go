@@ -75,13 +75,7 @@ func (p *MIBProvider) GetMIB(name string) (*api.MIBDetail, error) {
 	// Convert to API format
 	objects := make([]api.MIBObject, 0, len(moduleOIDs))
 	for _, oid := range moduleOIDs {
-		objects = append(objects, api.MIBObject{
-			OID:         oid.OID,
-			Name:        oid.Name,
-			Type:        oid.Type,
-			Description: oid.Description,
-			Unit:        oid.Units,
-		})
+		objects = append(objects, api.NewMIBObject(oid))
 	}
 
 	log.Printf("DEBUG GetMIB(%s): Returning %d objects", name, len(objects))

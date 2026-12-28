@@ -137,17 +137,7 @@ func (s *Server) handleWalkDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	probe := snmpProbe{
-		Address:      req.Address,
-		SNMPVersion:  req.SNMPVersion,
-		Community:    req.Community,
-		Port:         req.Port,
-		Username:     req.Username,
-		AuthProtocol: req.AuthProtocol,
-		AuthPassword: req.AuthPassword,
-		PrivProtocol: req.PrivProtocol,
-		PrivPassword: req.PrivPassword,
-	}
+	probe := probeForRequest(req.SNMPTestRequest)
 	extendDeadlines(w, WalkWriteTimeout)
 	response := s.performSNMPWalk(r.Context(), probe, root, limit)
 	respondJSON(w, statusForWalk(response), response)

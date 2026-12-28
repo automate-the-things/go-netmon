@@ -149,6 +149,11 @@ func TestComposeVectorsArePinnedToTheProject(t *testing.T) {
 			append(prefix, "ps", "--services", "--filter", "status=running"),
 		},
 		{
+			"ActiveServices",
+			func(c *CLI) error { _, _, err := c.ActiveServices(ctx); return err },
+			append(prefix, "ps", "--all", "--format", "json"),
+		},
+		{
 			"StopServices",
 			func(c *CLI) error { return c.StopServices(ctx, []string{"prometheus", "grafana"}) },
 			append(prefix, "stop", "prometheus", "grafana"),
@@ -540,6 +545,64 @@ func TestRunProcessTakesAVectorNotACommandLine(t *testing.T) {
 // A compose file that defines no volumes and a compose call that failed both
 // produce no names. Reading the second as the first would let a backup report
 // success having archived nothing, which is the worst outcome this tool has.
+// TestActiveServicesReadsBothOutputForms covers the state query of a backup and a restore.
+func TestActiveServicesReadsBothOutputForms(t *testing.T) {
+	t.Parallel()
+
+	containers := []string{
+		`{"Name":"p-webui-1","Service":"webui","State":"restarting","Publishers":null}`,
+		`{"Name":"p-poller-2","Service":"poller","State":"restarting"}`,
+		`{"Name":"p-poller-1","Service":"poller","State":"running"}`,
+		`{"Name":"p-grafana-1","Service":"grafana","State":"paused"}`,
+		`{"Name":"p-a-1","Service":"a","State":"exited"}`,
+		`{"Name":"p-b-1","Service":"b","State":"created"}`,
+		`{"Name":"p-c-1","Service":"c","State":"dead"}`,
+		`{"Name":"p-d-1","Service":"d","State":"removing"}`,
+	}
+	for name, out := range map[string]string{
+		"one array":           "[" + strings.Join(containers, ",") + "]\n",
+		"one object per line": strings.Join(containers, "\n") + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeExec{stdout: map[string]string{"ps": out}}
+			active, restarting, err := cliWith(t, fake).ActiveServices(context.Background())
+			if err != nil {
+				t.Fatalf("ActiveServices: %v", err)
+			}
+			if want := []string{"grafana", "poller", "webui"}; !sameVector(active, want) {
+				t.Errorf("active = %q, want %q", active, want)
+			}
+			if want := []string{"poller", "webui"}; !sameVector(restarting, want) {
+				t.Errorf("restarting = %q, want %q", restarting, want)
+			}
+		})
+	}
+
+	// An answer that cannot be read must not pass for a stopped stack.
+	for name, out := range map[string]string{
+		"not JSON":      "NAME  SERVICE\n",
+		"cut off":       `[{"Service":"webui","State":"running"}`,
+		"not an object": `"webui"`,
+		"no state":      `{"Service":"webui"}`,
+		"no service":    `[{"State":"running"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeExec{stdout: map[string]string{"ps": out}}
+			active, _, err := cliWith(t, fake).ActiveServices(context.Background())
+			var outputErr *DockerOutputError
+			if !errors.As(err, &outputErr) {
+				t.Errorf("ActiveServices = %q, %v; want a *DockerOutputError", active, err)
+			}
+		})
+	}
+	for _, out := range []string{"", "[]\n"} {
+		fake := &fakeExec{stdout: map[string]string{"ps": out}}
+		if active, _, err := cliWith(t, fake).ActiveServices(context.Background()); err != nil || len(active) != 0 {
+			t.Errorf("ActiveServices for output %q = %q, %v; want none", out, active, err)
+		}
+	}
+}
+
 func TestAFailedListingIsNotAnEmptyOne(t *testing.T) {
 	t.Parallel()
 
@@ -551,6 +614,7 @@ func TestAFailedListingIsNotAnEmptyOne(t *testing.T) {
 	}{
 		{"ComposeVolumes", func(c *CLI) ([]string, error) { return c.ComposeVolumes(ctx) }},
 		{"RunningServices", func(c *CLI) ([]string, error) { return c.RunningServices(ctx) }},
+		{"ActiveServices", func(c *CLI) ([]string, error) { active, _, err := c.ActiveServices(ctx); return active, err }},
 	}
 
 	for _, tt := range tests {
