@@ -58,6 +58,7 @@ func TestClassifyKindOfParsedAddresses(t *testing.T) {
 	syntaxes := []string{
 		"InetAddress", "InetAddress (SIZE(4))",
 		"InetAddressIPv4", "InetAddressIPv6", "InetAddressIPv4z", "InetAddressIPv6z",
+		"InetAddressDNS",
 	}
 
 	for _, syntax := range syntaxes {

@@ -83,6 +83,7 @@ type TableIndexInfo struct {
 	IndexNames []string // Names of index columns (e.g., ["ifIndex"])
 	IndexOIDs  []string // OIDs of index columns
 	IndexTypes []string // Types of index columns (Integer32, IpAddress, etc.)
+	IndexSizes []int    // Fixed octet counts of a learned table's InetAddress columns, zero for the others
 
 	// IndexColumns is the MIB-declared description of each index column:
 	// resolved type, base type, IMPLIED flag and fixed width. It is empty
@@ -506,7 +507,11 @@ func buildIndexLabels(tableInfo *TableIndexInfo, indexParts []string) map[string
 			if indexType == "" {
 				indexType = inferTypeFromName(indexName)
 			}
-			value, consumed = parseIndexValue(indexParts[pos:], indexType)
+			if indexType == "InetAddress" && i < len(tableInfo.IndexSizes) && tableInfo.IndexSizes[i] > 0 {
+				value, consumed = renderFixedAddress(indexParts[pos:], tableInfo.IndexSizes[i])
+			} else {
+				value, consumed = parseIndexValue(indexParts[pos:], indexType)
+			}
 		}
 
 		if value != "" {
@@ -576,10 +581,26 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 // decodeAddressColumn decodes a column of an address type.
 func decodeAddressColumn(parts []string, column mib.IndexColumn) (string, int) {
 	// A fixed SIZE leaves no prefix to read the format from.
-	if column.Type == "InetAddress" && (column.FixedLength == 4 || column.FixedLength == 16) {
-		return renderAddress(parts, 0, column.FixedLength)
+	if column.Type == "InetAddress" && column.FixedLength > 0 {
+		return renderFixedAddress(parts, column.FixedLength)
 	}
 	return parseIndexValue(parts, column.Type)
+}
+
+// renderFixedAddress renders an InetAddress of a fixed SIZE. INET-ADDRESS-MIB
+// has addresses of 4 and 16 octets, and of 8 and 20 with a zone; the octets of
+// any other size stay as they arrived.
+func renderFixedAddress(parts []string, length int) (string, int) {
+	switch length {
+	case 4, 16:
+		return renderAddress(parts, 0, length)
+	case 8, 20:
+		return renderZonedAddress(parts, length-4)
+	}
+	if len(parts) < length {
+		return "", len(parts)
+	}
+	return strings.Join(parts[:length], "."), length
 }
 
 // subIDLength reads the length prefix of a variable-length index and reports
@@ -688,7 +709,7 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 	case "InetAddressIPv6z":
 		return renderZonedAddress(parts, 16)
 
-	case "OCTET STRING", "OctetString", "DisplayString":
+	case "OCTET STRING", "OctetString", "DisplayString", "InetAddressDNS":
 		// Variable length string
 		// First part is the length
 		length, err := strconv.Atoi(parts[0])
