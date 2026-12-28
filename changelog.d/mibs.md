@@ -14,4 +14,5 @@
 - **mibs**: A MIB upload that is refused or cannot be stored leaves the previously stored file and its objects as they were, instead of keeping the new file. ([#36](../../issues/36))
 - **mibs**: MIB imports run one at a time, so a failed one no longer undoes the file of another. It reloads the previous objects from the stored file itself, and says so when that file is missing or declares another module. ([#36](../../issues/36))
 - **mibs**: A MIB import stores the objects of the uploaded file, instead of those of an earlier version or of another file that declares the same module. A restart of the web UI is no longer needed before an edited file is refreshed. ([#36](../../issues/36))
+- **mibs**: Deleting a MIB waits for a running import to finish. A delete in the middle of an import could make that import fail. ([#36](../../issues/36))
 - **mibs**: Refreshing a MIB keeps its objects when a module it imports is stored under another file name. If such a module can no longer be loaded, the refresh is refused and names it, instead of removing the objects. ([#36](../../issues/36))

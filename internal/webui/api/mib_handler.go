@@ -125,7 +125,7 @@ func (s *Server) handleGetStoredMIB(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, record)
 }
 
-// handleDeleteStoredMIB deletes a stored MIB
+// handleDeleteStoredMIB deletes a stored MIB. It waits for a running import, so it never removes the record that import is refreshing.
 func (s *Server) handleDeleteStoredMIB(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, err := strconv.ParseInt(vars["id"], 10, 64)
@@ -133,6 +133,12 @@ func (s *Server) handleDeleteStoredMIB(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid MIB ID", http.StatusBadRequest)
 		return
 	}
+
+	if err := s.mibImports.lock(r.Context()); err != nil {
+		respondStoreError(w, err)
+		return
+	}
+	defer s.mibImports.unlock()
 
 	if err := s.storage.DeleteMIB(r.Context(), id); err != nil {
 		respondStoreError(w, err)
