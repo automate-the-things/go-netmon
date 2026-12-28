@@ -16,37 +16,18 @@ It takes no arguments. No flag is required.
 | `--document` | bool | `false` | Write `config.json` alone instead of an archive |
 | `--referenced-mibs` | bool | `false` | Carry only the modules a device or profile assigns |
 
-With `--output` the file has mode 0600, also when it existed with another mode.
-You must be able to read and write the directory of FILE:
+With `--output` a regular FILE has mode 0600 before the first byte is written, also
+when it existed with another mode. If the command cannot set the mode, for example
+on a file of another user, it fails without changing the file.
 
-- If FILE exists, the command writes a temporary file in the same directory and
-  puts it in the place of FILE. A failed write keeps the old file.
-- If FILE does not exist, the command creates it. A failed write removes it.
+An existing file is emptied and written in place. A failed write therefore leaves
+an incomplete file, and a program that already had the file open can still read it.
+To keep a complete old copy, export to a new name.
 
-A symbolic link stays, and the file it names is replaced or created. A FILE that
-is an open descriptor, such as `/dev/stdout`, or that is not a regular file, such
-as a named pipe, is written to directly and keeps its mode. A FILE that ends in a
-slash names a directory, so the command refuses it.
+Symbolic links are followed as by any other program. A pipe, terminal or device is
+written directly and keeps its mode.
 
-The command also refuses these targets and leaves the files that are there:
-
-- `/proc/self/exe` and `/proc/<pid>/exe`, always
-- a link in `/proc`, such as one in `/proc/<pid>/map_files`, whose text gives a
-  path that holds another file than the one the link opens, or that names a
-  deleted file
-- a path through such a link to a directory, for example `/proc/<pid>/cwd/FILE`
-  after the directory was deleted, or `/proc/<pid>/root/FILE` when that process
-  has another root directory
-- a symbolic link that the system does not let you follow, for example one of
-  another user in a shared directory such as `/tmp`
-- a path that leads to another file while the command runs, because a link to
-  the file or to one of its directories changed
-- a file that another program replaces or creates while the command runs
-- a path with more than 40 symbolic links, counting links to directories
-- an existing file on a file system that cannot exchange two files in one step,
-  such as NFS, unless you own the directory and no other user can write to it
-
-The command refuses to write an archive to a terminal. Without `--output` the
+Without `--output` the command refuses to write an archive to a terminal, the
 output is the payload, and `--json` has no effect. With `--output` the command
 prints a confirmation: `Wrote <file> (<n> bytes)`, or an object with `action`,
 `kind` and `ref` under `--json`.
