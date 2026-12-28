@@ -3,7 +3,6 @@
 package api
 
 import (
-	"log"
 	"net/http"
 
 	"github.com/gorilla/websocket"
@@ -29,7 +28,7 @@ func (s *Server) registerWebSocketRoute() {
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Printf("WebSocket upgrade error: %v", err)
+		s.log().ErrorContext(r.Context(), "Failed to upgrade to WebSocket", "error", err)
 		return
 	}
 

@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gorilla/mux"
 
@@ -60,6 +62,78 @@ func (e *MIBRefreshError) Error() string {
 }
 
 func (e *MIBRefreshError) Unwrap() error { return e.Err }
+
+// MIBModuleMismatchError reports a stored MIB file that no longer declares the
+// module it was stored for.
+type MIBModuleMismatchError struct {
+	Module   string
+	Declared string
+}
+
+func (e *MIBModuleMismatchError) Error() string {
+	return "the stored file declares module " + strconv.Quote(e.Declared) +
+		", want " + strconv.Quote(e.Module)
+}
+
+// MIBUploadSourceError reports an import whose module the parser took from a
+// file other than the uploaded one.
+type MIBUploadSourceError struct {
+	Module string
+}
+
+func (e *MIBUploadSourceError) Error() string {
+	return "module " + strconv.Quote(e.Module) + " was not read from the uploaded file"
+}
+
+// MIBDependencyError reports modules a stored one was read with and that cannot
+// be loaded again.
+type MIBDependencyError struct {
+	Missing []string
+}
+
+func (e *MIBDependencyError) Error() string {
+	return "cannot load the modules it needs: " + strings.Join(e.Missing, ", ")
+}
+
+// MIBUndoError reports an import that failed with Err after it may have replaced
+// the objects of a stored module, and whose undo could not reload them. The
+// message leaves Undo out, which can name a server path: it is logged.
+type MIBUndoError struct {
+	Err  error
+	Undo error
+}
+
+const undoFailedMessage = "the objects of the stored module could not be reloaded from its file"
+
+func (e *MIBUndoError) Error() string { return e.Err.Error() + "; " + undoFailedMessage }
+
+func (e *MIBUndoError) Unwrap() error { return e.Err }
+
+// importLock lets one MIB import run at a time. The zero value is ready to use.
+type importLock struct {
+	once sync.Once
+	held chan struct{}
+}
+
+// lock waits for the import ahead of this one, or for ctx to end.
+func (l *importLock) lock(ctx context.Context) error {
+	l.once.Do(func() { l.held = make(chan struct{}, 1) })
+	select {
+	case l.held <- struct{}{}:
+		return nil
+	default:
+	}
+
+	select {
+	case l.held <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// unlock lets the next import run. Only the holder may call it.
+func (l *importLock) unlock() { <-l.held }
 
 // MIBParseError reports a MIB source file the parser could not turn into a
 // module.
@@ -250,6 +324,12 @@ func (s *Server) moduleParser() (*parser.Parser, error) {
 }
 
 // importMIBSource stores one MIB source and records its module, rolling back a file that does not parse; shared by upload and config import.
+//
+// It holds s.mibImports from the snapshot of the stored file to the end of the
+// undo, so an undo never touches what another import stored. That lock is taken
+// first: the loader, parser and record store take their own locks under it and
+// never call back into an import. Callers pass content they already received in
+// full, so a slow client does not hold it.
 func (s *Server) importMIBSource(
 	ctx context.Context,
 	fileName string,
@@ -262,6 +342,11 @@ func (s *Server) importMIBSource(
 		return nil, err
 	}
 
+	if lockErr := s.mibImports.lock(ctx); lockErr != nil {
+		return nil, lockErr
+	}
+	defer s.mibImports.unlock()
+
 	upload, err := s.saveUploadedMIB(fileName, content)
 	if err != nil {
 		return nil, err
@@ -270,7 +355,7 @@ func (s *Server) importMIBSource(
 	// every path below is past that point once this returns.
 	defer upload.close()
 
-	moduleInfo, err := loaderParser.LoadModuleFromFile(upload.path)
+	moduleInfo, err := loaderParser.LoadUploadedFile(upload.path, s.storedModuleSource())
 	if err != nil {
 		undoUpload(upload, "parse")
 		return nil, &MIBParseError{Stage: "file", Name: fileName, Err: err}
@@ -278,8 +363,18 @@ func (s *Server) importMIBSource(
 
 	oids, report, err := loaderParser.ParseModuleWithReport(moduleInfo.Name)
 	if err != nil {
-		undoUpload(upload, "parse")
+		undoParse(upload, loaderParser)
 		return nil, &MIBParseError{Stage: "module", Name: moduleInfo.Name, Err: err}
+	}
+	if err = checkUploadedModule(loaderParser, moduleInfo.Name, upload.path); err != nil {
+		undoParse(upload, loaderParser)
+		return nil, &MIBParseError{Stage: "module", Name: moduleInfo.Name, Err: err}
+	}
+	if replace {
+		if err = s.checkDependencies(loaderParser, moduleInfo.Name, moduleInfo.Imports, report); err != nil {
+			undoParse(upload, loaderParser)
+			return nil, &MIBRefreshError{Module: moduleInfo.Name, Err: err}
+		}
 	}
 	if unresolved := report.UnresolvedCount(); unresolved > 0 {
 		log.Printf("MIB %s: %d of %d objects resolved to no OID and were discarded",
@@ -289,12 +384,15 @@ func (s *Server) importMIBSource(
 		log.Printf("Warning: %v", degraded)
 	}
 
-	stored, err := s.storeParsedMIB(ctx, moduleInfo.Name, storage.MIBContent{
+	stored, previous, err := s.storeParsedMIB(ctx, moduleInfo.Name, storage.MIBContent{
 		FilePath:    upload.path,
 		Description: moduleInfo.Description,
 		ObjectCount: len(oids),
 	}, tags, replace)
 	if err != nil {
+		if undoErr := s.undoStore(upload, loaderParser, previous); undoErr != nil {
+			return nil, &MIBUndoError{Err: err, Undo: undoErr}
+		}
 		return nil, err
 	}
 	stored.unresolved = report.UnresolvedCount()
@@ -377,38 +475,161 @@ func undoUpload(upload *mibUpload, stage string) {
 	}
 }
 
+// undoParse rolls back an upload whose module the parser already holds, and
+// makes the parser drop it.
+func undoParse(upload *mibUpload, loaderParser *parser.Parser) {
+	undoUpload(upload, "parse")
+	loaderParser.Reload()
+}
+
+// checkUploadedModule checks that a load by module name, which is how the loader
+// stores the objects, uses the module of the uploaded file at path.
+func checkUploadedModule(loaderParser *parser.Parser, module, path string) error {
+	info, err := loaderParser.LoadModule(module)
+	if err != nil {
+		return err
+	}
+	if info.Name != module || info.Path != filepath.Clean(path) {
+		return &MIBUploadSourceError{Module: module}
+	}
+	return nil
+}
+
+// checkDependencies refuses a refresh that would take the OID or the type from a
+// stored object because a module it was read with cannot be loaded any more. An
+// import that is new in this version is only reported, as for a first import.
+func (s *Server) checkDependencies(
+	loaderParser *parser.Parser,
+	module string,
+	imports []string,
+	report *parser.ParseReport,
+) error {
+	if len(report.Unresolved) == 0 && len(report.Untyped) == 0 {
+		return nil
+	}
+	objects := s.mibLoader.GetStorage()
+	stored, err := objects.GetModule(module)
+	if err != nil {
+		return nil //nolint:nilerr // Without a stored module there are no objects to lose.
+	}
+	missing := loaderParser.MissingDependencies(slices.DeleteFunc(slices.Clone(imports),
+		func(name string) bool { return !slices.Contains(stored.Imports, name) })...)
+	if len(missing) == 0 {
+		return nil
+	}
+
+	previous, err := objects.ListModuleOIDs(module)
+	if err != nil {
+		return err
+	}
+	for _, object := range previous {
+		if object.OID != "" && slices.Contains(report.Unresolved, object.Name) ||
+			object.Type != "" && slices.Contains(report.Untyped, object.Name) {
+			return &MIBDependencyError{Missing: missing}
+		}
+	}
+	return nil
+}
+
+// undoStore rolls back an upload that parsed but could not be stored. A non-nil
+// previous is the stored module whose objects the failed store may have
+// replaced; an error means they could not be reloaded.
+func (s *Server) undoStore(upload *mibUpload, loaderParser *parser.Parser, previous *storage.MIB) error {
+	undoUpload(upload, "store")
+
+	if previous == nil {
+		// The parser still holds the refused bytes and would keep serving them.
+		loaderParser.Reload()
+		return nil
+	}
+	if err := s.reloadStoredObjects(loaderParser, previous); err != nil {
+		log.Printf("WARNING: store failed and the previous MIB objects could not be reloaded: %v", err)
+		return err
+	}
+	return nil
+}
+
+// reloadStoredObjects replaces a stored module's objects with those of its own
+// source file. It replaces nothing when that file is missing or declares another
+// module.
+func (s *Server) reloadStoredObjects(loaderParser *parser.Parser, stored *storage.MIB) error {
+	info, err := loaderParser.LoadExactFile(s.storedModuleFile(stored), s.storedModuleSource())
+	if err != nil {
+		return &MIBRefreshError{Module: stored.Name, Err: err}
+	}
+	if info.Name != stored.Name {
+		// Do not go on serving the other module from this file.
+		loaderParser.Reload()
+		return &MIBRefreshError{
+			Module: stored.Name,
+			Err:    &MIBModuleMismatchError{Module: stored.Name, Declared: info.Name},
+		}
+	}
+
+	// The parser holds the module of that file now, so this load by name uses it.
+	return s.refreshModuleObjects(stored.Name)
+}
+
+// storedModuleFile is the full path of a stored module's source file. The record
+// names the file; the directory is the current upload directory, which may have
+// moved since the import.
+func (s *Server) storedModuleFile(m *storage.MIB) string {
+	if m.FilePath == "" {
+		return filepath.Join(s.uploadedMIBDir(), m.Name)
+	}
+	return filepath.Join(s.uploadedMIBDir(), filepath.Base(m.FilePath))
+}
+
+// storedModuleSource finds the file a module was stored from, for a module that
+// is not in a file of its own name: the record of its import names it, or else
+// the module in the loader's store.
+func (s *Server) storedModuleSource() parser.ModuleFiles {
+	return func(module string) string {
+		if record, err := s.storage.GetMIBByName(context.Background(), module); err == nil {
+			return s.storedModuleFile(record)
+		}
+		if info, err := s.mibLoader.GetStorage().GetModule(module); err == nil {
+			return info.Path
+		}
+		return ""
+	}
+}
+
 // storeParsedMIB records a freshly parsed module, either as a new import or as
-// an in-place refresh of the record that already holds its name.
+// an in-place refresh of the record that already holds its name. When it fails
+// after touching the module's objects, the returned record is the stored module
+// to reload them for.
 func (s *Server) storeParsedMIB(
 	ctx context.Context,
 	name string,
 	content storage.MIBContent,
 	tags []string,
 	replace bool,
-) (*importedMIB, error) {
+) (*importedMIB, *storage.MIB, error) {
 	existing, err := s.storage.GetMIBByName(ctx, name)
 
 	var notFound *storage.MIBNotFoundError
 	switch {
 	case errors.As(err, &notFound):
 		// Not imported yet: a refresh imports it.
-		return s.createParsedMIB(ctx, name, content, tags)
+		created, createErr := s.createParsedMIB(ctx, name, content, tags)
+		return created, nil, createErr
 	case err != nil:
-		return nil, err
+		return nil, nil, err
 	case !replace:
-		return nil, &storage.MIBExistsError{Name: existing.Name, ID: existing.ID}
+		return nil, nil, &storage.MIBExistsError{Name: existing.Name, ID: existing.ID}
 	}
 
 	// Reload the objects before the record, so RefreshedAt advances only when objects changed.
 	if refreshErr := s.refreshModuleObjects(name); refreshErr != nil {
-		return nil, refreshErr
+		return nil, existing, refreshErr
 	}
 
 	record, err := s.storage.ReplaceMIBContent(ctx, name, content)
 	if err != nil {
-		return nil, err
+		return nil, existing, err
 	}
-	return &importedMIB{record: record, replaced: true}, nil
+	return &importedMIB{record: record, replaced: true}, nil, nil
 }
 
 // createParsedMIB stores a module that has not been imported before.
@@ -488,8 +709,12 @@ func writeImportError(w http.ResponseWriter, err error) {
 
 	var refresh *MIBRefreshError
 	if errors.As(err, &refresh) {
-		http.Error(w, refresh.Error()+"; the stored module was left unchanged",
-			http.StatusInternalServerError)
+		message := refresh.Error() + "; the stored module was left unchanged"
+		var undo *MIBUndoError
+		if errors.As(err, &undo) {
+			message += ", but " + undoFailedMessage
+		}
+		http.Error(w, message, http.StatusInternalServerError)
 		return
 	}
 
