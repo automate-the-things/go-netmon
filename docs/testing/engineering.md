@@ -265,7 +265,6 @@ Highest risk first.
 
 | Feature | Level | The test must show |
 |---|---|---|
-| testing | Shell | Tests and deployments use one Prometheus major version |
 | devices | Unit | A renamed device is polled under its new name only |
 | cli | Unit | Every client method reaches a real route |
 | web-ui | Browser | Profiles can be listed, created and deleted |
