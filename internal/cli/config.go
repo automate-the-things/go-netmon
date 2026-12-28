@@ -141,7 +141,7 @@ var chmodExport = (*os.File).Chmod
 // later step uses the open file. A pipe, terminal or device is written as it is.
 func writeExport(path string, body []byte) (err error) {
 	// No O_TRUNC: the old content stays when the mode cannot be set.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600) // #nosec G304 -- the output file named on the command line
 	if err != nil {
 		return err
 	}
@@ -156,10 +156,10 @@ func writeExport(path string, body []byte) (err error) {
 		return err
 	}
 	if info.Mode().IsRegular() {
-		if err := chmodExport(file, 0o600); err != nil {
+		if err = chmodExport(file, 0o600); err != nil {
 			return err
 		}
-		if err := file.Truncate(0); err != nil {
+		if err = file.Truncate(0); err != nil {
 			return err
 		}
 	}
