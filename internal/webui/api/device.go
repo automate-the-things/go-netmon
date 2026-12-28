@@ -185,12 +185,7 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := pollerContext(r.Context(), deadline)
 	defer cancel()
-	push := PollerClient.RegisterDevice
-	if s.deviceNames.takeUndetached(device.Name) {
-		// The poller would refuse a registration and go on polling the renamed device; an update replaces it.
-		push = PollerClient.UpdateDevice
-	}
-	s.pushDevice(ctx, &device, "register device with poller", push)
+	s.pushDevice(ctx, &device, "register device with poller", s.pushForNewDevice(device.Name))
 
 	respondJSON(w, http.StatusCreated, newDeviceView(device, s.polling()))
 }
@@ -278,10 +273,22 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, newDeviceView(device, s.polling()))
 }
 
+// pollerPush is the poller call that sends a device: PollerClient.RegisterDevice or PollerClient.UpdateDevice.
+type pollerPush func(PollerClient, context.Context, *storage.Device, []string, map[string]config.ModuleFilter) error
+
+// pushForNewDevice returns the call that starts polling a device just created under name, which the caller has locked.
+func (s *Server) pushForNewDevice(name string) pollerPush {
+	if s.deviceNames.takeUndetached(name) {
+		// The poller would refuse a registration and go on polling the renamed device; an update replaces it.
+		return PollerClient.UpdateDevice
+	}
+	return PollerClient.RegisterDevice
+}
+
 // pushDevice sends a saved device and its modules to the poller with push, within PollerSyncBudget. A failure is only logged: the device is saved.
 func (s *Server) pushDevice(
 	ctx context.Context, device *storage.Device, action string,
-	push func(PollerClient, context.Context, *storage.Device, []string, map[string]config.ModuleFilter) error,
+	push pollerPush,
 ) {
 	if s.pollerClient == nil {
 		return
