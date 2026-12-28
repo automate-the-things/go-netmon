@@ -78,6 +78,11 @@ type Docker interface {
 	// container.
 	RunningServices(ctx context.Context) ([]string, error)
 
+	// ActiveServices lists the services with a container that can run again
+	// without an operator: running, restarting or paused. The second list names
+	// those of them that wait between two restarts.
+	ActiveServices(ctx context.Context) (active, restarting []string, err error)
+
 	// StopServices stops the named services.
 	StopServices(ctx context.Context, services []string) error
 

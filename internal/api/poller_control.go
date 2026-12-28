@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
@@ -140,7 +141,7 @@ func (h *PollerControlHandler) HandleUpdateDevice(w http.ResponseWriter, r *http
 	}
 
 	// Extract device name from URL path
-	deviceName := h.extractDeviceName(r.URL.Path)
+	deviceName := h.extractDeviceName(r.URL.EscapedPath())
 	if deviceName == "" {
 		h.respondError(w, http.StatusBadRequest, "device name is required", "")
 		return
@@ -193,7 +194,7 @@ func (h *PollerControlHandler) HandleRemoveDevice(w http.ResponseWriter, r *http
 	}
 
 	// Extract device name from URL path
-	deviceName := h.extractDeviceName(r.URL.Path)
+	deviceName := h.extractDeviceName(r.URL.EscapedPath())
 	if deviceName == "" {
 		h.respondError(w, http.StatusBadRequest, "device name is required", "")
 		return
@@ -263,7 +264,7 @@ func (h *PollerControlHandler) HandleGetDeviceStatus(w http.ResponseWriter, r *h
 	}
 
 	// Extract device name from URL path
-	deviceName := h.extractDeviceName(r.URL.Path)
+	deviceName := h.extractStatusDeviceName(r.URL.EscapedPath())
 	if deviceName == "" {
 		h.respondError(w, http.StatusBadRequest, "device name is required", "")
 		return
@@ -404,22 +405,39 @@ func (h *PollerControlHandler) deviceToResponse(device *config.Device) DeviceRes
 	}
 }
 
-// extractDeviceName extracts the device name from URL path
-// Expects paths like: /api/poller/devices/{name} or /api/poller/devices/{name}/status
-func (h *PollerControlHandler) extractDeviceName(path string) string {
-	// Remove trailing slash if present
-	path = strings.TrimSuffix(path, "/")
+// extractDeviceName returns the device named by the escaped path of a device operation, /api/poller/devices/{name}.
+// A path of any other shape, the status path included, names no device. A trailing slash is ignored.
+func (h *PollerControlHandler) extractDeviceName(escapedPath string) string {
+	return deviceNameIn(strings.TrimSuffix(escapedPath, "/"))
+}
 
-	// Split path and extract device name
-	parts := strings.Split(path, "/")
+// extractStatusDeviceName returns the device named by the escaped path of a status read, /api/poller/devices/{name}/status.
+// A path of any other shape names no device. A trailing slash is ignored.
+func (h *PollerControlHandler) extractStatusDeviceName(escapedPath string) string {
+	devicePath, isStatus := strings.CutSuffix(strings.TrimSuffix(escapedPath, "/"), "/status")
+	if !isStatus {
+		return ""
+	}
+	return deviceNameIn(devicePath)
+}
 
-	// Expected format: ["", "api", "poller", "devices", "{name}"] or
-	//                  ["", "api", "poller", "devices", "{name}", "status"]
-	if len(parts) >= 5 {
-		return parts[4]
+// deviceNameIn returns the name in /api/poller/devices/{name}, or "" for any other path.
+//
+// The name is one segment of the path and is decoded once, so a name with a
+// slash in it is not taken for the shorter name in front of the slash.
+func deviceNameIn(escapedPath string) string {
+	// ["", "api", "poller", "devices", "{name}"]
+	parts := strings.Split(escapedPath, "/")
+	if len(parts) != 5 {
+		return ""
 	}
 
-	return ""
+	name, err := url.PathUnescape(parts[4])
+	if err != nil {
+		return ""
+	}
+
+	return name
 }
 
 // respondJSON sends a JSON response

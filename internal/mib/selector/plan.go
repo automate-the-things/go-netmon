@@ -121,12 +121,39 @@ func Plan(objects []*mib.OIDMetadata, modules []string, filters map[string]confi
 
 	walked := walkedTables(objects, selected, compiled)
 
-	counts := make(map[string]int, len(selected))
-	decisions := make([]Decision, 0, len(objects))
-	for _, object := range objects {
-		decisions = append(decisions, decide(object, selected, compiled, walked, counts))
+	for {
+		counts := make(map[string]int, len(selected))
+		decisions := make([]Decision, 0, len(objects))
+		for _, object := range objects {
+			decisions = append(decisions, decide(object, selected, compiled, walked, counts))
+		}
+		// A table the cap dropped covers nothing, so its columns are decided
+		// again. That can only spend the cap earlier, never free any of it, so
+		// a dropped table stays dropped and this ends.
+		if !dropCappedTables(walked, decisions) {
+			return decisions
+		}
 	}
-	return decisions
+}
+
+// dropCappedTables marks as not walked each table in walked that no decision
+// polls, and reports whether there was one.
+func dropCappedTables(walked map[string]bool, decisions []Decision) bool {
+	polled := make(map[string]bool, len(walked))
+	for _, decision := range decisions {
+		if decision.Kind == KindTable && decision.Polled {
+			polled[decision.Object.OID] = true
+		}
+	}
+
+	dropped := false
+	for oid, walks := range walked {
+		if walks && !polled[oid] {
+			walked[oid] = false
+			dropped = true
+		}
+	}
+	return dropped
 }
 
 // Polled returns the objects a device polling the named modules will fetch.
@@ -210,13 +237,18 @@ func fetchable(object *mib.OIDMetadata, kind Kind, walked map[string]bool) (Reas
 		return ReasonPolled, true
 
 	case KindEntry:
+		// A row's parent is its table. One recorded as not walked was dropped
+		// by the cap, and the row with it.
+		if walks, known := walked[object.Parent]; known && !walks {
+			return ReasonMaxOIDs, false
+		}
 		// The table walk already covers every row.
 		return ReasonCoveredByTable, false
 
 	case KindColumn:
 		// Only worth a walk of its own when its table is not being walked,
-		// which happens when the table node is missing from the store or a
-		// filter excluded it.
+		// which happens when the table node is missing from the store, a filter
+		// excluded it or the cap dropped it.
 		if walked[object.TableOID] {
 			return ReasonCoveredByTable, false
 		}
@@ -247,8 +279,9 @@ func readable(object *mib.OIDMetadata) (Reason, bool) {
 	return ReasonNotCurrent, false
 }
 
-// walkedTables returns the OIDs of the tables that will be walked. A column
-// belonging to one of these is already covered.
+// walkedTables returns the OIDs of the tables the filters let through, each set
+// to true. A column belonging to one of these is already covered, unless Plan
+// finds that the cap drops the table and sets it to false.
 func walkedTables(
 	objects []*mib.OIDMetadata,
 	selected map[string]bool,

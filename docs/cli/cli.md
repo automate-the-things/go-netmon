@@ -259,7 +259,8 @@ netmon device walk router-1 1.3.6.1.2.1.2 --limit 100 --named
 
 With a device argument, `device test` uses the stored address and credentials and
 ignores the address and SNMP flags.
-`--snmp-timeout` is sent but has no effect: the server uses fixed limits.
+`--snmp-timeout` limits the whole test of an `--address`, in seconds. The server allows
+at most 8. With a device argument the flag is refused.
 
 `device walk` works only on configured devices. The server returns 500 variables
 unless `--limit` is set, at most 20000. A walk that takes longer than 50

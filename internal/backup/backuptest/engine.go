@@ -58,12 +58,20 @@ type volume struct {
 	project string
 }
 
+// The container states a service can be in, named the way the runtime does.
+const (
+	StateRunning    = "running"
+	StateRestarting = "restarting"
+	StatePaused     = "paused"
+	StateExited     = "exited"
+)
+
 // service is one compose service.
 type service struct {
-	name    string
-	image   string
-	running bool
-	binds   []backup.Bind
+	name  string
+	image string
+	state string
+	binds []backup.Bind
 }
 
 // Engine implements backup.Docker against directories under one root.
@@ -136,7 +144,42 @@ func (e *Engine) AddVolume(name, project string) error {
 func (e *Engine) AddService(name, image string, running bool, binds ...backup.Bind) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.services = append(e.services, &service{name: name, image: image, running: running, binds: binds})
+	state := StateExited
+	if running {
+		state = StateRunning
+	}
+	e.services = append(e.services, &service{name: name, image: image, state: state, binds: binds})
+}
+
+// SetServiceState holds a service in a container state until it is stopped or
+// started.
+func (e *Engine) SetServiceState(name, state string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.setStateLocked(name, state)
+}
+
+// ServiceState reports a service's container state, or "" for a service the
+// engine does not have.
+func (e *Engine) ServiceState(name string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, s := range e.services {
+		if s.name == name {
+			return s.state
+		}
+	}
+	return ""
+}
+
+func (e *Engine) setStateLocked(name, state string) error {
+	for _, s := range e.services {
+		if s.name == name {
+			s.state = state
+			return nil
+		}
+	}
+	return &UnknownServiceError{Name: name}
 }
 
 // SetComposeVolumes sets the logical volume names the compose file defines.
@@ -259,9 +302,13 @@ func (e *Engine) Running() []string {
 }
 
 func (e *Engine) runningLocked() []string {
+	return e.inStateLocked(StateRunning)
+}
+
+func (e *Engine) inStateLocked(states ...string) []string {
 	var names []string
 	for _, s := range e.services {
-		if s.running {
+		if slices.Contains(states, s.state) {
 			names = append(names, s.name)
 		}
 	}
@@ -341,29 +388,30 @@ func (e *Engine) RunningServices(context.Context) ([]string, error) {
 	return e.runningLocked(), nil
 }
 
+// ActiveServices lists services with a running, restarting or paused container.
+func (e *Engine) ActiveServices(context.Context) (active, restarting []string, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.inStateLocked(StateRunning, StateRestarting, StatePaused), e.inStateLocked(StateRestarting), nil
+}
+
 // StopServices stops the named services.
 func (e *Engine) StopServices(_ context.Context, services []string) error {
-	return e.setRunning("stop", services, false)
+	return e.setState("stop", services, StateExited)
 }
 
 // StartServices starts the named services.
 func (e *Engine) StartServices(_ context.Context, services []string) error {
-	return e.setRunning("start", services, true)
+	return e.setState("start", services, StateRunning)
 }
 
-func (e *Engine) setRunning(action string, names []string, running bool) error {
+func (e *Engine) setState(action string, names []string, state string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.record(action + ":" + strings.Join(names, ","))
 	for _, name := range names {
-		found := false
-		for _, s := range e.services {
-			if s.name == name {
-				s.running, found = running, true
-			}
-		}
-		if !found {
-			return &UnknownServiceError{Name: name}
+		if err := e.setStateLocked(name, state); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -405,7 +453,7 @@ func (e *Engine) UpDetached(context.Context) error {
 	defer e.mu.Unlock()
 	e.record("up-detached")
 	for _, s := range e.services {
-		s.running = true
+		s.state = StateRunning
 	}
 	return nil
 }

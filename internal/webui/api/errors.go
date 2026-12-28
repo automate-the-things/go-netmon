@@ -210,18 +210,23 @@ func (e *ListenError) Error() string {
 func (e *ListenError) Unwrap() error { return e.Err }
 
 // PollerDetachError reports that the poller could not be relied on to have
-// stopped polling a device, so the device was not deleted.
+// stopped polling a device that is being deleted or renamed.
 //
-// It is returned rather than logged because it decides the outcome of the
-// request: the delete must not report success while polling continues.
+// It decides the outcome of a delete, which must not report success while
+// polling continues. A rename is already saved by then, so it only logs this.
 type PollerDetachError struct {
-	Device string
-	Err    error
+	Device  string // the name the poller knows, which is the old one in a rename
+	Renamed bool   // the request was a rename and not a delete
+	Err     error
 }
 
 func (e *PollerDetachError) Error() string {
-	return "poller: device " + strconv.Quote(e.Device) +
-		" was not deleted because the poller could not be told to stop polling it: " + e.Err.Error()
+	outcome := " was not deleted"
+	if e.Renamed {
+		outcome = " was renamed but may still be polled under this name"
+	}
+	return "poller: device " + strconv.Quote(e.Device) + outcome +
+		" because the poller could not be told to stop polling it: " + e.Err.Error()
 }
 
 func (e *PollerDetachError) Unwrap() error { return e.Err }
