@@ -317,7 +317,7 @@ func (s *Server) handleSetProfileMIBAssignment(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	s.syncProfileDevicesWithPoller(r.Context(), profileID)
+	s.syncProfileChange(r.Context(), profileID)
 
 	respondJSON(w, http.StatusOK, assignment)
 }

@@ -202,7 +202,7 @@ WalkBudget < WalkWriteTimeout < client.DefaultTimeout
 | `PollerRequestTimeout` | 3s | One call to the poller |
 | `PollerSyncBudget` | 5s | An assignment push or a detach, with retries |
 | `FleetStatusBudget` | 8s | A fleet status request |
-| `HandlerBudget` | 10s | The upper limit for the budgets above. Also all pushes together when a profile is deleted, or a MIB is added to it or removed from it |
+| `HandlerBudget` | 10s | The upper limit for the budgets above. Also all pushes together when a profile is deleted, a MIB is added to it or removed from it, or its assignment of a MIB changes |
 | `WalkBudget` | 50s | An SNMP walk (`snmp_walk.go`) |
 | `WalkWriteTimeout` | 55s | The connection deadline of a walk |
 | `client.DefaultTimeout` | 60s | A whole request of the Go client (`pkg/client`), unless `WithTimeout` changes it |
@@ -216,12 +216,14 @@ must end before the client gives up, so its two limits are below
 `client.DefaultTimeout`. An import may take longer than that: a caller of the Go client
 sets a longer timeout for a large one.
 
-Two pushes have no limit of their own above the single call:
+Two kinds of change do more than one thing within `HandlerBudget`:
 
-- `handleCreateDevice` and `handleUpdateDevice` push on the request context, without
+- `handleCreateDevice` and `handleUpdateDevice` wait for the device's name and then call
+  the poller. The wait and the calls share `HandlerBudget`, and the push has
   `PollerSyncBudget`.
-- `handleSetProfileMIBAssignment` pushes to each device of the profile in turn. Each push
-  has `PollerSyncBudget`, but `HandlerBudget` does not limit them together.
+- A profile change pushes to each device of the profile in turn. Each push has
+  `PollerSyncBudget`, and `HandlerBudget` limits them together. A device whose turn comes
+  after that is not pushed, and the log has a warning.
 
 Prometheus queries time out after 10 seconds.
 
