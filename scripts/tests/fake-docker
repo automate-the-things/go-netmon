@@ -20,6 +20,12 @@
 #                             container is still a foreign container.
 #   ps-status                 if present, "docker ps" fails with this exit code
 #   inspect-status            if present, "docker inspect" fails with this code
+#   start-status              if present, "compose start" starts only the first
+#                             service named and fails with this exit code
+#   late-service              if present, the service it names starts right after
+#                             the next "compose ps" has answered
+#   ps-fail-at                if present, the Nth "compose ps" from now fails,
+#                             where N is the number it holds; the others answer
 #   compose-volumes           logical volume names the compose file defines
 #   services.json             compose service -> image mapping
 #   images                    images this daemon has, one per line; a name not
@@ -205,7 +211,23 @@ cmd_compose() {
         [ "$cps_services" -eq 1 ] || die "compose ps: this stub models only the --services listing"
         cps_status="$compose_ps_status"
         case "$cps_status" in
-        running) cat "$root/running" 2>/dev/null || true ;;
+        running)
+            if [ -f "$root/ps-fail-at" ]; then
+                local cps_left
+                cps_left=$(($(cat "$root/ps-fail-at") - 1))
+                if [ "$cps_left" -eq 0 ]; then
+                    rm -f "$root/ps-fail-at"
+                    printf 'fake-docker: forced compose ps failure\n' >&2
+                    exit 1
+                fi
+                printf '%s\n' "$cps_left" >"$root/ps-fail-at"
+            fi
+            cat "$root/running" 2>/dev/null || true
+            if [ -f "$root/late-service" ]; then
+                cat "$root/late-service" >>"$root/running"
+                rm -f "$root/late-service"
+            fi
+            ;;
         "") die "compose ps: no status filter given; this stub refuses to answer an
   unfiltered listing, because the caller that drops its filter gets the same
   answer as the caller that keeps it" ;;
@@ -248,6 +270,11 @@ cmd_compose() {
         local start_services=()
         start_services=("${args[@]:1}")
         compose_require_services start "${start_services[@]}"
+        if [ -f "$root/start-status" ]; then
+            printf '%s\n' "${start_services[0]}" >"$root/running"
+            printf 'fake-docker: forced compose start failure\n' >&2
+            exit "$(cat "$root/start-status")"
+        fi
         printf '%s\n' "${start_services[@]}" >"$root/running"
         printf 'started\n' >>"$root/actions"
         ;;

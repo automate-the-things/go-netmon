@@ -137,6 +137,12 @@ delta() {
 PASS_COUNT=0
 FAIL_COUNT=0
 
+# since_zero prints the number to judge: appeared(v) counts as v against a baseline of 0.
+since_zero() {
+    local value="${1#appeared(}"
+    printf '%s\n' "${value%)}"
+}
+
 # judge <label> <observed-delta> <rule> <expectation-text>
 # rule is one of: zero, non-negative, matches:<other-delta>
 judge() {
@@ -149,17 +155,16 @@ judge() {
         ok=0
         observed="absent (this build does not publish it)"
         ;;
-    appeared*)
-        # No baseline to judge against, but matching an absent counter is still no match.
-        [ "$rule" = "matches:$ABSENT" ] || ok=1
-        ;;
     *)
+        local value
+        value="$(since_zero "$observed")"
         case "$rule" in
-        zero) awk -v v="$observed" 'BEGIN { exit !(v == 0) }' && ok=1 ;;
-        non-negative) awk -v v="$observed" 'BEGIN { exit !(v >= 0) }' && ok=1 ;;
+        zero) awk -v v="$value" 'BEGIN { exit !(v == 0) }' && ok=1 ;;
+        non-negative) awk -v v="$value" 'BEGIN { exit !(v >= 0) }' && ok=1 ;;
         matches:*)
-            local other="${rule#matches:}"
-            [ "$other" != "$ABSENT" ] && awk -v a="$observed" -v b="$other" 'BEGIN { exit !(a == b) }' && ok=1
+            local other
+            other="$(since_zero "${rule#matches:}")"
+            [ "$other" != "$ABSENT" ] && awk -v a="$value" -v b="$other" 'BEGIN { exit !(a == b) }' && ok=1
             ;;
         esac
         ;;
@@ -176,8 +181,9 @@ judge() {
 
 # --- driving the edit -----------------------------------------------------
 
+# drive_edit returns 1 unless the create and every PUT are 2xx; after a successful create it always removes the assignment.
 drive_edit() {
-    local code i enabled
+    local code i enabled failed=0
     printf '=== driving the edit: MIB %s on device %s, the path the e2e suite takes ===\n' \
         "$MIB_ID" "$DEVICE_ID"
 
@@ -185,12 +191,27 @@ drive_edit() {
         -H 'Content-Type: application/json' -d "{\"mib_id\": $MIB_ID}" \
         "$API_URL/api/devices/$DEVICE_ID/mibs")"
     printf '  create assignment -> %s\n' "$code"
+    case "$code" in
+    2??) ;;
+    *)
+        printf '  ABORT: the create did not succeed, so there is no edit to measure.\n' >&2
+        return 1
+        ;;
+    esac
 
     for i in 1 2 3 4 5 6; do
         if [ $((i % 2)) -eq 1 ]; then enabled=true; else enabled=false; fi
-        curl -s -o /dev/null --max-time 25 -X PUT -H 'Content-Type: application/json' \
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 25 -X PUT -H 'Content-Type: application/json' \
             -d "{\"enabled\": $enabled}" \
-            "$API_URL/api/devices/$DEVICE_ID/mibs/$MIB_ID/assignment"
+            "$API_URL/api/devices/$DEVICE_ID/mibs/$MIB_ID/assignment")"
+        case "$code" in
+        2??) ;;
+        *)
+            printf '  ABORT: update %d of the assignment -> %s\n' "$i" "$code" >&2
+            failed=1
+            break
+            ;;
+        esac
         sleep 1
     done
 
@@ -205,6 +226,7 @@ drive_edit() {
     if [ "$code" != "404" ]; then
         printf '  WARNING: the device was not left as it was found\n' >&2
     fi
+    return "$failed"
 }
 
 # --- commands -------------------------------------------------------------
@@ -228,7 +250,7 @@ cmd_edit() {
     assert_counters_present || return 1
     printf '\n'
 
-    drive_edit
+    drive_edit || return 1
     printf '\n'
 
     local after name value
@@ -257,10 +279,10 @@ cmd_edit() {
     printf '\n=== the out-of-order mechanism ===\n'
     if [ "$d_repaired" = "$ABSENT" ]; then
         printf '  cannot say: this build does not publish the ordering counters\n'
-    elif awk -v r="$d_repaired" -v o="$d_ooo" -v s="$d_superseded" \
+    elif awk -v r="$(since_zero "$d_repaired")" -v o="$(since_zero "$d_ooo")" -v s="$(since_zero "$d_superseded")" \
         'BEGIN { exit !(r > 0 && o == 0 && s == 0) }' 2>/dev/null; then
         printf '  OBSERVED DIRECTLY: the poller emitted a series out of order (%s), the\n' "$d_repaired"
-        printf '  encoder repaired it, the endpoint accepted it, and nothing was lost.\n'
+        printf '  encoder repaired it, and no sample was lost to ordering.\n'
     else
         printf '  not observed this run: repaired=%s out_of_order=%s superseded=%s\n' \
             "$d_repaired" "$d_ooo" "$d_superseded"

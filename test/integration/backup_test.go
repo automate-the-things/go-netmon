@@ -23,15 +23,18 @@ import (
 // and it exists only inside the sibling daemon.
 const dindProject = "netmon-backup-it"
 
-// requireDinD returns a client for the sibling daemon, or skips.
-//
-// Skipping rather than failing keeps the suite runnable where no daemon is
-// offered, and says plainly that this coverage was not obtained rather than
-// letting the run look complete.
+// requireDinD returns a client for the sibling daemon. Without one it fails when
+// the suite's runner requires the daemon, and skips otherwise.
 func requireDinD(t *testing.T) *backup.CLI {
 	t.Helper()
 
-	if os.Getenv("DOCKER_HOST") == "" {
+	switch offered, required := dindOffer(os.Getenv); {
+	case offered:
+	case required:
+		t.Fatal("DOCKER_HOST is unset while NETMON_REQUIRE_DIND is set: run-tests.sh could not " +
+			"start or seed the sibling docker daemon, so the backup round trip against a real " +
+			"daemon is NOT covered by this run")
+	default:
 		t.Skip("DOCKER_HOST is unset: the sibling docker daemon is not available, so the " +
 			"backup round trip against a real daemon is NOT covered by this run")
 	}
@@ -52,6 +55,32 @@ func requireDinD(t *testing.T) *backup.CLI {
 		t.Fatalf("the sibling daemon did not answer: %v", err)
 	}
 	return cli
+}
+
+// dindOffer reports whether the environment offers a sibling daemon, and
+// whether the suite's runner, which sets NETMON_REQUIRE_DIND, requires one.
+func dindOffer(getenv func(string) string) (offered, required bool) {
+	return getenv("DOCKER_HOST") != "", getenv("NETMON_REQUIRE_DIND") != ""
+}
+
+func TestDindOfferFollowsTheRunner(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		env               map[string]string
+		offered, required bool
+	}{
+		{"plain go test", nil, false, false},
+		{"runner without a daemon", map[string]string{"NETMON_REQUIRE_DIND": "1"}, false, true},
+		{"daemon without the runner", map[string]string{"DOCKER_HOST": "tcp://dind:2375"}, true, false},
+		{"runner with a daemon", map[string]string{"NETMON_REQUIRE_DIND": "1", "DOCKER_HOST": "tcp://dind:2375"}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offered, required := dindOffer(func(key string) string { return tc.env[key] })
+			if offered != tc.offered || required != tc.required {
+				t.Errorf("offered %v, required %v; want %v, %v", offered, required, tc.offered, tc.required)
+			}
+		})
+	}
 }
 
 // helperImage is the volume helper image run-tests.sh builds and loads into dind, named by NETMON_HELPER_IMAGE; missing is fatal.

@@ -240,6 +240,42 @@ func TestEnsureModuleChoosesTheSameFileOfTwo(t *testing.T) {
 	}
 }
 
+// An import loads the uploaded file into the parser first, and the objects come from that file.
+func TestLoadModuleUsesTheFileTheParserHolds(t *testing.T) {
+	other := strings.NewReplacer("FIXTURE-MIB", "SOME-OTHER-MIB", "999999", "999998").Replace(fixtureMIB)
+
+	for name, files := range map[string]map[string]string{
+		"another module's file has its name": {"FIXTURE-MIB.txt": other},
+		"another file declares it":           {"a-fixture.txt": fixtureMIB},
+		"both":                               {"FIXTURE-MIB.txt": other, "a-fixture.txt": fixtureMIB},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mibs := t.TempDir()
+			for file, content := range files {
+				writeMIBFile(t, mibs, file, content, time.Now())
+			}
+			uploaded := writeMIBFile(t, mibs, "uploaded.txt", editedFixtureMIB, time.Now())
+
+			l, _ := newLoader(t, nil, mibs)
+			// Twice: the second import finds a stored module.
+			for range 2 {
+				if _, err := l.parser.LoadUploadedFile(uploaded, nil); err != nil {
+					t.Fatalf("LoadUploadedFile: %v", err)
+				}
+				if err := l.LoadModule("FIXTURE-MIB"); err != nil {
+					t.Fatalf("LoadModule: %v", err)
+				}
+				if info, err := l.GetStorage().GetModule("FIXTURE-MIB"); err != nil || info.Path != uploaded {
+					t.Errorf("stored %+v, %v, want the module of %s", info, err, uploaded)
+				}
+				if !hasSecondScalar(l) {
+					t.Error("the objects are not those of the uploaded file")
+				}
+			}
+		})
+	}
+}
+
 // A changed module is read again from the file it came from, although another file declares it too.
 func TestLoadKeepsTheFileAStoredModuleCameFrom(t *testing.T) {
 	importer := strings.NewReplacer(

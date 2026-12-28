@@ -11,7 +11,7 @@ those lines through the configured logger at `WARN`, because the package has no
 levels and a failure must survive `level: warn`. Progress lines are then at `WARN`
 too, and `level: error` drops all of them. Examples:
 
-- the exporter's flush messages (`internal/metrics/prometheus.go`)
+- the OID learner's messages (`internal/metrics/oid_learner.go`)
 - failed live-stream queries (`internal/webui/websocket/hub.go`)
 - the two `DEBUG GetMIB` lines in `internal/webui/provider/provider.go`
 
@@ -81,11 +81,21 @@ Two techniques, chosen per site:
   with `logger.Enabled(ctx, slog.LevelDebug)`. Structured attributes would not
   help there, because the loop runs before `slog` is ever reached.
 
+## What a line leaves out
+
+A line must never hold a community string, a passphrase, a request body or a response
+body. An error can carry the body of an endpoint that refused a request, so the
+exporter logs its write errors through `loggedError` and the web UI its poller
+status errors through `loggedStatusError`. The error a caller gets keeps the body.
+
 ## Tests
 
 `TestDebugTracingIsSilentAtInfo`, `TestStreamTracingIsSilentAtInfo` and
 `TestWithLoggerGatesPollTracing` assert that `info` produces no output on these
 paths and `debug` does.
+
+`TestExporterLinesFollowTheLevel` and `TestDeviceStatusFailureLogLines` check the
+level of a failure and that the response body stays out of its line.
 
 `TestABadLoggingSettingStopsThePoller`,
 `TestLoadConfigWarnsAndUsesTheDefaultsOnABadLoggingSetting` and

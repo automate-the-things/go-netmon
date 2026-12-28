@@ -434,8 +434,13 @@ func (l *Loader) storeModule(info *mib.ModuleInfo) error {
 }
 
 // readModule has gosmi read the file of moduleName: the one that declares it,
-// else the one of that name. l.loadMu is held.
+// else the one of that name. A module gosmi already holds is used as it is,
+// because an import loads the uploaded file first. l.loadMu is held.
 func (l *Loader) readModule(moduleName string) (*mib.ModuleInfo, error) {
+	if !slices.Contains(l.parser.MissingDependencies(moduleName), moduleName) {
+		return l.parser.LoadModule(moduleName)
+	}
+
 	misnamed, _ := l.files.misnamed(moduleName)
 	if misnamed == "" {
 		info, err := l.parser.LoadModule(moduleName)
@@ -464,8 +469,8 @@ func (l *Loader) parseModule(info *mib.ModuleInfo) (*parsedModule, error) {
 		return nil, &ModuleLoadError{Module: moduleName, Op: "parse", Err: err}
 	}
 
-	// The parser can start gosmi over and read the module again by its name,
-	// which can be another file.
+	// The parser can start gosmi over and read the module again. Nothing is
+	// stored if that gave the module of another file.
 	source, err := l.parser.LoadModule(moduleName)
 	if err == nil && source.Path != info.Path {
 		err = &ModuleSourceError{Module: source.Name, Path: source.Path}

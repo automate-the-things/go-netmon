@@ -3,6 +3,7 @@ package snmp
 import (
 	"errors"
 	"fmt"
+	"syscall"
 	"testing"
 
 	"github.com/gosnmp/gosnmp"
@@ -140,6 +141,68 @@ func TestGetWithSplitTransportError(t *testing.T) {
 	}
 	if !errors.Is(err, agent.err) {
 		t.Error("the transport error should be unwrappable")
+	}
+}
+
+// TestGetWithSplitFailureAfterTooBigIsAnswered covers a request that fails once
+// the agent has already answered tooBig: the failure keeps its cause, but the
+// device did answer.
+func TestGetWithSplitFailureAfterTooBigIsAnswered(t *testing.T) {
+	t.Parallel()
+
+	causes := []struct {
+		name string
+		err  error
+	}{
+		{"no route to the host", noPath(syscall.EHOSTUNREACH)},
+		{"no route to the network", noPath(syscall.ENETUNREACH)},
+		{"the host is down", noPath(syscall.EHOSTDOWN)},
+		{"connection refused", refused()},
+		{"timeout", gosnmpTimeout()},
+	}
+	// Four OIDs, two to a response: request 1 is tooBig, 2 and 3 are its halves.
+	// One to a response: 2 is tooBig as well, and 3 is a quarter.
+	failures := []struct {
+		name        string
+		maxVarbinds int
+		failAt      int
+		unanswered  bool
+	}{
+		{"the first request", 2, 1, true},
+		{"the first half", 2, 2, false},
+		{"the second half", 2, 3, false},
+		{"a half split again", 1, 3, false},
+	}
+
+	for _, cause := range causes {
+		for _, failure := range failures {
+			t.Run(cause.name+" on "+failure.name, func(t *testing.T) {
+				t.Parallel()
+
+				agent := &fakeAgent{maxVarbinds: failure.maxVarbinds}
+				requests := 0
+				get := func(oids []string) (*gosnmp.SnmpPacket, error) {
+					requests++
+					if requests == failure.failAt {
+						return nil, cause.err
+					}
+					return agent.get(oids)
+				}
+
+				_, err := getWithSplit(get, testOIDs(4))
+
+				var getErr *GetError
+				if !errors.As(err, &getErr) {
+					t.Fatalf("got %T, want *GetError", err)
+				}
+				if !errors.Is(err, cause.err) {
+					t.Errorf("%v does not carry its cause %v", err, cause.err)
+				}
+				if got := Unanswered(err); got != failure.unanswered {
+					t.Errorf("Unanswered(%v) = %v, want %v", err, got, failure.unanswered)
+				}
+			})
+		}
 	}
 }
 

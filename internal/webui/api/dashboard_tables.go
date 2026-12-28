@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"log"
 	"regexp"
 	"sort"
 	"strconv"
@@ -122,9 +121,8 @@ func (s *Server) markVaryingColumns(ctx context.Context, device string, tables [
 		table := &tables[i]
 		values, err := s.columnValues(ctx, device, table.Columns)
 		if err != nil {
-			log.Printf("[dashboard] column values for %s/%s: %v; every column is "+
-				"treated as varying, which shows more of them rather than fewer",
-				device, table.ID, err)
+			s.log().WarnContext(ctx, "Failed to read column values; showing every column",
+				"device", device, "table", table.ID, "error", err)
 			for j := range table.Columns {
 				table.Columns[j].Varies = true
 			}

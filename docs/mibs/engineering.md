@@ -30,12 +30,24 @@ Main methods:
   whose `Unresolved` lists the objects that came out without an OID,
   `MissingImports` the modules named in IMPORTS that could not be loaded, and
   `Untyped` the scalars and columns kept without a resolved type. See §1.6.
-  If no object resolved, it reloads gosmi once and parses again, because gosmi
-  caches a failed import.
+  If no object resolved, it reloads gosmi once and parses the module's file
+  again, because gosmi caches a failed import. The modules it imports are read
+  again from the files they came from.
 - `GetTableInfo(name)`: returns a `TableInfo` for every table node in the module.
 - `LoadModuleFromFile(path)`: loads the module in one file, adding the file's
   directory to the search path for that load only. The file name may differ from
-  the module name; the returned `ModuleInfo.Name` is the declared name.
+  the module name; the returned `ModuleInfo.Name` is the declared name. A module
+  gosmi already holds is returned as it was first read.
+- `LoadUploadedFile(path, files)`: loads the module in exactly this file, for an
+  import. It reloads gosmi first if a module of the declared name is already
+  loaded. The modules it imports, directly or through others, are then read again
+  from the files they were loaded from, before the module itself. The function
+  `files` gives the file of a module that gosmi neither holds nor finds by name.
+- `LoadExactFile(path, files)`: reloads gosmi, then loads the module in exactly
+  this file, with the modules it imports as above. The undo of a failed import
+  uses it.
+- `MissingDependencies(names...)`: lists those of the modules, and of all they
+  import, that are not loaded.
 - `Close()`: shuts gosmi down and drops every module it has loaded.
 
 ### 1.1 What `parseNode` extracts
@@ -289,6 +301,18 @@ second load of an edited file in the same process stores the earlier content.
 edited file takes effect at the next start. A stored module whose file cannot be
 read keeps its objects, and `Load` logs one warning for it.
 
+A web UI import does not wait for a restart: it loads the uploaded file with
+`LoadUploadedFile` first, and is refused if the parser holds the module from
+another file. `LoadModule` then stores the module the parser holds, also when
+another file declares it or has its name.
+
+A web UI import finds a module that is stored under another file name by its MIB
+record, or else by the path in the loader's store, so a refresh also works after a
+restart. A refresh is refused, before anything is stored, when an object would
+lose its OID or its type because a module the stored version already imported
+cannot be loaded, itself or through one it imports. An import that is new in the
+uploaded version does not refuse it.
+
 ### 4.2 File names and module names
 
 gosmi finds a module by file name: the text before the first dot is the name, and
@@ -325,7 +349,7 @@ looked up again by its declared name.
 Three limits apply to a file whose name differs from its module:
 
 - gosmi resolves `IMPORTS` by file name only, so a module that imports from such
-  a file does not find it.
+  a file does not find it. Only a web UI import does (§4.1).
 - A file with the same name in an earlier search directory hides it.
 - A device must be assigned the declared name: the file name is reported as a
   module that cannot be loaded.
@@ -366,8 +390,10 @@ poller and the web UI therefore use one rule. Highlights:
 - Columns and entry nodes are redundant once their table is walked
   (`covered-by-table-walk`).
 - Per-module filters (include and exclude patterns, `max_oids`) narrow further. The
-  columns of a table that the patterns reject are judged one by one. The columns of a
-  table that only `max_oids` drops stay `covered-by-table-walk` and are not polled.
+  columns of a table that the patterns reject are judged one by one.
+- `max_oids` is spent in the order of the objects, and a walked table counts as
+  one. A table the cap drops is not walked: its entry node and the readable
+  columns after it that pass the patterns are `capped-by-max-oids` too.
 - Objects without an OID are rejected as `unresolved-oid`.
 
 The reasons are `polled`, `module-disabled`, `not-accessible`, `not-current`,

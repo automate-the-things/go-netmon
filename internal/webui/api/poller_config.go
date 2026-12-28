@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/http"
 	"time"
 
@@ -69,12 +68,12 @@ type PollerMIBConfig struct {
 func (s *Server) handleGetPollerConfig(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	log.Println("Poller requesting configuration...")
+	s.log().DebugContext(ctx, "Poller requested its configuration")
 
 	// Get all devices from storage
 	devices, err := s.storage.ListDevices(ctx)
 	if err != nil {
-		log.Printf("Error listing devices: %v", err)
+		s.log().ErrorContext(ctx, "Failed to list devices", "error", err)
 		http.Error(w, fmt.Sprintf("failed to list devices: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -90,7 +89,7 @@ func (s *Server) handleGetPollerConfig(w http.ResponseWriter, r *http.Request) {
 	for _, device := range devices {
 		deviceConfig, buildErr := s.buildPollerDeviceConfig(ctx, &device)
 		if buildErr != nil {
-			log.Printf("Warning: failed to build config for device %s (ID: %d): %v", device.Name, device.ID, buildErr)
+			s.log().WarnContext(ctx, "Failed to build poller configuration for device", "device", device.Name, "id", device.ID, "error", buildErr)
 			continue
 		}
 		response.Devices = append(response.Devices, *deviceConfig)
@@ -99,7 +98,7 @@ func (s *Server) handleGetPollerConfig(w http.ResponseWriter, r *http.Request) {
 	// Get all MIBs from storage
 	mibs, err := s.storage.ListMIBs(ctx)
 	if err != nil {
-		log.Printf("Warning: failed to list MIBs: %v", err)
+		s.log().WarnContext(ctx, "Failed to list MIBs", "error", err)
 	} else {
 		for _, mib := range mibs {
 			mibConfig := PollerMIBConfig{
@@ -111,8 +110,8 @@ func (s *Server) handleGetPollerConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	log.Printf("Serving poller configuration: %d devices, %d MIB modules (version: %d)",
-		len(response.Devices), len(response.MIBModules), response.Version)
+	s.log().DebugContext(ctx, "Serving poller configuration",
+		"devices", len(response.Devices), "modules", len(response.MIBModules), "version", response.Version)
 
 	respondJSON(w, http.StatusOK, response)
 }

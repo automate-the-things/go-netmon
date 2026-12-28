@@ -52,6 +52,27 @@ func TestClassifyKind(t *testing.T) {
 	}
 }
 
+// TestClassifyKindOfParsedAddresses classifies an object of each address type
+// as the MIB parser names it.
+func TestClassifyKindOfParsedAddresses(t *testing.T) {
+	syntaxes := []string{
+		"InetAddress", "InetAddress (SIZE(4))",
+		"InetAddressIPv4", "InetAddressIPv6", "InetAddressIPv4z", "InetAddressIPv6z",
+	}
+
+	for _, syntax := range syntaxes {
+		t.Run(syntax, func(t *testing.T) {
+			object := parseAddressObject(t, syntax)["peerAddr"]
+			if want, _, _ := strings.Cut(syntax, " "); object.Type != want {
+				t.Errorf("parsed type = %q, want %q", object.Type, want)
+			}
+			if got := classifyKind(object); got != MetricKindString {
+				t.Errorf("classifyKind() = %q, want %q", got, MetricKindString)
+			}
+		})
+	}
+}
+
 // TestClassifyKindReportsUnresolvedTypesAsUnknown checks an object without a resolved type is unknown.
 func TestClassifyKindReportsUnresolvedTypesAsUnknown(t *testing.T) {
 	tests := []struct {
