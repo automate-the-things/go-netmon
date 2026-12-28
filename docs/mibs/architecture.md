@@ -159,7 +159,8 @@ labels in [../metrics/engineering.md](../metrics/engineering.md).
   convention definitions. The convention's name and display hint are kept.
 - It does not store an import graph, only the names of the imported modules.
 - It does not watch MIB files. After an edit:
-  - a restart of the web UI parses the file again;
-  - a restart of the poller does so only for modules in `mib.auto_load`;
-  - a re-import updates the web UI only, and only if it has not parsed the module
-    since it started.
+  - a restart of the web UI or the poller parses the file of a stored module
+    again if it has changed since that service parsed it, in `mib.auto_load` or
+    not;
+  - a re-import with `replace=true` updates the web UI at once. The poller keeps
+    its copy until it restarts.
