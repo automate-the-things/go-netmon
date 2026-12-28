@@ -279,6 +279,7 @@ func TestConfigExportFollowsASymbolicLink(t *testing.T) {
 	}
 }
 
+// TestConfigExportReportsALinkLoop guards behavior the earlier code already had.
 func TestConfigExportReportsALinkLoop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "loop")
 	if err := os.Symlink("loop", path); err != nil {
@@ -289,6 +290,8 @@ func TestConfigExportReportsALinkLoop(t *testing.T) {
 	}
 }
 
+// TestConfigExportWritesToANamedPipe guards behavior the earlier code already
+// had: a pipe is written to and not replaced.
 func TestConfigExportWritesToANamedPipe(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pipe")
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
@@ -322,6 +325,7 @@ func TestConfigExportWritesToANamedPipe(t *testing.T) {
 
 // TestConfigExportWritesThroughADescriptor covers /dev/stdout redirected to a
 // file: the export goes to the open file, which is not replaced.
+// It guards behavior the earlier code already had.
 func TestConfigExportWritesThroughADescriptor(t *testing.T) {
 	redirected, err := os.Create(filepath.Join(t.TempDir(), "redirected"))
 	if err != nil {
@@ -410,6 +414,8 @@ func procPaths(t *testing.T, dir, name string) map[string]string {
 	}
 }
 
+// TestConfigExportReplacesAFileReachedThroughProc guards behavior the earlier
+// code already had: an ordinary file named through /proc is replaced as a whole.
 func TestConfigExportReplacesAFileReachedThroughProc(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "config.tar.gz")
@@ -921,6 +927,7 @@ func TestConfigExportRefusesALongChainThroughASharedDirectory(t *testing.T) {
 
 // TestConfigExportRefusesAnExecutableLinkHoweverNamed covers the link to a
 // replaced program behind a long chain and named from its own directory.
+// It guards behavior the code before the support of long chains already had.
 func TestConfigExportRefusesAnExecutableLinkHoweverNamed(t *testing.T) {
 	dir := t.TempDir()
 	program := filepath.Join(dir, "program")
@@ -1018,6 +1025,7 @@ func TestConfigExportRefusesAPathThatNamesADirectory(t *testing.T) {
 
 // TestConfigExportReplacesTheFileThePathNames covers relative paths, and ".."
 // after a symbolic link, which leads to the parent of the link's target.
+// It guards behavior the earlier code already had.
 func TestConfigExportReplacesTheFileThePathNames(t *testing.T) {
 	for _, output := range []string{
 		"config.tar.gz", "./config.tar.gz", "sub/../config.tar.gz",
@@ -1059,6 +1067,8 @@ func TestConfigExportReplacesTheFileThePathNames(t *testing.T) {
 	}
 }
 
+// TestConfigExportRefusesAReadOnlyFile guards behavior the earlier code already
+// had: replacing a file must not get around its mode.
 func TestConfigExportRefusesAReadOnlyFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores file modes")
