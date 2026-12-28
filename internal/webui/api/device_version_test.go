@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -120,6 +121,33 @@ func TestAStoredVersionIsPushedInTheFormThePollerReads(t *testing.T) {
 		}
 		if pushed != pollableVersionV {
 			t.Errorf("%s pushed version %q, want %q", sync.name, pushed, pollableVersionV)
+		}
+	}
+}
+
+// TestThePollerConfigurationCarriesTheVersionThePollerReads: a record written before the check is normalised, and one no poller accepts is sent as stored.
+func TestThePollerConfigurationCarriesTheVersionThePollerReads(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ stored, want string }{
+		{" " + strings.ToUpper(pollableVersionV), pollableVersionV},
+		{"V3 ", "v3"},
+		{"V4", "V4"},
+	} {
+		s := newTestServer(t)
+		device := pollableDevice("bastion", "192.0.2.14")
+		device.SNMPVersion = tt.stored
+		if err := s.storage.CreateDevice(t.Context(), device); err != nil {
+			t.Fatalf("CreateDevice: %v", err)
+		}
+
+		rec := do(t, s, http.MethodGet, "/api/poller/config", "")
+		var answer PollerConfigResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || len(answer.Devices) != 1 {
+			t.Fatalf("answer = %d %q (%v), want one device", rec.Code, rec.Body.String(), err)
+		}
+		if got := answer.Devices[0].SNMPVersion; got != tt.want {
+			t.Errorf("version for %q = %q, want %q", tt.stored, got, tt.want)
 		}
 	}
 }

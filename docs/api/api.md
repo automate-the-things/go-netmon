@@ -96,7 +96,7 @@ Device:
 | `id` | integer | Assigned by the server |
 | `name` | string | Required, unique |
 | `address` | string | Required. Host or IP |
-| `snmp_version` | string | Required. `v1`, `v2c` or `v3`. Any other value is stored as sent. A FIPS build refuses `v1` and `v2c` |
+| `snmp_version` | string | Required. `1`, `2c`, `3`, `v1`, `v2c` or `v3`. Case and surrounding space are ignored, and the lower-case form without spaces is stored. Any other value answers `400`. A FIPS build accepts only `3` and `v3` |
 | `port` | integer | `161` when omitted |
 | `community` | string | Request only. SNMPv1 and v2c |
 | `username`, `auth_protocol`, `priv_protocol` | string | SNMPv3. A FIPS build refuses `MD5`, `SHA` and `DES` |
@@ -109,7 +109,7 @@ Device:
 | `warnings` | string array | Response only. For example, an interval shorter than the SNMP timeout budget |
 
 - **Create** answers `400` for bad JSON, a missing required field, an invalid
-  interval, or a version or protocol the build refuses, and `500` for a name already in use. The device is stored even when the
+  interval, an unsupported version, or a version or protocol the build refuses, and `500` for a name already in use. The device is stored even when the
   poller cannot be reached; that failure is logged and is not in the response.
 - **Get** answers `400` when the ID is too large, `404` for an unknown ID, and
   `500` when the stored record cannot be read.
