@@ -159,49 +159,63 @@ const maxExportLinks = 40
 // replaced, such as /proc/self/exe.
 var errExportLink = errors.New("the link does not give the path of the file it opens")
 
+// errExportChanged refuses a path at which another file appeared, or from which
+// the file went, while the export ran.
+var errExportChanged = errors.New("another file took the place of the output while the export ran")
+
+// errExportShared refuses to replace a file that another user could swap
+// unnoticed.
+var errExportShared = errors.New("the file system cannot exchange two files, " +
+	"and other users can change the directory; choose a directory that only you can write to")
+
 // openExport opens the file an export goes to. A test replaces it.
 var openExport = os.OpenFile
 
+// exchangeExport swaps two files of a directory. A test replaces it.
+var exchangeExport = exchangeFiles
+
 // exportPath is the path given with --output and the file it led to when its
 // symbolic links were read. The kernel opens given itself, and the export goes
-// only to the file it opened: target is no more than a name for that file.
+// to target only if that is the file the kernel opened.
 type exportPath struct {
-	given string
-	// later is a link further on in a long chain, from which the kernel can
-	// open a path that has more links than it follows in one lookup.
-	later  string
+	given  string
 	target string
 	// info describes target, and is nil if there is no such file.
 	info fs.FileInfo
-	// replace reports whether target can be replaced: it is a regular file or
-	// absent, and it is not reached through an open descriptor.
-	replace bool
+	// dir is the directory of target if target can be replaced: it is a regular
+	// file or absent, and it is not reached through an open descriptor. It stays
+	// open, so every check and every change is made in the same directory.
+	dir  *os.Root
+	name string
 }
 
 // writeExport writes an export to path. A regular file is replaced as a whole,
 // so it has exportFileMode from its first byte and a failed write keeps the old
-// one. Anything else, such as a pipe or /dev/stdout, is written through.
+// one. A file that does not exist is created. Anything else, such as a pipe or /dev/stdout, is written through.
 func writeExport(path string, content io.Reader) error {
 	export, err := findExport(path)
 	if err != nil {
 		return exportPathError(path, err)
 	}
-	if !export.replace {
+	if export.dir == nil {
 		return exportPathError(path, export.writeThrough(content))
 	}
-	return exportPathError(path, export.replaceWith(content))
+	defer func() { _ = export.dir.Close() }()
+	if export.info == nil {
+		return exportPathError(path, export.create(content))
+	}
+	return exportPathError(path, export.replace(content))
 }
 
 // findExport reads the symbolic links of path up to the file they name.
 func findExport(path string) (*exportPath, error) {
 	export := &exportPath{given: path, target: path}
-	followed := true
-	for links := range maxExportLinks {
+	for range maxExportLinks {
 		dir, name := filepath.Split(export.target)
 		if name == "" {
-			// A path that ends in a slash names a directory: opening it gives
-			// the error to report.
-			return export, nil
+			// A path that ends in a slash names a directory. This is the error
+			// of the kernel when it is asked to create such a file.
+			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EISDIR}
 		}
 		if isDescriptorDir(dir) {
 			if info, err := os.Stat(export.target); err == nil {
@@ -215,21 +229,18 @@ func findExport(path string) (*exportPath, error) {
 
 		info, err := os.Lstat(export.target)
 		if errors.Is(err, fs.ErrNotExist) {
-			export.replace = true
-			return export, nil
+			return export.pin()
 		}
 		if err != nil {
 			return nil, err
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
-			export.info, export.replace = info, info.Mode().IsRegular()
-			return export, nil
+			export.info = info
+			if !info.Mode().IsRegular() {
+				return export, nil
+			}
+			return export.pin()
 		}
-
-		if links == maxExportLinks/2 && followed {
-			export.later = export.target
-		}
-		followed = followed && followsLinksIn(dir)
 
 		link, err := os.Readlink(export.target)
 		if err != nil {
@@ -244,16 +255,29 @@ func findExport(path string) (*exportPath, error) {
 	return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.ELOOP}
 }
 
-// followsLinksIn reports whether the kernel follows every link in dir, whoever
-// made it, to the path its text gives. It does not in a sticky directory that
-// all can write to, nor in /proc.
-func followsLinksIn(dir string) bool {
-	resolved, err := resolveDir(dir)
-	if err != nil || strings.HasPrefix(resolved, "/proc/") {
-		return false
+// pin opens the directory of the target and checks that it holds what info says.
+func (e *exportPath) pin() (*exportPath, error) {
+	dir, name := filepath.Split(e.target)
+	if dir == "" {
+		dir = "."
 	}
-	info, err := os.Stat(resolved)
-	return err == nil && (info.Mode()&fs.ModeSticky == 0 || info.Mode()&0o002 == 0)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && e.info == nil:
+		err = nil
+	case err == nil && (e.info == nil || !os.SameFile(info, e.info)):
+		err = errExportChanged
+	}
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	e.dir, e.name = root, name
+	return e, nil
 }
 
 // resolveDir returns the path of dir without symbolic links. A relative dir is
@@ -321,18 +345,15 @@ func matchesAny(path string, patterns ...string) bool {
 	return false
 }
 
-// open lets the kernel follow the path. Its error is the one of the export.
-func (e *exportPath) open(flag int) (*os.File, error) {
-	file, err := openExport(e.given, flag, exportFileMode)
-	if errors.Is(err, syscall.ELOOP) && e.later != "" {
-		file, err = openExport(e.later, flag, exportFileMode)
-	}
-	return file, err
+// open lets the kernel follow the path. It creates nothing, and a link that the
+// kernel refuses to follow is an error of the export.
+func (e *exportPath) open() (*os.File, error) {
+	return openExport(e.given, os.O_WRONLY, 0)
 }
 
 // writeThrough writes content to something that cannot be replaced.
 func (e *exportPath) writeThrough(content io.Reader) error {
-	file, err := e.open(os.O_WRONLY | os.O_CREATE)
+	file, err := e.open()
 	if err != nil {
 		return err
 	}
@@ -352,59 +373,125 @@ func (e *exportPath) writeThrough(content io.Reader) error {
 	return err
 }
 
-// replaceWith writes content beside the target and renames it into place.
-func (e *exportPath) replaceWith(content io.Reader) error {
-	// A rename would also replace a file its owner made read-only.
-	opened, err := e.open(os.O_WRONLY)
-	created := false
+// create writes content to a target that does not exist. It never writes to or
+// removes a file that it did not create.
+func (e *exportPath) create(content io.Reader) error {
+	// The kernel must follow the path and find no file, before one is created.
+	opened, err := e.open()
+	if err == nil {
+		_ = opened.Close()
+		return errExportChanged
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	file, err := e.dir.OpenFile(e.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, exportFileMode)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+
+	err = e.checkLeadsTo(file)
+	if err == nil {
+		err = fillExport(file, content)
+	}
+	if err == nil && !isFileIn(e.dir, e.name, file) {
+		err = errExportChanged
+	}
+	if err != nil {
+		removeFile(e.dir, e.name, file)
+	}
+	return err
+}
+
+// checkLeadsTo reports an error unless the kernel follows the path to file. A
+// link can be removed and made again between the reads and the first open.
+func (e *exportPath) checkLeadsTo(file *os.File) error {
+	opened, err := e.open()
 	if errors.Is(err, fs.ErrNotExist) {
-		if e.target == e.given {
-			// There is no link that the kernel has to follow.
-			return e.replaceOpened(nil, content)
-		}
-		opened, err = e.open(os.O_WRONLY | os.O_CREATE)
-		created = true
+		return errExportLink
 	}
 	if err != nil {
 		return err
 	}
 	defer func() { _ = opened.Close() }()
+	if !isFileIn(e.dir, e.name, opened) || !isFileIn(e.dir, e.name, file) {
+		return errExportLink
+	}
+	return nil
+}
 
-	err = e.replaceOpened(opened, content)
-	if err != nil && created {
-		removeCreated(e.given, opened)
+// replace writes content beside the target and puts it in the target's place.
+func (e *exportPath) replace(content io.Reader) error {
+	// This also refuses a file its owner made read-only.
+	opened, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = opened.Close() }()
+	info, err := opened.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, e.info) || !isFileIn(e.dir, e.name, opened) {
+		return errExportLink
+	}
+
+	tempName := ".netmon-export-" + rand.Text()
+	temp, err := e.dir.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, exportFileMode)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = temp.Close() }()
+
+	err = fillExport(temp, content)
+	if err == nil {
+		err = e.swap(tempName, temp, opened)
+	}
+	if err != nil {
+		// The error of the export is the one to report.
+		removeFile(e.dir, tempName, temp)
 	}
 	return err
 }
 
-// replaceOpened replaces the target if it is the opened file. A nil file stands
-// for one that does not exist, and then the target must not either. The directory stays open, so that the
-// comparison and the rename act in the same one.
-func (e *exportPath) replaceOpened(opened *os.File, content io.Reader) error {
-	dir, name, err := openParent(e.target)
+// swap puts temp in the place of the opened file and removes that one. The two
+// change places in one step, so a file that took the place of the opened one
+// is not lost: it is found under tempName and put back.
+func (e *exportPath) swap(tempName string, temp, opened *os.File) error {
+	if !isFileIn(e.dir, e.name, opened) {
+		return errExportChanged
+	}
+	err := exchangeExport(e.dir, tempName, e.name)
+	if errors.Is(err, errors.ErrUnsupported) {
+		if !isPrivateDir(e.dir) {
+			return errExportShared
+		}
+		return e.dir.Rename(tempName, e.name)
+	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = dir.Close() }()
-
-	if opened == nil {
-		if _, err = dir.Lstat(name); err == nil {
-			return &fs.PathError{Op: "open", Path: e.target, Err: syscall.EEXIST}
-		}
-	} else if !isFileIn(dir, name, opened) {
-		return errExportLink
+	if isFileIn(e.dir, tempName, opened) && isFileIn(e.dir, e.name, temp) {
+		return e.dir.Remove(tempName)
 	}
-	return replaceIn(dir, name, content)
+	if err = exchangeExport(e.dir, tempName, e.name); err != nil {
+		// The error names tempName, which now holds the other file.
+		return errors.Join(errExportChanged, err)
+	}
+	return errExportChanged
 }
 
-// openParent opens the directory of path and returns the name of path in it.
-func openParent(path string) (*os.Root, string, error) {
-	dir, name := filepath.Split(path)
-	if dir == "" {
-		dir = "."
+// fillExport writes content to a new file that only its owner can read.
+func fillExport(file *os.File, content io.Reader) error {
+	if err := file.Chmod(exportFileMode); err != nil {
+		return err
 	}
-	root, err := os.OpenRoot(dir)
-	return root, name, err
+	if _, err := io.Copy(file, content); err != nil {
+		return err
+	}
+	return file.Sync()
 }
 
 // isFileIn reports whether name in dir is the opened file, and not a link.
@@ -417,49 +504,11 @@ func isFileIn(dir *os.Root, name string, opened *os.File) bool {
 	return err == nil && info.Mode().IsRegular() && os.SameFile(info, openedInfo)
 }
 
-// removeCreated removes the empty file that opening path created. It reads the
-// links again: they can have changed before the file was created.
-func removeCreated(path string, created *os.File) {
-	export, err := findExport(path)
-	if err != nil || export.info == nil || export.info.Size() != 0 {
-		return
-	}
-	dir, name, err := openParent(export.target)
-	if err != nil {
-		return
-	}
-	defer func() { _ = dir.Close() }()
-	if isFileIn(dir, name, created) {
-		// The error of the export is the one to report.
+// removeFile removes name from dir if it still is the opened file.
+func removeFile(dir *os.Root, name string, opened *os.File) {
+	if isFileIn(dir, name, opened) {
 		_ = dir.Remove(name)
 	}
-}
-
-// replaceIn writes content to a new file in dir and renames it to name.
-func replaceIn(dir *os.Root, name string, content io.Reader) error {
-	tempName := ".netmon-export-" + rand.Text()
-	temp, err := dir.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, exportFileMode)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(temp, content)
-	if err == nil {
-		err = temp.Chmod(exportFileMode)
-	}
-	if err == nil {
-		err = temp.Sync()
-	}
-	if closeErr := temp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = dir.Rename(tempName, name)
-	}
-	if err != nil {
-		// The write error is the one to report.
-		_ = dir.Remove(tempName)
-	}
-	return err
 }
 
 // exportPathError names the file the operator asked for instead of the
