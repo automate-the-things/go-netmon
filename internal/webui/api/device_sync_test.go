@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -207,5 +208,32 @@ func TestAnImportRemovesOnlyNamesNoDeviceCarries(t *testing.T) {
 	if got := logged.String(); strings.Count(got, "pushing a device to the poller after an import failed") != 1 ||
 		!strings.Contains(got, "device=busy") {
 		t.Errorf("log = %q, want one failure, for busy", got)
+	}
+}
+
+// TestAnImportUnderAnUndetachedNameReplacesTheOldWorker: the poller still polls the renamed device under the name and would refuse a registration.
+func TestAnImportUnderAnUndetachedNameReplacesTheOldWorker(t *testing.T) {
+	t.Parallel()
+
+	poller := newWorkerPoller()
+	s, path := renamedServer(t, poller)
+	s.configBackups = t.TempDir()
+	configs := newConfigService(s)
+	before, err := configs.export(t.Context(), storage.ConfigExportOptions{})
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	poller.removeErr = errors.New("poller is slow")
+	if rec := do(t, s, http.MethodPut, path, updateBody("gateway")); rec.Code != http.StatusOK {
+		t.Fatalf("rename status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	poller.removeErr = nil
+
+	before.Bundle.Config.Devices[0].Address = "192.0.2.15"
+	if _, err := configs.apply(t.Context(), before.Bundle); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got, want := poller.polled(), map[string]string{"bastion": "192.0.2.15"}; !maps.Equal(got, want) {
+		t.Errorf("polled = %v, want %v", got, want)
 	}
 }

@@ -468,12 +468,12 @@ func (s *Server) pushImportedDevice(ctx context.Context, listed *storage.Device,
 		return
 	}
 
-	_, fresh := isNew[device.Name]
+	push := pollerPush(PollerClient.UpdateDevice)
+	if _, fresh := isNew[device.Name]; fresh {
+		push = s.pushForNewDevice(device.Name)
+	}
 	s.callPoller(ctx, device.Name, func(callCtx context.Context) error {
-		if fresh {
-			return s.pollerClient.RegisterDevice(callCtx, device, modules.Modules, modules.Filters)
-		}
-		return s.pollerClient.UpdateDevice(callCtx, device, modules.Modules, modules.Filters)
+		return push(s.pollerClient, callCtx, device, modules.Modules, modules.Filters)
 	})
 }
 
