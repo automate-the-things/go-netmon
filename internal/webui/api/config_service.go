@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -408,9 +409,7 @@ func (s *Server) syncImportedDevices(ctx context.Context, created, removed []str
 	}
 
 	for _, name := range removed {
-		s.callPoller(ctx, name, func(callCtx context.Context) error {
-			return s.pollerClient.RemoveDevice(callCtx, name)
-		})
+		s.removeImportedName(ctx, name)
 	}
 
 	devices, err := s.storage.ListDevices(ctx)
@@ -425,22 +424,57 @@ func (s *Server) syncImportedDevices(ctx context.Context, created, removed []str
 	}
 
 	for i := range devices {
-		device := &devices[i]
-		modules, mibErr := s.getDeviceModules(ctx, device.ID)
-		if mibErr != nil {
-			s.log().WarnContext(ctx, "cannot resolve a device's modules after an import",
-				"device", device.Name, "error", mibErr)
-			continue
-		}
-
-		_, fresh := isNew[device.Name]
-		s.callPoller(ctx, device.Name, func(callCtx context.Context) error {
-			if fresh {
-				return s.pollerClient.RegisterDevice(callCtx, device, modules.Modules, modules.Filters)
-			}
-			return s.pollerClient.UpdateDevice(callCtx, device, modules.Modules, modules.Filters)
-		})
+		s.pushImportedDevice(ctx, &devices[i], isNew)
 	}
+}
+
+// removeImportedName removes a deleted name from the poller unless a device was stored under it since.
+func (s *Server) removeImportedName(ctx context.Context, name string) {
+	if err := s.lockNewDevice(ctx, name); err != nil {
+		s.warnImportPush(ctx, name, err)
+		return
+	}
+	defer s.deviceNames.unlock(name)
+
+	_, err := s.storage.GetDeviceByName(ctx, name)
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, storage.ErrDeviceNotFound) {
+		s.warnImportPush(ctx, name, err)
+		return
+	}
+	s.callPoller(ctx, name, func(callCtx context.Context) error {
+		return s.pollerClient.RemoveDevice(callCtx, name)
+	})
+}
+
+// pushImportedDevice pushes a listed device as it is stored once its name is locked.
+func (s *Server) pushImportedDevice(ctx context.Context, listed *storage.Device, isNew map[string]struct{}) {
+	device, locked, err := s.lockDevice(ctx, listed.ID, "")
+	if errors.Is(err, storage.ErrDeviceNotFound) {
+		return // deleted since it was listed
+	}
+	if err != nil {
+		s.warnImportPush(ctx, listed.Name, err)
+		return
+	}
+	defer s.deviceNames.unlock(locked...)
+
+	modules, err := s.getDeviceModules(ctx, device.ID)
+	if err != nil {
+		s.log().WarnContext(ctx, "cannot resolve a device's modules after an import",
+			"device", device.Name, "error", err)
+		return
+	}
+
+	_, fresh := isNew[device.Name]
+	s.callPoller(ctx, device.Name, func(callCtx context.Context) error {
+		if fresh {
+			return s.pollerClient.RegisterDevice(callCtx, device, modules.Modules, modules.Filters)
+		}
+		return s.pollerClient.UpdateDevice(callCtx, device, modules.Modules, modules.Filters)
+	})
 }
 
 // callPoller runs one bounded, best-effort push and logs the outcome.
@@ -449,9 +483,14 @@ func (s *Server) callPoller(ctx context.Context, device string, call func(contex
 	defer cancel()
 
 	if err := call(callCtx); err != nil {
-		s.log().WarnContext(ctx, "pushing a device to the poller after an import failed",
-			"device", device, "error", err)
+		s.warnImportPush(ctx, device, err)
 	}
+}
+
+// warnImportPush logs a device the poller was not told about.
+func (s *Server) warnImportPush(ctx context.Context, device string, err error) {
+	s.log().WarnContext(ctx, "pushing a device to the poller after an import failed",
+		"device", device, "error", err)
 }
 
 // ConfigSafetyExportError reports that the configuration an import was about to
