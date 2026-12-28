@@ -6,9 +6,15 @@
 ## Design
 
 **Backups are cold.** A backup stops every service in the compose project,
-copies the volumes, and starts the services that were running. It starts them
+copies the volumes, and starts the services it stopped. It starts them
 again on every exit path, also after an error or an interruption, unless
 `--keep-stopped` is given. Downtime is the length of the copy.
+
+A backup and a restore stop each service that has a running, restarting or
+paused container. Docker can start a restarting container again at any moment,
+and a paused one can be in the middle of a write. After a backup, a service that
+was paused runs. A service that was restarting is named in a warning, because
+the check below can meet a crash loop at a moment when it runs.
 
 Three seconds after the start, the backup checks that the services run, so it
 also sees one that exits shortly after its start. This wait is not part of the

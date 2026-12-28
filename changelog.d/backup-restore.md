@@ -1,5 +1,6 @@
 ### Fixed
 
+- **backup-restore**: `netmon-backup` also stops services that are paused or in a restart loop before it copies or replaces data. A backup warns about services that were already in a restart loop. ([#36](../../issues/36))
 - **backup-restore**: `netmon-backup restore` can restore and replace a MIB source tree that holds read-only directories without running as root. ([#36](../../issues/36))
 - **backup-restore**: When stopping the stack for a backup fails partway, `netmon-backup` starts the services again that were running. ([#36](../../issues/36))
 - **backup-restore**: `netmon-backup backup` exits with status 1 when the backup is complete but services are down after the restart, also when they exit shortly after their start, and the error names them. When Docker does not report their state, the error says that it is not verified. ([#36](../../issues/36))

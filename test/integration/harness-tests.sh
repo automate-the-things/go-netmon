@@ -259,8 +259,8 @@ test_teardown_removes_the_dind_profile_and_volumes() {
 
 # make_failing_save_docker writes a stub that behaves like the normal one except
 # that "docker save" fails, which models the seed step failing after dind is
-# already up -- the case that must degrade to "not covered" rather than to a
-# suite that fails on a missing image.
+# already up -- the case where the backup tests must fail on the missing daemon
+# rather than on a missing image.
 make_failing_save_docker() {
     local bin="$1" log="$2"
     mkdir -p "$bin"
@@ -306,7 +306,7 @@ test_the_helper_image_is_built_and_loaded_into_the_sibling_daemon() {
 # A daemon that came up but could not be seeded is the same situation as one
 # that never came up. It must NOT be offered to the tests: with DOCKER_HOST set
 # and no helper image present, every backup test fails on a missing image
-# instead of reporting that the coverage was not obtained.
+# instead of reporting that run-tests.sh could not start or seed the daemon.
 test_a_daemon_that_cannot_be_seeded_is_not_offered_to_the_tests() {
     local log="$TMP/seedfail.log"
     run_harness_with make_failing_save_docker "$log" iii999

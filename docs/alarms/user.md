@@ -67,8 +67,8 @@ Only the alarm rules are read again. Every other setting needs a restart.
 A file that is not valid keeps the running rules, and the log says why:
 
 ```
-Reload refused, keeping the running rules: config validation error:
-alarms[4].severity: must be one of: critical, warning, info
+"level":"ERROR","msg":"Reload refused, keeping the running rules",
+"error":"config validation error: alarms[4].severity: must be one of: critical, warning, info"
 ```
 
 If the configuration does not load when the web UI starts, there are no rules. The
