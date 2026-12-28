@@ -51,19 +51,13 @@
 //
 // The VariableGenerator creates dashboard template variables:
 //
-//	vg := builder.NewVariableGenerator(promname.Prefix)
+//	vg := builder.NewVariableGenerator()
 //
 //	// Device selector variable
-//	deviceVar := vg.GenerateDeviceVariable("1.3.6.1.2.1.1.1.0")
+//	deviceVar := vg.GenerateDeviceVariable()
 //
-//	// Table index variable
-//	indexVar := vg.GenerateTableIndexVariable(ifInOctets, "ifIndex")
-//
-//	// Time interval variable
-//	intervalVar := vg.GenerateIntervalVariable()
-//
-//	// Generate standard variables for SNMP dashboards
-//	vars := vg.GenerateDefaultVariables(sampleOID)
+//	// Interface selector variable, for dashboards with table columns
+//	interfaceVar := vg.GenerateInterfaceVariable()
 //
 // # Units and Formatting
 //
@@ -75,34 +69,22 @@
 //
 // # Example: Complete Dashboard Generation
 //
-//	// Initialize generators
-//	pg := builder.NewPanelGenerator(promname.Prefix)
-//	vg := builder.NewVariableGenerator(promname.Prefix)
-//
-//	// Create dashboard
-//	dashboard := grafana.NewDashboard("snmp-interfaces", "Network Interfaces")
-//
-//	// Add variables
-//	dashboard.AddVariable(vg.GenerateDeviceVariable("1.3.6.1.2.1.1.1.0"))
-//	dashboard.AddVariable(vg.GenerateTableIndexVariable(ifInOctets, "ifIndex"))
-//	dashboard.AddVariable(vg.GenerateIntervalVariable())
-//
-//	// Add panels for ifTable
-//	panels, err := pg.GenerateTablePanels(ifTable, ifColumns, 0)
+//	// Generate the dashboard of one module in the MIB store
+//	b := builder.New(builder.DefaultConfig(), store)
+//	spec, err := b.Generate("IF-MIB")
 //	if err != nil {
 //		return err
 //	}
-//	for _, panel := range panels {
-//		dashboard.AddPanel(panel)
-//	}
+//
+//	// Write it for Grafana to load
+//	return template.NewWriter(outputDir).WriteSpec(spec, "if-mib.json")
 //
 // # Grid Layout
 //
 // Panels are automatically positioned in a grid layout:
 //   - 24 units wide (full dashboard width)
 //   - 2 panels per row (12 units each)
-//   - 8 units tall for time series panels
-//   - 6 units tall for stat/gauge panels
+//   - 8 units tall for time series, stat and gauge panels
 //
 // Use CalculateGridPos() for automatic positioning:
 //

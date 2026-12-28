@@ -1,6 +1,6 @@
 # Backup and restore engineering
 
-> **Status: NORMATIVE** · Scope: `cmd/netmon-backup`, `internal/backup` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/netmon-backup`, `internal/backup` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Archive layout
@@ -45,5 +45,5 @@ backups/netmon-<UTC timestamp>/
 | Command | Covers |
 |---|---|
 | `make test` | `internal/backup` and `cmd/netmon-backup` against a fake runtime. No Docker. |
-| `make integration-test` | `test/integration/backup_test.go` against a separate Docker daemon in the `dind` service. The host's daemon is never reachable. The tests skip where a privileged container cannot start. |
+| `make integration-test` | `test/integration/backup_test.go` against a separate Docker daemon in the `dind` service. The host's daemon is never reachable. The tests fail when that daemon does not start, for example because the host cannot run a privileged container, or when the helper image cannot be loaded into it. They skip only when `go test` runs without the script and `DOCKER_HOST` is unset. |
 | `make test-scripts` | The older `scripts/backup.sh` and `scripts/restore.sh`, which no other target calls. |

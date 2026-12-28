@@ -123,7 +123,7 @@ func PlanMIBObjects(
 	planned := make([]MIBObjectDecision, 0, len(decisions))
 	for _, decision := range decisions {
 		planned = append(planned, MIBObjectDecision{
-			MIBObject: newMIBObject(decision.Object),
+			MIBObject: NewMIBObject(decision.Object),
 			Kind:      string(decision.Kind),
 			Polled:    decision.Polled,
 			Reason:    string(decision.Reason),
@@ -151,13 +151,7 @@ func assignmentFilters(module string, assignment storage.MIBAssignment) map[stri
 		return nil
 	}
 	return map[string]config.ModuleFilter{
-		module: {
-			IncludeOIDs:  assignment.IncludeOIDs,
-			ExcludeOIDs:  assignment.ExcludeOIDs,
-			IncludeNames: assignment.IncludeNames,
-			ExcludeNames: assignment.ExcludeNames,
-			MaxOIDs:      assignment.MaxOIDs,
-		},
+		module: newPollerModuleFilter(assignment),
 	}
 }
 

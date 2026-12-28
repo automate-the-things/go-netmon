@@ -88,15 +88,16 @@ echo "Compose file:    $COMPOSE_FILE"
 echo "Building and starting services..."
 compose up -d --build --wait --remove-orphans "${SERVICES[@]}"
 
-# Start the privileged dind daemon if possible; DOCKER_HOST is passed only when it is up, otherwise backup tests skip.
-DIND_ENV=()
+# Start the privileged dind daemon. NETMON_REQUIRE_DIND makes the backup tests fail, not skip, without it;
+# DOCKER_HOST is passed only when it is up and seeded.
+DIND_ENV=(-e "NETMON_REQUIRE_DIND=1")
 echo "Starting the sibling Docker daemon (for backup/restore coverage)..."
 if compose --profile dind up -d --wait dind 2>/dev/null && seed_helper_image; then
-    DIND_ENV=(-e "DOCKER_HOST=tcp://dind:2375" -e "NETMON_HELPER_IMAGE=$HELPER_IMAGE")
+    DIND_ENV+=(-e "DOCKER_HOST=tcp://dind:2375" -e "NETMON_HELPER_IMAGE=$HELPER_IMAGE")
     echo "  sibling daemon is up and seeded; backup/restore will be tested against a real daemon"
 else
     echo "  WARNING: could not start the sibling Docker daemon, or could not seed it." >&2
-    echo "  WARNING: backup/restore will NOT be covered against a real daemon in this run." >&2
+    echo "  WARNING: the backup/restore tests need it and will fail in this run." >&2
     echo "  WARNING: this usually means the runner cannot start a privileged container." >&2
     compose --profile dind rm -sf dind >/dev/null 2>&1 || true
 fi

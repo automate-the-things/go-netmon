@@ -55,19 +55,19 @@ func TestAddresses_Precedence(t *testing.T) {
 	for _, tc := range addressCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// defaults layer
-			cfg, err := LoadFromFile(fileWith(t, "", ""))
+			cfg, err := loadFile(t, fileWith(t, "", ""))
 			require.NoError(t, err)
 			assert.Equal(t, tc.def, tc.get(cfg))
 
 			// file beats default
 			path := fileWith(t, tc.key, "file:1")
-			cfg, err = LoadFromFile(path)
+			cfg, err = loadFile(t, path)
 			require.NoError(t, err)
 			assert.Equal(t, "file:1", tc.get(cfg))
 
 			// env beats file
 			t.Setenv(tc.env, "env:2")
-			cfg, err = LoadFromFile(path)
+			cfg, err = loadFile(t, path)
 			require.NoError(t, err)
 			assert.Equal(t, "env:2", tc.get(cfg))
 

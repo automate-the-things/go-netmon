@@ -6,11 +6,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -18,7 +21,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/logging"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/sdnotify"
 	"github.com/jeremyhahn/go-netmon/internal/webui"
 	"github.com/jeremyhahn/go-netmon/internal/webui/alarm"
@@ -64,11 +66,49 @@ func main() {
 	log.Printf("MIB storage: %s", *mibStoragePath)
 	log.Printf("MIB catalog: %s", *mibCatalogPath)
 
-	if err := runUntilSignal(); err != nil {
+	cfg, err := loadConfig(addressOverrides())
+	if err != nil {
+		log.Fatalf("Application error: %v", err)
+	}
+	logger, logCloser, err := openLogging(&cfg.Logging)
+	if err != nil {
 		log.Fatalf("Application error: %v", err)
 	}
 
-	log.Println("Shutdown complete")
+	err = runUntilSignal(cfg, logger)
+	if err != nil {
+		slog.Error("Application error", "error", err)
+	} else {
+		slog.Info("Shutdown complete")
+	}
+
+	// Closed last: everything above still writes to it.
+	if closeErr := logCloser.Close(); closeErr != nil {
+		fmt.Fprintf(os.Stderr, "Error closing log file: %v\n", closeErr)
+	}
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+// openLogging makes the configured logger the process default. When it cannot
+// be built, because the log file does not open, that is a warning: cfg becomes
+// the default logging settings and the web UI runs with those.
+func openLogging(cfg *config.LoggingConfig) (*slog.Logger, io.Closer, error) {
+	logger, closer, err := logging.New(*cfg)
+	if err != nil {
+		log.Printf("Warning: failed to initialize logging, using the default logging settings: %v", err)
+		var defaults config.Config
+		config.ApplyDefaults(&defaults)
+		*cfg = defaults.Logging
+		if logger, closer, err = logging.New(*cfg); err != nil {
+			return nil, nil, fmt.Errorf("failed to initialize logging: %w", err)
+		}
+	}
+	logging.SetDefault(logger)
+	slog.Info("Logging initialized",
+		"log_level", cfg.Level, "log_format", cfg.Format, "log_output", cfg.Output)
+	return logger, closer, nil
 }
 
 // addressOverrides is the flag layer for the bind and target addresses: only
@@ -83,8 +123,8 @@ func addressOverrides() config.Overrides {
 }
 
 // runUntilSignal owns the cancellable context so that main can exit through
-// log.Fatal without stranding a deferred cancel.
-func runUntilSignal() error {
+// os.Exit without stranding a deferred cancel.
+func runUntilSignal(cfg *config.Config, logger *slog.Logger) error {
 	// Start time, so the startup-complete log line can state how long the service was unavailable.
 	started := time.Now()
 
@@ -100,11 +140,11 @@ func runUntilSignal() error {
 	}
 	defer func() {
 		if closeErr := notifier.Close(); closeErr != nil {
-			log.Printf("Error closing the notification socket: %v", closeErr)
+			slog.ErrorContext(ctx, "Error closing the notification socket", "error", closeErr)
 		}
 	}()
 	if notifier.Supervised() {
-		log.Println("Supervised by systemd; readiness will be reported once the listener is bound")
+		slog.InfoContext(ctx, "Supervised by systemd; readiness will be reported once the listener is bound")
 	}
 
 	sigChan := make(chan os.Signal, 1)
@@ -112,18 +152,18 @@ func runUntilSignal() error {
 
 	go func() {
 		sig := <-sigChan
-		log.Printf("Received shutdown signal: %v", sig)
-		log.Println("Initiating graceful shutdown...")
+		slog.InfoContext(ctx, "Received shutdown signal", "signal", sig.String())
+		slog.InfoContext(ctx, "Initiating graceful shutdown...")
 		// Tell the manager the service is on its way down before the shutdown
 		// starts, so a slow drain reads as deactivating rather than as a
 		// service that has silently stopped answering.
 		if notifyErr := notifier.Stopping(); notifyErr != nil {
-			log.Printf("Failed to report shutdown to systemd: %v", notifyErr)
+			slog.WarnContext(ctx, "Failed to report shutdown to systemd", "error", notifyErr)
 		}
 		cancel()
 	}()
 
-	return run(ctx, notifier, started)
+	return run(ctx, cfg, logger, notifier, started)
 }
 
 // loadConfig loads the configuration file. A file that does not load, a bad
@@ -150,46 +190,40 @@ func loadConfig(overrides config.Overrides) (*config.Config, error) {
 	return cfg, nil
 }
 
-func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) error {
-	cfg, err := loadConfig(addressOverrides())
-	if err != nil {
-		return err
-	}
-
-	log.Printf("Listen address: %s", cfg.WebUI.ListenAddress)
-	log.Printf("Prometheus URL: %s", cfg.WebUI.PrometheusURL)
-	log.Printf("Poller URL: %s", cfg.WebUI.PollerURL)
+func run(ctx context.Context, cfg *config.Config, logger *slog.Logger, notifier *sdnotify.Notifier, started time.Time) error {
+	slog.InfoContext(ctx, "Listen address", "address", cfg.WebUI.ListenAddress)
+	slog.InfoContext(ctx, "Prometheus URL", "url", cfg.WebUI.PrometheusURL)
+	slog.InfoContext(ctx, "Poller URL", "url", cfg.WebUI.PollerURL)
 
 	configureMIB(&cfg.MIB, *mibCatalogPath, *mibStoragePath)
-	log.Printf("MIB search paths: %v", cfg.MIB.Paths)
+	slog.InfoContext(ctx, "MIB search paths", "paths", cfg.MIB.Paths)
 
 	// Initialize MIB loader
-	log.Println("Initializing MIB loader...")
+	slog.InfoContext(ctx, "Initializing MIB loader...")
 	status(notifier, "opening the MIB catalog")
 	mibLoader, err := loader.New(&cfg.MIB)
 	if err != nil {
 		return fmt.Errorf("failed to initialize MIB loader: %w", err)
 	}
 	defer func() {
-		log.Println("Closing MIB loader...")
+		slog.InfoContext(ctx, "Closing MIB loader...")
 		if closeErr := mibLoader.Close(); closeErr != nil {
-			log.Printf("Error closing MIB loader: %v", closeErr)
+			slog.ErrorContext(ctx, "Error closing MIB loader", "error", closeErr)
 		}
 	}()
 
 	// Load MIB modules
-	log.Println("Loading MIB modules...")
+	slog.InfoContext(ctx, "Loading MIB modules...")
 	mibLoader.SetProgress(mibProgress(notifier, "auto-loading MIB modules"))
 	if loadErr := mibLoader.Load(); loadErr != nil {
 		return fmt.Errorf("failed to load MIBs: %w", loadErr)
 	}
-	log.Println("MIB modules loaded successfully")
+	slog.InfoContext(ctx, "MIB modules loaded successfully")
 
 	// Get MIB storage
-	mibStorageInterface := mibLoader.GetStorage()
-	mibStorage, ok := mibStorageInterface.(*storage.Storage)
-	if !ok || mibStorage == nil {
-		return fmt.Errorf("MIB loader returned no usable storage")
+	mibStorage := mibLoader.GetStorage()
+	if mibStorage == nil {
+		return errors.New("MIB loader returned no usable storage")
 	}
 
 	// Create MIB provider
@@ -198,26 +232,11 @@ func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) er
 	// Create Prometheus client
 	promClient := api.NewPrometheusClient(cfg.WebUI.PrometheusURL)
 
-	// Build the configured logger. Everything level-gated in the web UI goes
-	// through it, so logging.level in the config file is what decides whether
-	// the debug tracing on the query path runs at all.
-	logger, logCloser, err := logging.New(cfg.Logging)
-	if err != nil {
-		return fmt.Errorf("failed to initialize logging: %w", err)
-	}
-	defer func() {
-		if closeErr := logCloser.Close(); closeErr != nil {
-			log.Printf("Error closing log file: %v", closeErr)
-		}
-	}()
-	log.Printf("Logging initialized (level: %s, format: %s, output: %s)",
-		cfg.Logging.Level, cfg.Logging.Format, cfg.Logging.Output)
-
 	// Initialize poller client. Its per-request timeout is one link in the
 	// budget documented in internal/webui/api/timeouts.go.
-	log.Printf("Initializing poller client (URL: %s)...", cfg.WebUI.PollerURL)
+	slog.InfoContext(ctx, "Initializing poller client...", "url", cfg.WebUI.PollerURL)
 	pollerClient := client.NewPollerClient(cfg.WebUI.PollerURL, api.PollerRequestTimeout)
-	log.Println("Poller client initialized")
+	slog.InfoContext(ctx, "Poller client initialized")
 
 	// Resolve the embedded assets here so a broken embed fails at startup.
 	staticAssets, err := webui.Static()
@@ -226,7 +245,7 @@ func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) er
 	}
 
 	// Create API server
-	log.Println("Initializing Web UI server...")
+	slog.InfoContext(ctx, "Initializing Web UI server...")
 	server, err := api.NewServer(api.Config{
 		QueryFunc: func(ctx context.Context, query string) ([]ws.MetricValue, error) {
 			return promClient.Query(ctx, query)
@@ -264,36 +283,44 @@ func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) er
 		return fmt.Errorf("failed to create server: %w", err)
 	}
 	defer func() {
-		log.Println("Closing server...")
+		slog.InfoContext(ctx, "Closing server...")
 		if err := server.Close(); err != nil {
-			log.Printf("Error closing server: %v", err)
+			slog.ErrorContext(ctx, "Error closing server", "error", err)
 		}
 	}()
 
+	// The background loops end before the store and the log file they use close.
+	loopCtx, stopLoops := context.WithCancel(ctx)
+	var loops sync.WaitGroup
+	defer func() {
+		stopLoops()
+		loops.Wait()
+	}()
+
 	// Load stored MIBs from database into MIB storage
-	log.Println("Loading stored MIBs from database...")
+	slog.InfoContext(ctx, "Loading stored MIBs from database...")
 	status(notifier, "loading imported MIB modules")
 	if err := server.LoadStoredMIBs(ctx); err != nil {
-		log.Printf("Warning: failed to load stored MIBs: %v", err)
+		slog.WarnContext(ctx, "Failed to load stored MIBs", "error", err)
 	}
 
 	// Load existing devices and register them with the poller
-	log.Println("Loading existing devices from database...")
+	slog.InfoContext(ctx, "Loading existing devices from database...")
 	if err := server.LoadAndRegisterDevices(ctx); err != nil {
-		log.Printf("Warning: failed to load and register devices: %v", err)
+		slog.WarnContext(ctx, "Failed to load and register devices", "error", err)
 	}
 
 	// Keep the metric catalog warm. A dashboard load reads what is held
 	// rather than four Prometheus queries and 26,000 rows of JSON.
-	go server.RunCatalogRefresh(ctx)
+	loops.Go(func() { server.RunCatalogRefresh(loopCtx) })
 
 	// Evaluate the alarm rules for as long as the server runs.
 	if evaluator := server.Alarms(); evaluator != nil {
-		log.Printf("Watching %d alarm rules", evaluator.RuleCount())
-		go evaluator.Run(ctx)
+		slog.InfoContext(ctx, "Watching alarm rules", "rules", evaluator.RuleCount())
+		loops.Go(func() { evaluator.Run(loopCtx) })
 	}
 
-	go reloadOnSignal(ctx, server)
+	loops.Go(func() { reloadOnSignal(loopCtx, server) })
 
 	// Bind before announcing readiness: the MIB catalog load before this point can take minutes.
 	status(notifier, "binding "+cfg.WebUI.ListenAddress)
@@ -308,9 +335,9 @@ func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) er
 	// The line to grep for, and the one that was missing. Everything before it
 	// happened with nothing listening, so the elapsed time it reports is how
 	// long the dashboard was down for this restart.
-	log.Printf("Listening on %s — the web UI is ready to serve (startup took %s, during which it served nothing)",
-		listener.Addr(), time.Since(started).Truncate(time.Millisecond))
-	log.Printf("Open http://localhost%s in your browser", cfg.WebUI.ListenAddress)
+	slog.InfoContext(ctx, "Listening — the web UI is ready to serve; it served nothing during startup",
+		"address", listener.Addr().String(), "startup", time.Since(started).Truncate(time.Millisecond).String())
+	slog.InfoContext(ctx, "Open the web UI in your browser", "url", "http://localhost"+cfg.WebUI.ListenAddress)
 
 	// Send READY=1 only once the listener is bound.
 	if notifyErr := notifier.Ready(); notifyErr != nil {
@@ -324,14 +351,14 @@ func run(ctx context.Context, notifier *sdnotify.Notifier, started time.Time) er
 	if err := server.Serve(ctx, listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("server error: %w", err)
 	}
-	log.Println("Server stopped by context")
+	slog.InfoContext(ctx, "Server stopped by context")
 	return nil
 }
 
 // status sets the unit's status line; a failure to report is logged and ignored.
 func status(notifier *sdnotify.Notifier, text string) {
 	if err := notifier.Status(text); err != nil {
-		log.Printf("Failed to report startup status to systemd: %v", err)
+		slog.Warn("Failed to report startup status to systemd", "error", err)
 	}
 }
 
@@ -345,7 +372,7 @@ func mibProgress(notifier *sdnotify.Notifier, phase string) mib.LoadProgress {
 		if err := notifier.Status(fmt.Sprintf("%s: %d/%d (%s)", phase, done, total, module)); err != nil {
 			// Said once and then given up on. A broken notification socket
 			// would otherwise put a line in the journal per module.
-			log.Printf("Progress reporting to systemd stopped after %d/%d: %v", done, total, err)
+			slog.Warn("Progress reporting to systemd stopped", "done", done, "total", total, "error", err)
 			reporting = false
 		}
 	}
@@ -364,12 +391,12 @@ func reloadOnSignal(ctx context.Context, server *api.Server) {
 		case <-signals:
 			cfg, err := config.Load()
 			if err != nil {
-				log.Printf("Reload refused, keeping the running rules: %v", err)
+				slog.ErrorContext(ctx, "Reload refused, keeping the running rules", "error", err)
 				continue
 			}
 			rules := alarm.RulesFrom(cfg.Alarms)
 			server.ReloadAlarms(rules)
-			log.Printf("Reloaded configuration: %d alarm rules", len(rules))
+			slog.InfoContext(ctx, "Reloaded configuration", "alarm_rules", len(rules))
 		}
 	}
 }

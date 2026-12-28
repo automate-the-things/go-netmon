@@ -1,6 +1,7 @@
 package snmp
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -30,9 +31,9 @@ func TestNewPool(t *testing.T) {
 func TestPool_GetOrCreate_NilDevice(t *testing.T) {
 	pool := NewPool(10*time.Second, 3)
 
-	_, err := pool.GetOrCreate(nil)
-	if err == nil {
-		t.Error("Expected error for nil device")
+	_, err := pool.GetOrCreateWithCredentials(nil, nil)
+	if !errors.Is(err, ErrNilDevice) {
+		t.Errorf("got %v, want ErrNilDevice", err)
 	}
 }
 
@@ -44,18 +45,9 @@ func TestPool_GetOrCreate_InvalidDevice(t *testing.T) {
 		Address: "203.0.113.1",
 	}
 
-	_, err := pool.GetOrCreate(invalidDevice)
+	_, err := pooledClient(t, pool, invalidDevice)
 	if err == nil {
 		t.Error("Expected error for invalid device")
-	}
-}
-
-func TestPool_Get_NonExistent(t *testing.T) {
-	pool := NewPool(10*time.Second, 3)
-
-	_, found := pool.Get("nonexistent")
-	if found {
-		t.Error("Expected not to find nonexistent device")
 	}
 }
 
@@ -73,15 +65,6 @@ func TestPool_Size(t *testing.T) {
 
 	if pool.Size() != 0 {
 		t.Errorf("Expected size 0, got %d", pool.Size())
-	}
-}
-
-func TestPool_GetAll_Empty(t *testing.T) {
-	pool := NewPool(10*time.Second, 3)
-
-	clients := pool.GetAll()
-	if len(clients) != 0 {
-		t.Errorf("Expected 0 clients, got %d", len(clients))
 	}
 }
 
@@ -107,15 +90,6 @@ func TestPool_HealthCheck_Empty(t *testing.T) {
 	}
 }
 
-func TestPool_Refresh_Empty(t *testing.T) {
-	pool := NewPool(10*time.Second, 3)
-
-	err := pool.Refresh()
-	if err != nil {
-		t.Errorf("Expected no error, got: %v", err)
-	}
-}
-
 // The tests below need an SNMP agent to talk to. They run against the
 // in-process agent in agent_test.go, which listens on a loopback UDP socket
 // for the duration of the test, so they exercise the pool's real connect and
@@ -127,7 +101,7 @@ func TestPool_Integration_GetOrCreate(t *testing.T) {
 	device := pollableDevice("test-device", newTestAgent(t, systemGroup()...).addr())
 
 	// First call should create
-	client1, err := pool.GetOrCreate(device)
+	client1, err := pooledClient(t, pool, device)
 	if err != nil {
 		t.Fatalf("Failed to create client: %v", err)
 	}
@@ -137,7 +111,7 @@ func TestPool_Integration_GetOrCreate(t *testing.T) {
 	}
 
 	// Second call should return existing
-	client2, err := pool.GetOrCreate(device)
+	client2, err := pooledClient(t, pool, device)
 	if err != nil {
 		t.Fatalf("Failed to get client: %v", err)
 	}
@@ -151,21 +125,20 @@ func TestPool_Integration_GetOrCreate(t *testing.T) {
 	}
 }
 
-func TestPool_Integration_RemoveAndGet(t *testing.T) {
+func TestPool_Integration_Remove(t *testing.T) {
 	pool := NewPool(agentTimeout, 0)
 
 	device := pollableDevice("test-device", newTestAgent(t, systemGroup()...).addr())
 
 	// Create client
-	_, err := pool.GetOrCreate(device)
+	_, err := pooledClient(t, pool, device)
 	if err != nil {
 		t.Fatalf("Failed to create client: %v", err)
 	}
 
 	// Verify it exists
-	_, found := pool.Get("test-device")
-	if !found {
-		t.Error("Expected to find device")
+	if pool.Size() != 1 {
+		t.Errorf("Expected pool size 1, got %d", pool.Size())
 	}
 
 	// Remove it
@@ -174,11 +147,6 @@ func TestPool_Integration_RemoveAndGet(t *testing.T) {
 	}
 
 	// Verify it's gone
-	_, found = pool.Get("test-device")
-	if found {
-		t.Error("Expected device to be removed")
-	}
-
 	if pool.Size() != 0 {
 		t.Errorf("Expected pool size 0, got %d", pool.Size())
 	}
@@ -191,7 +159,7 @@ func TestPool_Integration_CloseAll(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		device := pollableDevice("test-device-"+string(rune('0'+i)), newTestAgent(t, systemGroup()...).addr())
 
-		if _, err := pool.GetOrCreate(device); err != nil {
+		if _, err := pooledClient(t, pool, device); err != nil {
 			t.Fatalf("Failed to create client %d: %v", i, err)
 		}
 	}
@@ -219,25 +187,6 @@ func TestPool_ConcurrentAccess(t *testing.T) {
 		go func() {
 			for j := 0; j < 100; j++ {
 				pool.Size()
-			}
-			done <- true
-		}()
-	}
-
-	for i := 0; i < 10; i++ {
-		<-done
-	}
-}
-
-func TestPool_ConcurrentGetAll(t *testing.T) {
-	pool := NewPool(10*time.Second, 3)
-
-	// Test concurrent GetAll() calls
-	done := make(chan bool)
-	for i := 0; i < 10; i++ {
-		go func() {
-			for j := 0; j < 100; j++ {
-				pool.GetAll()
 			}
 			done <- true
 		}()

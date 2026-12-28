@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -26,7 +25,7 @@ type MetricsQueryRequest struct {
 type TimeSeriesData struct {
 	Metric string            `json:"metric"`
 	Labels map[string]string `json:"labels"`
-	Values [][]interface{}   `json:"values"` // [[timestamp, value], ...]
+	Values [][]any           `json:"values"` // [[timestamp, value], ...]
 }
 
 // SystemInfoRequest represents a request for system info
@@ -64,11 +63,11 @@ func (s *Server) handleGetSystemInfo(w http.ResponseWriter, r *http.Request) {
 	// Build query for snmp_system_info metric
 	query := fmt.Sprintf("snmp_system_info{device=%q}", req.Device)
 
-	log.Printf("Querying system info for device %s: %s", req.Device, query)
+	s.log().DebugContext(r.Context(), "Querying system info", "device", req.Device)
 
 	metrics, err := s.promClient.Query(r.Context(), query)
 	if err != nil {
-		log.Printf("ERROR querying Prometheus for system info: %v", err)
+		s.log().ErrorContext(r.Context(), "Failed to query system info", "device", req.Device, "error", err)
 		http.Error(w, fmt.Sprintf("failed to query system info: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -105,7 +104,7 @@ func (s *Server) handleGetSystemInfo(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// No data found, return empty values
 		timestamp = time.Now().Unix()
-		log.Printf("No system info found for device %s", req.Device)
+		s.log().DebugContext(r.Context(), "No system info found", "device", req.Device)
 	}
 
 	response := SystemInfoResponse{
@@ -132,7 +131,6 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 
 	// Parse time range
 	var start, end time.Time
-	var step time.Duration
 
 	if req.Start != "" && req.End != "" {
 		// Custom time range
@@ -147,7 +145,6 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid end time", http.StatusBadRequest)
 			return
 		}
-		step = calculateStep(end.Sub(start))
 	} else {
 		// Use predefined time range
 		end = time.Now()
@@ -156,30 +153,25 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 		switch req.TimeRange {
 		case "6h":
 			duration = 6 * time.Hour
-			step = 30 * time.Second
 		case "1d", "24h":
 			duration = 24 * time.Hour
-			step = 1 * time.Minute
 		case "7d", "1w":
 			duration = 7 * 24 * time.Hour
-			step = 5 * time.Minute
 		case "30d", "1M":
 			duration = 30 * 24 * time.Hour
-			step = 15 * time.Minute
 		case "365d", "1y":
 			duration = 365 * 24 * time.Hour
-			step = 1 * time.Hour
 		default:
 			// Default to last 6 hours
 			duration = 6 * time.Hour
-			step = 30 * time.Second
 		}
 
 		start = end.Add(-duration)
 	}
+	step := calculateStep(end.Sub(start))
 
-	log.Printf("Querying metrics: metric=%s, start=%s, end=%s, step=%s",
-		req.Metric, start.Format(time.RFC3339), end.Format(time.RFC3339), step)
+	s.log().DebugContext(r.Context(), "Querying metrics",
+		"metric", req.Metric, "start", start, "end", end, "step", step)
 
 	// Query Prometheus
 	if s.promClient == nil {
@@ -194,16 +186,15 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 
 	metrics, err := s.promClient.QueryRange(ctx, query, start, end, step)
 	if err != nil {
-		log.Printf("ERROR querying Prometheus: %v", err)
+		s.log().ErrorContext(ctx, "Failed to query metrics", "metric", req.Metric, "error", err)
 		http.Error(w, fmt.Sprintf("failed to query metrics: %v", err), http.StatusInternalServerError)
 		return
 	}
 	s.log().DebugContext(ctx, "QueryRange returned", "results", len(metrics))
 
-	// The sample below reaches into the first result's nested maps, so the
-	// whole block is skipped rather than gated one record at a time.
-	if len(metrics) > 0 && s.log().Enabled(ctx, slog.LevelDebug) {
-		s.logSampleMetric(ctx, metrics[0])
+	if len(metrics) > 0 {
+		// Carries the labels and values too.
+		s.log().DebugContext(ctx, "first raw metric", "metric", metrics[0])
 	}
 
 	seriesData := convertToTimeSeries(metrics, s.logger)
@@ -218,25 +209,6 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, seriesData)
-}
-
-// logSampleMetric traces one raw Prometheus result; check debug logging is on first.
-func (s *Server) logSampleMetric(ctx context.Context, metric interface{}) {
-	metricMap, ok := metric.(map[string]interface{})
-	if !ok {
-		return
-	}
-
-	s.log().DebugContext(ctx, "first raw metric", "metric", metricMap)
-	if labels, ok := metricMap["metric"].(map[string]interface{}); ok {
-		s.log().DebugContext(ctx, "first metric labels", "labels", labels)
-	}
-	if values, ok := metricMap["values"].([]interface{}); ok {
-		s.log().DebugContext(ctx, "first metric values", "count", len(values))
-		if len(values) > 0 {
-			s.log().DebugContext(ctx, "first value", "value", values[0])
-		}
-	}
 }
 
 // calculateStep determines the appropriate step size based on the duration
@@ -258,7 +230,7 @@ func calculateStep(duration time.Duration) time.Duration {
 }
 
 // convertToTimeSeries converts MetricValue array to time series format; a nil logger discards fallbacks.
-func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSeriesData {
+func convertToTimeSeries(metrics []any, logger *slog.Logger) []TimeSeriesData {
 	logger = logging.OrDiscard(logger)
 	ctx := context.Background()
 
@@ -267,18 +239,18 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 
 	for _, m := range metrics {
 		// Type assert to map
-		metricMap, ok := m.(map[string]interface{})
+		metricMap, ok := m.(map[string]any)
 		if !ok {
 			logger.DebugContext(ctx, "metric is not a map", "type", fmt.Sprintf("%T", m))
 			continue
 		}
 
-		// Extract metric labels - handle both map[string]string and map[string]interface{}
+		// Extract metric labels - handle both map[string]string and map[string]any
 		var labelMap map[string]string
 		var metricName string
 
 		// prometheus.go's QueryRange yields map[string]string; JSON-decoded
-		// payloads yield map[string]interface{}.
+		// payloads yield map[string]any.
 		labelMap = make(map[string]string)
 		switch labels := metricMap["metric"].(type) {
 		case map[string]string:
@@ -289,7 +261,7 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 					labelMap[k] = v
 				}
 			}
-		case map[string]interface{}:
+		case map[string]any:
 			for k, v := range labels {
 				str, ok := v.(string)
 				if !ok {
@@ -312,22 +284,22 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 			series = &TimeSeriesData{
 				Metric: metricName,
 				Labels: labelMap,
-				Values: [][]interface{}{},
+				Values: [][]any{},
 			}
 			seriesMap[labelStr] = series
 		}
 
-		// Extract values array - FIX: Try [][]interface{} first since prometheus.go returns that type
+		// Extract values array - FIX: Try [][]any first since prometheus.go returns that type
 		switch values := metricMap["values"].(type) {
-		case [][]interface{}:
-			// Direct assignment - values is already [][]interface{}
-			logger.DebugContext(ctx, "values are [][]interface{}", "count", len(values))
+		case [][]any:
+			// Direct assignment - values is already [][]any
+			logger.DebugContext(ctx, "values are [][]any", "count", len(values))
 			series.Values = append(series.Values, values...)
-		case []interface{}:
-			// Fallback for JSON-unmarshaled data where nested arrays become []interface{}
-			logger.DebugContext(ctx, "values are []interface{}", "count", len(values))
+		case []any:
+			// Fallback for JSON-unmarshaled data where nested arrays become []any
+			logger.DebugContext(ctx, "values are []any", "count", len(values))
 			for _, v := range values {
-				if valPair, ok := v.([]interface{}); ok && len(valPair) == 2 {
+				if valPair, ok := v.([]any); ok && len(valPair) == 2 {
 					series.Values = append(series.Values, valPair)
 				} else {
 					logger.DebugContext(ctx, "value is not a timestamp/value pair",
@@ -335,7 +307,7 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 				}
 			}
 		default:
-			value, ok := metricMap["value"].([]interface{})
+			value, ok := metricMap["value"].([]any)
 			switch {
 			case ok && len(value) == 2:
 				// Single value for instant queries
@@ -358,7 +330,7 @@ func convertToTimeSeries(metrics []interface{}, logger *slog.Logger) []TimeSerie
 }
 
 // getKeys returns the keys of a map for debugging
-func getKeys(m map[string]interface{}) []string {
+func getKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)

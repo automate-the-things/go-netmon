@@ -1,6 +1,6 @@
 # Using the web UI
 
-> **Status: NORMATIVE** · Scope: the web UI's pages · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the web UI's pages · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The web UI has no login. Keep its port on a trusted network. See
@@ -70,11 +70,16 @@ triggered alarms.
 
 - For SNMPv3, give the username, the authentication protocol (SHA or MD5) and
   the privacy protocol (AES or DES), with their passwords. When you edit a
-  device, a blank password keeps the stored one.
+  device, a blank community string or password keeps the stored one. To change the
+  address or the port, enter the community string or passwords again.
+- A FIPS build refuses SNMPv1, SNMPv2c, SHA, MD5 and DES. The form does not offer
+  the protocols it permits for authentication, so add such a device with the CLI. See
+  [managing devices](../devices/user.md#add-a-device).
 - Turn **Polled** off to keep a device without polling it.
 - The form has no poll interval field. An interval set through the API is
   cleared when you save the device in the form.
-- After you rename a device, the poller can go on polling the old name until it
+- When you rename a device, the poller stops polling the old name. If the poller
+  cannot be reached at that moment, it can go on polling the old name until it
   restarts.
 - A device is deleted only when the poller confirms it has stopped polling it.
   If that fails, nothing is deleted. Try again when the poller is reachable.

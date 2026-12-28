@@ -1,6 +1,6 @@
 # SNMP polling engineering
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The poller (`cmd/go-netmon`, `internal/poller`, `internal/snmp`) polls each
@@ -21,7 +21,7 @@ registered device over SNMPv1, v2c or v3. Devices come from its
   poll still running then is discarded.
 - Updating a device builds its new worker before the old one is removed. When that
   fails, or the request was canceled, the old device stays polled.
-- Credentials are sealed in memory and opened only to build a request.
+- Credentials are sealed in memory and opened only while a request runs.
 
 ## What a poll collects
 
@@ -35,11 +35,14 @@ Built-in profiles (`internal/mib/profiles/builtin.go`): `default`, `cisco-ios`,
 `cisco-ios-with-tables`, `cisco-nexus`, `juniper-mx`, `arista-eos`,
 `generic-router`, `generic-switch`, `interfaces-only`. These are not the MIB
 profiles of the web UI. An unknown name fails the device's registration when
-`modules` is empty.
+`modules` is empty. For a device in the configuration file, the poller does not
+start.
 
 - Scalars are read with GET, 25 at a time. A `tooBig` answer halves the batch.
+  Any other error status loses the batch. On SNMPv1 one missing object is enough.
 - Tables and columns are walked with GETBULK, or GETNEXT on SNMPv1.
-- The rows of a failed walk are dropped.
+- The rows of a failed walk are dropped. A walk ended by an SNMP error status is
+  not seen as failed: its rows are kept and the poll succeeds.
 - One failed operation does not stop the cycle. The poll reports the first error,
   and what was collected is exported.
 - A module that fails to load is counted in
@@ -53,13 +56,16 @@ profiles of the web UI. An unknown name fails the device's registration when
 | Failed | An operation failed, but the device answered something |
 | Unreachable | The device answered nothing in the whole cycle. Also a failed poll |
 
-An answer is any SNMP response, including an error status, `tooBig`, or some rows of
-a walk that later failed. A timeout or a refused connection is not an answer
-(`internal/snmp/reachable.go`). An SNMP client that cannot be built counts as no answer.
+An answer is any SNMP response, including an error status, `tooBig` (also when a smaller
+GET sent after it failed), or some rows of a walk that later failed. A timeout, a refused
+connection, and a host or network that cannot be reached (`no route to host`, `network is
+unreachable`, `host is down`) are not an answer (`internal/snmp/reachable.go`). An SNMP
+client that cannot be built counts as no answer. Any other socket error during a request
+and a failure to open the credentials for a request are counted as an answer.
 
 ### Abandoning a silent device
 
-A cycle is abandoned when all of these hold (`internal/poller/reachability.go:16`):
+A cycle is abandoned when all of these hold (`internal/poller/reachability.go:64`):
 
 - nothing has answered in this cycle;
 - 3 operations in a row went unanswered;
@@ -114,9 +120,10 @@ gonetmon_device_unreachable == 1
 |---|---|---|---|
 | SNMPv1 | `1` | `community` | refused |
 | SNMPv2c | `2c` | `community` | refused |
-| SNMPv3 | `3` | `username` | accepted |
+| SNMPv3 | `3` | `username` | accepted, but `authPriv` fails at the first request |
 
-A refused device is never polled; see [FIPS 140-3](../fips/engineering.md).
+A refused device is never polled, and a refused device in the configuration file
+stops the poller from starting. See [FIPS 140-3](../fips/engineering.md).
 
 The transport is UDP, port 161 unless the address carries one.
 
@@ -140,13 +147,14 @@ Names are case-insensitive. Empty or `NONE` turns the protocol off.
 
 ## Configuration
 
-Precedence is flags, then environment, then file, then defaults. A key's
-environment variable is `NETMON_` plus the key in upper case with `.` as `_`.
+These keys are set in the configuration file only. No flag or environment
+variable sets them. The address keys that have both are in
+[deployment](../deployment/api.md#6-configuring-bind-and-target-addresses).
 
 | Key | Default | Meaning |
 |---|---|---|
 | `global.default_poll_interval` | `60` | Seconds, for a device with no interval of its own |
-| `global.snmp_timeout` | `10s` | Wait for one attempt |
+| `global.snmp_timeout` | `10` | Seconds to wait for one attempt |
 | `global.snmp_retries` | `3` | Retries after the first attempt. `0` becomes `3` |
 | `global.max_workers` | `10` | Validated, but not used |
 
@@ -156,9 +164,10 @@ Device keys: `name`, `address`, `snmp_version`, `community`, `username`,
 `module_filters`. `enabled` has no default: a file entry without it is not polled.
 
 A filter has `include_oids`, `exclude_oids`, `include_names`, `exclude_names` and
-`max_oids`.
+`max_oids`. The patterns are regular expressions, and an exclude wins over an
+include. A pattern that does not compile is ignored without a message.
 
-One operation against a silent device costs `snmp_timeout x (snmp_retries + 1)`.
+One request to a silent device costs `snmp_timeout x (snmp_retries + 1)`.
 See [the timeout budget](../web-ui/engineering.md#timeout-budget).
 
 ## Errors

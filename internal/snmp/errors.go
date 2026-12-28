@@ -1,10 +1,14 @@
 package snmp
 
 import (
+	"errors"
 	"strconv"
 
 	"github.com/gosnmp/gosnmp"
 )
+
+// ErrNilDevice reports a client requested for no device.
+var ErrNilDevice = errors.New("device cannot be nil")
 
 // CredentialError reports a device credential that could not be sealed, or
 // could not be opened for a request. It never carries the credential.
@@ -36,7 +40,10 @@ func (e *NoOIDsError) Error() string {
 // GetError reports a transport-level failure performing an SNMP GET.
 type GetError struct {
 	Count int
-	Err   error
+	// Answered reports that the agent answered an earlier request of the same
+	// GET, with tooBig, before this one failed.
+	Answered bool
+	Err      error
 }
 
 func (e *GetError) Error() string {

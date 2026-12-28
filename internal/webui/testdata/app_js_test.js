@@ -304,6 +304,106 @@ test('the import plan names a redacted change by its mark, without a value', () 
     assert.strictEqual(app.describeImportPlan(report), '1 device changed.');
 });
 
+// neededFor asks what max_oids the object picker raises the cap to for one
+// object. A row is [oid, kind, reason, table_oid], in the server's order.
+function neededFor(rows, oid) {
+    const app = loadWithElement(null);
+    const objects = rows.map(([id, kind, reason, table]) =>
+        ({ oid: id, kind, reason, table_oid: table, polled: reason === 'polled' }));
+    app.objectPicker = { plan: { objects }, index: new Map(objects.map(o => [o.oid, o])) };
+    return app.maxOidsNeededFor(app.objectPicker.index.get(oid));
+}
+
+test('raising the cap past a dropped table counts the table once', () => {
+    const capped = 'capped-by-max-oids';
+    const plan = [
+        ['1.1', 'scalar', 'polled'],
+        ['1.2', 'table', capped],
+        ['1.2.1', 'entry', capped],
+        ['1.2.1.1', 'column', 'not-accessible', '1.2'],
+        ['1.2.1.2', 'column', capped, '1.2'],
+        ['1.2.1.3', 'column', capped, '1.2'],
+        ['1.3', 'scalar', capped],
+    ];
+    assert.strictEqual(neededFor(plan, '1.2'), 2);
+    // The walk of the table returns the column, so the table is enough.
+    assert.strictEqual(neededFor(plan, '1.2.1.3'), 2);
+    assert.strictEqual(neededFor(plan, '1.3'), 3);
+});
+
+test('raising the cap counts a column that is polled on its own', () => {
+    const capped = 'capped-by-max-oids';
+    const plan = [
+        ['1.2', 'table', 'excluded-by-filter'],
+        ['1.2.1', 'entry', 'covered-by-table-walk'],
+        ['1.2.1.1', 'column', 'polled', '1.2'],
+        ['1.2.1.2', 'column', capped, '1.2'],
+        ['1.4.1.1', 'column', capped, '1.4'],
+        ['1.5', 'scalar', capped],
+    ];
+    assert.strictEqual(neededFor(plan, '1.2.1.2'), 2);
+    assert.strictEqual(neededFor(plan, '1.5'), 4);
+});
+
+// cappedTablePicker is the object picker on a plan whose cap of 1 is spent by a
+// scalar, which drops the table after it, its row node and its column.
+function cappedTablePicker() {
+    const app = loadWithElement(null);
+    const capped = 'capped-by-max-oids';
+    const objects = [
+        { oid: '1.1', name: 'sysThing', kind: 'scalar', reason: 'polled', polled: true },
+        { oid: '1.2', name: 'fooTable', kind: 'table', reason: capped, polled: false },
+        { oid: '1.2.1', name: 'fooEntry', kind: 'entry', reason: capped, polled: false },
+        { oid: '1.2.1.1', name: 'fooValue', kind: 'column', reason: capped, table_oid: '1.2', polled: false },
+    ];
+    app.objectPicker = {
+        plan: { objects },
+        index: new Map(objects.map(o => [o.oid, o])),
+        intents: new Map(),
+        expanded: null,
+        draft: {
+            enabled: true, max_oids: 1,
+            include_names: [], exclude_names: [], include_oids: [], exclude_oids: [],
+        },
+    };
+    app.descriptionTriggerHtml = () => '';
+    app.repaintObjectPickerList = () => {};
+    app.buildObjectGroups();
+    return app;
+}
+
+test('a capped row node is read-only and names its table as the control', () => {
+    const app = cappedTablePicker();
+    const { index } = app.objectPicker;
+    const table = index.get('1.2');
+    const row = app.renderObjectPickerRow(index.get('1.2.1'), table);
+
+    assert.ok(!row.includes('type="checkbox"'), row);
+    assert.ok(!row.includes('data-object-oid'), row);
+    assert.ok(row.includes('capped-by-max-oids'), row);
+    assert.ok(row.includes('Tick fooTable to raise the cap'), row);
+
+    // The table and its column stay operable, and only they and the scalar count as configurable.
+    assert.ok(app.renderObjectPickerRow(table).includes('data-object-oid="1.2"'));
+    assert.ok(app.renderObjectPickerRow(index.get('1.2.1.1'), table).includes('data-object-oid="1.2.1.1"'));
+    assert.strictEqual(app.objectPickerTotals().configurable, 3);
+});
+
+test('ticking a capped table selects it, raises the cap and updates its row node', () => {
+    const app = cappedTablePicker();
+    const { index, draft, intents } = app.objectPicker;
+    const table = index.get('1.2');
+    app.toggleObjectSelection('1.2', true);
+
+    assert.strictEqual(draft.max_oids, 2);
+    assert.strictEqual(app.objectChecked(table), true);
+    assert.deepStrictEqual([...intents.keys()], ['1.2']);
+
+    const row = app.renderObjectPickerRow(index.get('1.2.1'), table);
+    assert.ok(!row.includes('type="checkbox"'), row);
+    assert.ok(row.includes('fooTable is ticked, so its walk returns this row once saved'), row);
+});
+
 (async () => {
     let failed = 0;
     for (const { name, fn } of tests) {

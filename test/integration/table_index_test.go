@@ -51,12 +51,7 @@ func loadPipelineMIBs(t *testing.T, storagePath string) *storage.Storage {
 		t.Fatalf("Failed to load MIBs: %v", err)
 	}
 
-	mibStorage, ok := mibLoader.GetStorage().(*storage.Storage)
-	if !ok {
-		t.Fatal("Failed to get MIB storage")
-	}
-
-	return mibStorage
+	return mibLoader.GetStorage()
 }
 
 // TestTableIndexExtraction tests that the generic table index extraction works for real MIBs

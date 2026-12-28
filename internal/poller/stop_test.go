@@ -32,7 +32,7 @@ func TestStopClosesTheResultsWhenAConnectionFailsToClose(t *testing.T) {
 		if open {
 			t.Error("Stop left a result behind, want a closed channel")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(eventLimit):
 		t.Error("Stop left the results channel open")
 	}
 }

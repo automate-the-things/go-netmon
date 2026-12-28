@@ -118,14 +118,9 @@ func (c *Client) send(req *http.Request, method, path string, out any) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Bound the error body: a misrouted request can return a whole HTML page.
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return &APIError{
-			StatusCode: resp.StatusCode,
-			Method:     method,
-			Path:       path,
-			Body:       strings.TrimSpace(string(snippet)),
-		}
+		// The status is the error; a body that cannot be read only costs detail.
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return newAPIError(resp.StatusCode, method, path, snippet)
 	}
 
 	if out == nil || resp.StatusCode == http.StatusNoContent {

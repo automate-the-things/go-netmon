@@ -3,12 +3,10 @@ package api
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/http"
 	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
-	mibStorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
 
@@ -66,42 +64,16 @@ type PollerMIBConfig struct {
 	OIDs    []string `json:"oids,omitempty"`
 }
 
-// DeviceConfig represents a device with its MIBs for legacy compatibility
-type DeviceConfig struct {
-	ID          int64       `json:"id"`
-	Name        string      `json:"name"`
-	Address     string      `json:"address"`
-	SNMPVersion string      `json:"snmp_version"`
-	Community   string      `json:"community,omitempty"`
-	Port        int         `json:"port"`
-	MIBs        []MIBConfig `json:"mibs"`
-}
-
-// MIBConfig represents a MIB with its pollable objects
-type MIBConfig struct {
-	ID      int64       `json:"id"`
-	Name    string      `json:"name"`
-	Objects []MIBObject `json:"objects"`
-}
-
-// MIBObjectConfig represents a pollable MIB object
-type MIBObjectConfig struct {
-	Name     string `json:"name"`
-	OID      string `json:"oid"`
-	Type     string `json:"type"`
-	Pollable bool   `json:"pollable"`
-}
-
 // handleGetPollerConfig returns the complete poller configuration
 func (s *Server) handleGetPollerConfig(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	log.Println("Poller requesting configuration...")
+	s.log().DebugContext(ctx, "Poller requested its configuration")
 
 	// Get all devices from storage
 	devices, err := s.storage.ListDevices(ctx)
 	if err != nil {
-		log.Printf("Error listing devices: %v", err)
+		s.log().ErrorContext(ctx, "Failed to list devices", "error", err)
 		http.Error(w, fmt.Sprintf("failed to list devices: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -117,7 +89,7 @@ func (s *Server) handleGetPollerConfig(w http.ResponseWriter, r *http.Request) {
 	for _, device := range devices {
 		deviceConfig, buildErr := s.buildPollerDeviceConfig(ctx, &device)
 		if buildErr != nil {
-			log.Printf("Warning: failed to build config for device %s (ID: %d): %v", device.Name, device.ID, buildErr)
+			s.log().WarnContext(ctx, "Failed to build poller configuration for device", "device", device.Name, "id", device.ID, "error", buildErr)
 			continue
 		}
 		response.Devices = append(response.Devices, *deviceConfig)
@@ -126,7 +98,7 @@ func (s *Server) handleGetPollerConfig(w http.ResponseWriter, r *http.Request) {
 	// Get all MIBs from storage
 	mibs, err := s.storage.ListMIBs(ctx)
 	if err != nil {
-		log.Printf("Warning: failed to list MIBs: %v", err)
+		s.log().WarnContext(ctx, "Failed to list MIBs", "error", err)
 	} else {
 		for _, mib := range mibs {
 			mibConfig := PollerMIBConfig{
@@ -138,8 +110,8 @@ func (s *Server) handleGetPollerConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	log.Printf("Serving poller configuration: %d devices, %d MIB modules (version: %d)",
-		len(response.Devices), len(response.MIBModules), response.Version)
+	s.log().DebugContext(ctx, "Serving poller configuration",
+		"devices", len(response.Devices), "modules", len(response.MIBModules), "version", response.Version)
 
 	respondJSON(w, http.StatusOK, response)
 }
@@ -157,9 +129,8 @@ func (s *Server) buildPollerDeviceConfig(ctx context.Context, device *storage.De
 		return nil, fmt.Errorf("failed to get device profiles: %w", err)
 	}
 
-	// Determine profile name
-	// If device has directly assigned MIBs (not via profile), use empty profile
-	// Otherwise use the first assigned profile name
+	// The first profile's name is sent whenever the device has any profile, even
+	// when MIBs are also assigned to it directly.
 	profileName := ""
 	if len(profiles) > 0 {
 		profileName = profiles[0].Name
@@ -193,36 +164,6 @@ func (s *Server) buildPollerDeviceConfig(ctx context.Context, device *storage.De
 		Modules:       selection.Modules,
 		ModuleFilters: selection.Filters,
 		Tags:          tags,
-	}, nil
-}
-
-// buildMIBConfig constructs the MIB configuration with pollable objects
-func (s *Server) buildMIBConfig(ctx context.Context, mib *storage.MIB) (*MIBConfig, error) {
-	// Get the MIB storage to access OID metadata
-	mibStorageInterface := s.mibLoader.GetStorage()
-	mibStore, ok := mibStorageInterface.(*mibStorage.Storage)
-	if !ok || mibStore == nil {
-		return nil, fmt.Errorf("failed to get MIB storage")
-	}
-
-	// Get this module's pollable OIDs. The store answers per module, so this
-	// does not deserialize every OID of every other MIB.
-	oids, err := mibStore.GetPollableOIDs(mib.Name)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list OIDs: %w", err)
-	}
-
-	objects := make([]MIBObject, 0, len(oids))
-	for _, oid := range oids {
-		object := newMIBObject(oid)
-		object.Pollable = true // Already filtered for pollable
-		objects = append(objects, object)
-	}
-
-	return &MIBConfig{
-		ID:      mib.ID,
-		Name:    mib.Name,
-		Objects: objects,
 	}, nil
 }
 

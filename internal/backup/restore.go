@@ -295,6 +295,15 @@ func (s *Service) takeSafetyBackup(ctx context.Context, plan *restorePlan, opts 
 
 		allowNoFiles: true,
 	})
+	// The safety backup is complete, and the restore starts the stack at its end.
+	var notRestarted *NotRestartedError
+	if errors.As(err, &notRestarted) {
+		return notRestarted.Dir, nil
+	}
+	var unverified *RestartUnverifiedError
+	if errors.As(err, &unverified) {
+		return unverified.Dir, nil
+	}
 	if err != nil {
 		return "", &SafetyBackupError{Err: err}
 	}
@@ -312,13 +321,13 @@ const (
 // applyRestore performs the destructive work, with the stack stopped. With an
 // error it also reports the state it left behind.
 func (s *Service) applyRestore(ctx context.Context, plan *restorePlan) (string, error) {
-	running, err := s.cfg.Docker.RunningServices(ctx)
+	active, _, err := s.cfg.Docker.ActiveServices(ctx)
 	if err != nil {
 		return stateUntouched, err
 	}
-	if len(running) > 0 {
-		s.info("stopping services: %s", strings.Join(running, ", "))
-		if err := s.cfg.Docker.StopServices(ctx, running); err != nil {
+	if len(active) > 0 {
+		s.info("stopping services: %s", strings.Join(active, ", "))
+		if err := s.cfg.Docker.StopServices(ctx, active); err != nil {
 			return stateStopping, err
 		}
 	}

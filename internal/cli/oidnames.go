@@ -3,18 +3,20 @@ package cli
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
+	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/promname"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 	"github.com/jeremyhahn/go-netmon/pkg/client"
 )
 
 // instanceOIDFromLabels returns a series' instance OID from its oid label, else decodes the metric name.
 func instanceOIDFromLabels(labels map[string]string) string {
-	if oid := normalizeOID(labels[promname.OIDLabel]); oid != "" {
+	if oid := snmpoid.TrimOID(strings.TrimSpace(labels[promname.OIDLabel])); oid != "" {
 		return oid
 	}
 	return oidFromMetricName(labels[seriesNameLabel])
@@ -70,7 +72,7 @@ func newOIDIndex(objects []client.MIBObject) *oidIndex {
 		indexColumns: make(map[string][]string),
 	}
 	for _, obj := range objects {
-		key := normalizeOID(obj.OID)
+		key := snmpoid.TrimOID(strings.TrimSpace(obj.OID))
 		if key == "" {
 			continue
 		}
@@ -95,7 +97,7 @@ func (ix *oidIndex) rowIndexColumns(obj client.MIBObject) []string {
 	if !obj.IsColumn {
 		return nil
 	}
-	return ix.indexColumns[parentOID(normalizeOID(obj.OID))]
+	return ix.indexColumns[parentOID(snmpoid.TrimOID(strings.TrimSpace(obj.OID)))]
 }
 
 // parentOID drops an OID's last sub-identifier, or returns "" when there is
@@ -110,7 +112,7 @@ func parentOID(oid string) string {
 
 // lookup returns the object whose OID is the longest whole-sub-identifier prefix of oid, and the leftover instance.
 func (ix *oidIndex) lookup(oid string) (client.MIBObject, string, bool) {
-	normalized := normalizeOID(oid)
+	normalized := snmpoid.TrimOID(strings.TrimSpace(oid))
 	if normalized == "" {
 		return client.MIBObject{}, "", false
 	}
@@ -216,12 +218,6 @@ func objectMetadata(obj client.MIBObject) *mib.OIDMetadata {
 	}
 }
 
-// normalizeOID drops the leading dot SNMP OIDs are often written with so that
-// index keys and lookups agree whichever form their source used.
-func normalizeOID(oid string) string {
-	return strings.TrimPrefix(strings.TrimSpace(oid), ".")
-}
-
 // maxInt64Float bounds the values that can be converted to an int64. Anything
 // larger is beyond both int64 and a Counter64, so it cannot be an SNMP value.
 const maxInt64Float = 9.2e18
@@ -234,72 +230,189 @@ func formatSeriesValue(meta *mib.OIDMetadata, value float64) string {
 	return mib.FormatValueWithUnits(meta, int64(value))
 }
 
+// The wait before a MIB that failed twice or more is asked for again: it starts
+// at mibRetryWait and doubles up to maxMIBRetryWait.
+const (
+	mibRetryWait    = 5 * time.Second
+	maxMIBRetryWait = time.Minute
+)
+
 // mibFetchConcurrency bounds concurrent MIB module fetches.
 const mibFetchConcurrency = 6
 
-// deviceOIDIndex returns a device's OID index; single goroutine only. A complete
-// index is cached for the process, a partial one is fetched again next time.
-func (e *Env) deviceOIDIndex(ctx context.Context, api *client.Client, deviceID int64) *oidIndex {
+// deviceModules holds the MIBs fetched for one device, keyed by MIB ID.
+type deviceModules struct {
+	// mu is held while the device's MIBs are fetched, so that two frames of one
+	// device do not ask for the same MIB. Other devices do not wait for it.
+	mu      sync.Mutex
+	objects map[int64][]client.MIBObject
+	retries map[int64]mibRetry
+}
+
+// mibRetry says when a MIB that failed is asked for again.
+type mibRetry struct {
+	wait time.Duration
+	at   time.Time
+}
+
+// after returns the retry that follows one more failure at now. The first
+// failure is tried again on the next frame, later ones after a growing wait.
+func (r mibRetry) after(now time.Time, failedBefore bool) mibRetry {
+	if !failedBefore {
+		return mibRetry{at: now}
+	}
+	wait := min(max(2*r.wait, mibRetryWait), maxMIBRetryWait)
+	return mibRetry{wait: wait, at: now.Add(wait)}
+}
+
+// now reads the clock the retries of a failed MIB are timed with.
+func (e *Env) now() time.Time {
+	if e.clock != nil {
+		return e.clock()
+	}
+	return time.Now()
+}
+
+// cachedOIDIndex returns a device's complete index, or nil and the MIBs fetched so far.
+func (e *Env) cachedOIDIndex(deviceID int64) (*oidIndex, *deviceModules) {
+	e.oidMu.Lock()
+	defer e.oidMu.Unlock()
+
 	if ix, ok := e.oidIndexes[deviceID]; ok {
+		return ix, nil
+	}
+	modules, ok := e.oidModules[deviceID]
+	if !ok {
+		modules = &deviceModules{
+			objects: make(map[int64][]client.MIBObject),
+			retries: make(map[int64]mibRetry),
+		}
+		if e.oidModules == nil {
+			e.oidModules = make(map[int64]*deviceModules)
+		}
+		e.oidModules[deviceID] = modules
+	}
+	return nil, modules
+}
+
+// deviceOIDIndex returns a device's OID index. A complete index is cached for the
+// process; for a partial one only the MIBs that are missing are fetched next time.
+func (e *Env) deviceOIDIndex(ctx context.Context, api *client.Client, deviceID int64) *oidIndex {
+	ix, modules := e.cachedOIDIndex(deviceID)
+	if ix != nil {
 		return ix
 	}
 
-	objects, complete := fetchDeviceMIBObjects(ctx, api, deviceID)
-	ix := newOIDIndex(objects)
+	modules.mu.Lock()
+	defer modules.mu.Unlock()
+	// Another frame may have completed the index while this one waited.
+	if ix, _ = e.cachedOIDIndex(deviceID); ix != nil {
+		return ix
+	}
+
+	objects, complete := modules.fetch(ctx, api, deviceID, e.now)
+	ix = newOIDIndex(objects)
 	if !complete {
 		return ix
 	}
+
+	e.oidMu.Lock()
+	defer e.oidMu.Unlock()
 	if e.oidIndexes == nil {
 		e.oidIndexes = make(map[int64]*oidIndex)
 	}
 	e.oidIndexes[deviceID] = ix
+	delete(e.oidModules, deviceID)
 	return ix
 }
 
-// fetchDeviceMIBObjects collects the objects of every MIB a device polls, skipping
-// modules that fail to load. It reports whether every fetch succeeded.
-func fetchDeviceMIBObjects(
+// fetch collects the objects of every MIB the device polls, in the order of the
+// device's list, asking only for those it does not hold and that are due. It
+// skips modules that fail to load and reports whether it has every one. The
+// caller holds d.mu.
+func (d *deviceModules) fetch(
 	ctx context.Context,
 	api *client.Client,
 	deviceID int64,
+	now func() time.Time,
 ) ([]client.MIBObject, bool) {
 	mibs, err := api.DeviceMIBs(ctx, deviceID)
 	if err != nil || mibs == nil {
 		return nil, false
 	}
 
-	// Each fetch owns one slot, so the results need no locking and stay in
-	// module order, which keeps the index deterministic between runs.
-	perModule := make([][]client.MIBObject, len(mibs.AllMIBs))
+	d.load(ctx, api, d.due(mibs.AllMIBs, now()), now)
+
+	var objects []client.MIBObject
+	complete := true
+	for _, m := range mibs.AllMIBs {
+		module, ok := d.objects[m.ID]
+		if !ok {
+			complete = false
+			continue
+		}
+		objects = append(objects, module...)
+	}
+	return objects, complete
+}
+
+// due returns the IDs of the MIBs to ask for now, each one once.
+func (d *deviceModules) due(mibs []client.AssignedMIB, now time.Time) []int64 {
+	var ids []int64
+	for _, m := range mibs {
+		if _, ok := d.objects[m.ID]; ok || slices.Contains(ids, m.ID) {
+			continue
+		}
+		if now.Before(d.retries[m.ID].at) {
+			continue
+		}
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+// load fetches the MIBs with the given IDs and records each result.
+func (d *deviceModules) load(
+	ctx context.Context,
+	api *client.Client,
+	ids []int64,
+	now func() time.Time,
+) {
+	// Each fetch owns one element, so the results need no locking.
+	type result struct {
+		detail *client.MIBDetail
+		asked  bool
+	}
+	results := make([]result, len(ids))
 	slots := make(chan struct{}, mibFetchConcurrency)
 	var wg sync.WaitGroup
-	var failed atomic.Bool
 
-	for i, m := range mibs.AllMIBs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-
+	for i, id := range ids {
+		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 
-			detail, detailErr := api.GetMIB(ctx, m.ID)
-			if detailErr != nil {
-				failed.Store(true)
+			// The frame's time ran out before this MIB had its turn. That says
+			// nothing about the MIB, so it does not have to wait.
+			if ctx.Err() != nil {
 				return
 			}
-			perModule[i] = detail.Objects
-		}()
+			results[i].asked = true
+			if detail, err := api.GetMIB(ctx, id); err == nil {
+				results[i].detail = detail
+			}
+		})
 	}
 	wg.Wait()
 
-	total := 0
-	for _, objects := range perModule {
-		total += len(objects)
+	for i, id := range ids {
+		switch r := results[i]; {
+		case r.detail != nil:
+			d.objects[id] = r.detail.Objects
+			delete(d.retries, id)
+		case r.asked:
+			retry, failedBefore := d.retries[id]
+			d.retries[id] = retry.after(now(), failedBefore)
+		}
 	}
-	objects := make([]client.MIBObject, 0, total)
-	for _, module := range perModule {
-		objects = append(objects, module...)
-	}
-	return objects, !failed.Load()
 }

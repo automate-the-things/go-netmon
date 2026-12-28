@@ -1,6 +1,6 @@
 # Deployment — architecture
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## 1. Scope
@@ -17,7 +17,7 @@ go-netmon. [README.md](../../README.md) covers it.
 The appliance runs three services: `go-netmon` (the poller), `go-netmon-webui`
 and `prometheus`.
 
-A Prometheus remote-write endpoint is required. go-netmon does not start
+A Prometheus remote-write endpoint is required. The poller does not start
 without one: `Config.Validate` in
 [`internal/config/types.go`](../../internal/config/types.go) rejects an empty
 `prometheus.remote_write_url`.
@@ -39,8 +39,9 @@ database, and removing it deletes the monitoring history.
 | Deployment configuration | YAML | `/etc/go-netmon/` |
 
 Devices added through the web UI are not in `config.yaml`. They live in the web
-UI's store and the poller pulls them at startup. Migrating a deployment means
-moving that store, not copying a configuration file.
+UI's store. The poller pulls them when it starts, and the web UI registers them
+with the poller when it starts. Migrating a deployment means moving that store,
+not copying a configuration file.
 
 ## 4. Components and process boundaries
 

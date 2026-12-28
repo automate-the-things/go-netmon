@@ -161,9 +161,8 @@ func TestATruncatedWalkSaysHowToSeeMore(t *testing.T) {
 // TestWalkLimitErrorReads pins the sentinel's own message, since it can reach a
 // log even though the walk that raised it succeeds.
 func TestWalkLimitErrorReads(t *testing.T) {
-	err := &WalkLimitError{Limit: 500}
-	if !strings.Contains(err.Error(), "500") {
-		t.Errorf("the error does not name the limit: %v", err)
+	if !strings.Contains(errWalkLimitReached.Error(), "limit") {
+		t.Errorf("the error does not say the limit stopped it: %v", errWalkLimitReached)
 	}
 }
 

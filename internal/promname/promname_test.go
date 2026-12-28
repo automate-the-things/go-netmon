@@ -122,38 +122,6 @@ func TestInfoMetricName(t *testing.T) {
 	}
 }
 
-func TestRawOIDMetricName(t *testing.T) {
-	tests := []struct {
-		name     string
-		instance string
-		want     string
-	}{
-		{
-			name:     "the leading dot the poller carries becomes a second underscore",
-			instance: ".1.3.6.1.4.1.9.9.999.1.1",
-			want:     "snmp__1_3_6_1_4_1_9_9_999_1_1",
-		},
-		{
-			name:     "an OID written without a leading dot",
-			instance: "1.3.6.1.4.1.9.9.999.1.1",
-			want:     "snmp_1_3_6_1_4_1_9_9_999_1_1",
-		},
-		{
-			name:     "no OID at all still yields a legal name",
-			instance: "",
-			want:     "snmp_",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := promname.RawOIDMetricName(tt.instance); got != tt.want {
-				t.Errorf("RawOIDMetricName(%q) = %q, want %q", tt.instance, got, tt.want)
-			}
-		})
-	}
-}
-
 func BenchmarkMetricName(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {

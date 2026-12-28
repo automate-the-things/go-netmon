@@ -1,6 +1,6 @@
 # Reading the export counters
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The collector writes samples to Prometheus by remote write. These metrics say
@@ -23,13 +23,14 @@ not have the counter.
 | `superseded` | another sample already holds that point of the series, or a newer one was accepted; only this sample is dropped | One or two for each device edit is normal. For a steady rate, look for overlapping polls |
 | `aged` | the sample waited longer than six flush intervals, or one minute if that is longer | Check `gonetmon_export_consecutive_failures` and the endpoint. If the endpoint is healthy, check for a step in the collector's clock |
 | `depth` | the queue reached its limit with fresh samples | The endpoint is slower than collection |
-| `rejected` | the endpoint refused a request with a status that is not retried | Read the endpoint's answer in the log |
-| `shutdown` | the process stopped with samples in the queue | Normal when the endpoint was down. The log has `DATA LOSS: N sample(s) never reached Prometheus` |
+| `rejected` | the endpoint refused a request with a status that is not retried | Read the status in the log line `Discarding samples the endpoint refused for good`. The endpoint's answer is not logged |
+| `shutdown` | the process stopped with samples in the queue | Normal when the endpoint was down. The log has `DATA LOSS: samples never reached Prometheus`, with the number in `samples` |
 
 ### Batches and samples
 
-`gonetmon_exports_total{status}` counts batches. One batch can take several
-requests. A batch whose samples were all dropped before the send is not counted.
+`gonetmon_exports_total{status}` counts attempts to send a batch. One attempt can
+take several requests, and a batch that is retried counts as `error` at each failed
+attempt. A batch whose samples were all dropped before the send is not counted.
 `gonetmon_export_dropped_samples_total` counts samples. Do not divide one by the
 other.
 
@@ -73,8 +74,8 @@ EXPECT_SHA256=$(sha256sum bin/go-netmon | awk '{print $1}') \
   scripts/measure-export-health.sh edit
 ```
 
-`edit` assigns a MIB to a device, switches the assignment on and off six times,
-and deletes it. **Choose a MIB that the device does not have**: the last step
+`edit` assigns a MIB to a device, switches the assignment six times, on and off
+in turn, and deletes it. **Choose a MIB that the device does not have**: the last step
 deletes the assignment, also one that was there before.
 
 | Variable | Default |

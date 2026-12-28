@@ -6,12 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
+	mibstorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 )
 
 // mockMIBLoader is a mock implementation of MIBLoader for testing
-type mockMIBLoader struct {
-	getParserFunc func() interface{}
-}
+type mockMIBLoader struct{}
 
 func (m *mockMIBLoader) LoadModule(moduleName string) error {
 	return nil
@@ -21,14 +22,11 @@ func (m *mockMIBLoader) LoadModule(moduleName string) error {
 // so "already loaded and current" is not a state it can be in.
 func (m *mockMIBLoader) EnsureModuleCurrent(moduleName string) error { return m.LoadModule(moduleName) }
 
-func (m *mockMIBLoader) GetParser() interface{} {
-	if m.getParserFunc != nil {
-		return m.getParserFunc()
-	}
+func (m *mockMIBLoader) GetParser() *parser.Parser {
 	return nil
 }
 
-func (m *mockMIBLoader) GetStorage() interface{} {
+func (m *mockMIBLoader) GetStorage() *mibstorage.Storage {
 	return nil
 }
 
@@ -120,14 +118,8 @@ func TestHandleImportMIB_LoaderNotAvailable(t *testing.T) {
 func TestHandleImportMIB_ParserNotAvailable(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	mockLoader := &mockMIBLoader{
-		getParserFunc: func() interface{} {
-			return nil // No parser available
-		},
-	}
-
 	server := &Server{
-		mibLoader:      mockLoader,
+		mibLoader:      &mockMIBLoader{}, // No parser available
 		mibStoragePath: tmpDir,
 	}
 
@@ -143,34 +135,5 @@ func TestHandleImportMIB_ParserNotAvailable(t *testing.T) {
 
 	if !bytes.Contains(w.Body.Bytes(), []byte("MIB parser not available")) {
 		t.Errorf("Expected error message about parser not available, got: %s", w.Body.String())
-	}
-}
-
-func TestHandleImportMIB_ParserTypeAssertionFailed(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	mockLoader := &mockMIBLoader{
-		getParserFunc: func() interface{} {
-			return "not a parser" // Wrong type
-		},
-	}
-
-	server := &Server{
-		mibLoader:      mockLoader,
-		mibStoragePath: tmpDir,
-	}
-
-	mibContent := []byte("TEST-MIB DEFINITIONS ::= BEGIN\nEND")
-	req := createMIBUploadRequest(t, "TEST-MIB.my", mibContent)
-
-	w := httptest.NewRecorder()
-	server.handleImportMIB(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("Status code = %v, want %v for type assertion failure", w.Code, http.StatusInternalServerError)
-	}
-
-	if !bytes.Contains(w.Body.Bytes(), []byte("MIB parser type assertion failed")) {
-		t.Errorf("Expected error message about type assertion, got: %s", w.Body.String())
 	}
 }

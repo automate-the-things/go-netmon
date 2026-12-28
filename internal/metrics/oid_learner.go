@@ -1,13 +1,15 @@
 package metrics
 
 import (
-	"log"
+	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // OIDLearner discovers table structures from SNMP responses
@@ -89,7 +91,7 @@ func (l *OIDLearner) LearnFromResponses(oids []string) {
 // analyzeOID extracts patterns from a single OID
 func (l *OIDLearner) analyzeOID(oid string) {
 	// Normalize OID
-	oid = strings.TrimPrefix(oid, ".")
+	oid = snmpoid.TrimOID(oid)
 	parts := strings.Split(oid, ".")
 
 	// Tables typically have at least: base + entry + column + index
@@ -166,8 +168,8 @@ func (l *OIDLearner) identifyTables() {
 				sort.Strings(info.ColumnOIDs)
 
 				l.learnedTables[entryOID] = info
-				log.Printf("[OID LEARNER] Discovered table entry: %s with %d columns (source: %s)",
-					entryOID, len(pattern.ColumnIDs), info.Source)
+				slog.Debug("Discovered a table entry",
+					"entry", entryOID, "columns", len(pattern.ColumnIDs), "source", info.Source)
 			}
 
 			// Update stats
@@ -198,8 +200,8 @@ func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
 	for _, oid := range allOIDs {
 		if oid.IsTableEntry && len(oid.Index) > 0 {
 			// Check if this entry's OID matches (when normalized)
-			normalizedStored := strings.TrimPrefix(oid.OID, ".")
-			normalizedEntry := strings.TrimPrefix(entryOID, ".")
+			normalizedStored := snmpoid.TrimOID(oid.OID)
+			normalizedEntry := snmpoid.TrimOID(entryOID)
 
 			if normalizedStored == normalizedEntry {
 				return oid.Index, l.indexTypes(oid.Module, oid.Index)
@@ -221,25 +223,37 @@ func (l *OIDLearner) indexTypes(module string, indexNames []string) []string {
 	return types
 }
 
-// GetLearnedTable retrieves learned information for a table entry OID.
+// clone returns a copy that shares nothing with t, or nil for a nil t.
+func (t *LearnedTableInfo) clone() *LearnedTableInfo {
+	if t == nil {
+		return nil
+	}
+	table := *t
+	table.IndexNames = slices.Clone(t.IndexNames)
+	table.IndexTypes = slices.Clone(t.IndexTypes)
+	table.ColumnOIDs = slices.Clone(t.ColumnOIDs)
+	return &table
+}
+
+// GetLearnedTable retrieves a copy of the learned information for a table entry OID.
 // Only tests call it, some of them from other packages.
 func (l *OIDLearner) GetLearnedTable(entryOID string) *LearnedTableInfo {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	entryOID = strings.TrimPrefix(entryOID, ".")
-	return l.learnedTables[entryOID]
+	entryOID = snmpoid.TrimOID(entryOID)
+	return l.learnedTables[entryOID].clone()
 }
 
-// GetAllLearnedTables returns all discovered tables
+// GetAllLearnedTables returns copies of all discovered tables
 func (l *OIDLearner) GetAllLearnedTables() map[string]*LearnedTableInfo {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	// Return a copy to avoid race conditions
+	// The learner goes on changing its tables, so the caller gets copies.
 	result := make(map[string]*LearnedTableInfo, len(l.learnedTables))
 	for k, v := range l.learnedTables {
-		result[k] = v
+		result[k] = v.clone()
 	}
 	return result
 }
@@ -284,7 +298,7 @@ func (l *OIDLearner) MergeWithMIBMetadata(indexCache *TableIndexCache) {
 			continue
 		}
 
-		tableInfo, found := tables[normalizeOID(entryOID)]
+		tableInfo, found := tables[snmpoid.DotOID(entryOID)]
 		if !found {
 			continue
 		}
@@ -293,7 +307,7 @@ func (l *OIDLearner) MergeWithMIBMetadata(indexCache *TableIndexCache) {
 		learnedInfo.IndexTypes = tableInfo.IndexTypes
 		learnedInfo.TableName = tableInfo.TableOID
 		learnedInfo.Source = "hybrid"
-		log.Printf("[OID LEARNER] Enriched %s with MIB metadata", entryOID)
+		slog.Debug("Enriched a learned table with MIB metadata", "entry", entryOID)
 	}
 }
 
@@ -319,7 +333,7 @@ func (l *OIDLearner) ExportToIndexCache(indexCache *TableIndexCache) int {
 		if len(learnedInfo.IndexNames) == 0 {
 			continue
 		}
-		if _, known := published.tables[normalizeOID(entryOID)]; known {
+		if _, known := published.tables[snmpoid.DotOID(entryOID)]; known {
 			continue
 		}
 
@@ -342,11 +356,11 @@ func (l *OIDLearner) ExportToIndexCache(indexCache *TableIndexCache) int {
 }
 
 // GetStats returns statistics about learned tables
-func (l *OIDLearner) GetStats() map[string]interface{} {
+func (l *OIDLearner) GetStats() map[string]any {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	stats := make(map[string]interface{})
+	stats := make(map[string]any)
 	stats["total_tables"] = len(l.learnedTables)
 	stats["total_patterns"] = len(l.oidPatterns)
 
