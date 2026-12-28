@@ -299,7 +299,7 @@ func (s *Server) pushDevice(
 
 // writeDeviceWriteError answers 400 for a rejected poll interval, a device this
 // build does not permit or a move without credentials, 503 for a name another
-// request held for too long, 500 otherwise.
+// request held for too long, 404 for a device that is not stored, 500 otherwise.
 func writeDeviceWriteError(w http.ResponseWriter, err error) {
 	var busy *DeviceBusyError
 	if errors.As(err, &busy) {
@@ -313,7 +313,7 @@ func writeDeviceWriteError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	http.Error(w, err.Error(), http.StatusInternalServerError)
+	respondStoreError(w, err)
 }
 
 // handleDeleteDevice detaches the device from the poller first and deletes the record only once the poller confirms; a delete fails while the poller is unreachable.
@@ -344,7 +344,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.storage.DeleteDevice(r.Context(), id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -416,7 +416,7 @@ func (s *Server) handleAssignMIBToDevice(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := s.storage.AssignMIBToDevice(r.Context(), deviceID, req.MibID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -528,7 +528,7 @@ func (s *Server) editDeviceLink(
 	}
 
 	if err := op(r.Context(), deviceID, otherID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 

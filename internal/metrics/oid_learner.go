@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
@@ -31,6 +32,10 @@ type LearnedTableInfo struct {
 	IndexNames []string `json:"index_names,omitempty"`
 	IndexTypes []string `json:"index_types,omitempty"`
 	ColumnOIDs []string `json:"column_oids"`
+
+	// IndexSizes holds the octet count of each InetAddress index column with a
+	// fixed SIZE, zero for the others. It is empty when no column has one.
+	IndexSizes []int `json:"index_sizes,omitempty"`
 
 	// SampleCount is how many distinct instances the table has been observed
 	// to hold: its distinct index values times its columns. It describes what
@@ -145,12 +150,13 @@ func (l *OIDLearner) identifyTables() {
 			// This looks like a table!
 			if _, exists := l.learnedTables[entryOID]; !exists {
 				// Check if we have MIB metadata for this entry
-				indexNames, indexTypes := l.lookupIndexMetadata(entryOID)
+				indexNames, indexTypes, indexSizes := l.lookupIndexMetadata(entryOID)
 
 				info := &LearnedTableInfo{
 					EntryOID:   entryOID,
 					IndexNames: indexNames,
 					IndexTypes: indexTypes,
+					IndexSizes: indexSizes,
 					ColumnOIDs: make([]string, 0, len(pattern.ColumnIDs)),
 					FirstSeen:  time.Now(),
 					Source:     "learned",
@@ -180,21 +186,21 @@ func (l *OIDLearner) identifyTables() {
 }
 
 // lookupIndexMetadata tries to find index information from MIB storage
-func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
+func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string, []int) {
 	if l.storage == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	// Try to get OID metadata
 	oidMeta, err := l.storage.GetOID(entryOID)
 	if err == nil && len(oidMeta.Index) > 0 {
-		return oidMeta.Index, l.indexTypes(oidMeta.Module, oidMeta.Index)
+		return oidMeta.Index, l.indexTypes(oidMeta.Module, oidMeta.Index), indexSizes(oidMeta.Index, oidMeta.IndexColumns)
 	}
 
 	// Also try module:name format for entries with empty OIDs
 	allOIDs, err := l.storage.ListOIDs("")
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	for _, oid := range allOIDs {
@@ -204,12 +210,12 @@ func (l *OIDLearner) lookupIndexMetadata(entryOID string) ([]string, []string) {
 			normalizedEntry := snmpoid.TrimOID(entryOID)
 
 			if normalizedStored == normalizedEntry {
-				return oid.Index, l.indexTypes(oid.Module, oid.Index)
+				return oid.Index, l.indexTypes(oid.Module, oid.Index), indexSizes(oid.Index, oid.IndexColumns)
 			}
 		}
 	}
 
-	return nil, nil
+	return nil, nil, nil
 }
 
 // indexTypes returns the MIB type of each index column of a module, empty for one storage does not know.
@@ -223,6 +229,24 @@ func (l *OIDLearner) indexTypes(module string, indexNames []string) []string {
 	return types
 }
 
+// indexSizes returns the fixed octet count of each InetAddress index column, or
+// nil when none has one or the MIB metadata does not describe every column.
+func indexSizes(indexNames []string, columns []mib.IndexColumn) []int {
+	if len(columns) != len(indexNames) {
+		return nil
+	}
+	var sizes []int
+	for i, column := range columns {
+		if column.Type == "InetAddress" && column.FixedLength > 0 {
+			if sizes == nil {
+				sizes = make([]int, len(columns))
+			}
+			sizes[i] = column.FixedLength
+		}
+	}
+	return sizes
+}
+
 // clone returns a copy that shares nothing with t, or nil for a nil t.
 func (t *LearnedTableInfo) clone() *LearnedTableInfo {
 	if t == nil {
@@ -231,6 +255,7 @@ func (t *LearnedTableInfo) clone() *LearnedTableInfo {
 	table := *t
 	table.IndexNames = slices.Clone(t.IndexNames)
 	table.IndexTypes = slices.Clone(t.IndexTypes)
+	table.IndexSizes = slices.Clone(t.IndexSizes)
 	table.ColumnOIDs = slices.Clone(t.ColumnOIDs)
 	return &table
 }
@@ -305,6 +330,7 @@ func (l *OIDLearner) MergeWithMIBMetadata(indexCache *TableIndexCache) {
 
 		learnedInfo.IndexNames = tableInfo.IndexNames
 		learnedInfo.IndexTypes = tableInfo.IndexTypes
+		learnedInfo.IndexSizes = indexSizes(tableInfo.IndexNames, tableInfo.IndexColumns)
 		learnedInfo.TableName = tableInfo.TableOID
 		learnedInfo.Source = "hybrid"
 		slog.Debug("Enriched a learned table with MIB metadata", "entry", entryOID)
@@ -343,6 +369,7 @@ func (l *OIDLearner) ExportToIndexCache(indexCache *TableIndexCache) int {
 				TableOID:   learnedInfo.TableName,
 				IndexNames: learnedInfo.IndexNames,
 				IndexTypes: learnedInfo.IndexTypes,
+				IndexSizes: learnedInfo.IndexSizes,
 				IndexOIDs:  make([]string, len(learnedInfo.IndexNames)),
 			},
 			columns: learnedInfo.ColumnOIDs,

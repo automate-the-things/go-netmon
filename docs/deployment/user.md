@@ -1,6 +1,6 @@
 # Deployment — user guide
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 How to put go-netmon on a machine and keep it there. `HOST` is the appliance
@@ -340,3 +340,86 @@ The FIPS builds carry the same tags with a `-fips` suffix: `0.2.0-fips`,
 `0.2-fips`, `latest-fips`. `docker-compose.prod.yml` runs the poller image:
 `NETMON_VERSION=0.2.0 docker compose -f docker-compose.prod.yml up -d`, with
 `NETMON_VARIANT=-fips` for the FIPS build.
+
+### Upgrading Prometheus from version 2 to version 3
+
+`docker-compose.prod.yml` runs Prometheus v3.14.0. In earlier releases it ran
+v2.45.0. This section is for a stack of that file that already has a
+`prometheus-data` volume. A new stack needs none of it.
+
+**Back up before the new image opens the volume.** Prometheus 2.45 cannot read
+a volume that version 3 has written, so a backup from before the upgrade is the
+only way back to 2.45. A backup taken afterwards does not help. Do not run
+`docker compose up` with the new file until step 2 has passed.
+
+The commands run in the directory that holds `docker-compose.prod.yml`. They
+name the Compose project `go-netmon`, the default of `netmon-backup`. Without
+`-p`, Compose names a project after its directory: if yours has another name,
+use it for `-p`, and add `--project <name>` to each `netmon-backup` command.
+With the wrong name, Compose does not use your existing volume.
+`<version>` is the go-netmon release the stack runs.
+
+1. Back up. This stops the stack for the length of the copy and starts the same
+   containers again, still on the old Prometheus. If `./mibs` is empty, use
+   `--skip webui,poller,mibs`.
+
+   ```sh
+   export NETMON_VERSION=<version>
+   netmon-backup backup --compose-file docker-compose.prod.yml --skip webui,poller --name pre-prometheus-3
+   ```
+
+2. Check the archive. Continue only if this succeeds.
+
+   ```sh
+   netmon-backup verify --compose-file docker-compose.prod.yml --from backups/pre-prometheus-3
+   ```
+
+3. Read the
+   [Prometheus migration guide](https://prometheus.io/docs/prometheus/latest/migration/)
+   if you changed `prometheus.yml` or the Prometheus flags, or have your own
+   rules or dashboards. Version 3 removed some flags and PromQL functions, and
+   it fails a scrape whose target sends no valid `Content-Type`, unless
+   `fallback_scrape_protocol` is set.
+
+4. Take the `docker-compose.prod.yml` of the new release, and set
+   `NETMON_VERSION` to the release you want to run.
+
+5. Optional: run v2.55 first. The guide suggests it as an intermediate version.
+   Set the Prometheus image in the new file to a v2.55 release, do steps 6 and
+   7, then set it back to `prom/prometheus:v3.14.0` and do them again. From
+   version 3 you can then return to v2.55 and keep the data.
+
+6. Start the stack:
+
+   ```sh
+   docker compose -p go-netmon -f docker-compose.prod.yml up -d
+   ```
+
+7. Confirm it. Prometheus can take minutes to become ready. The second command
+   asks for a sample from two days ago; use a time at which the old stack was
+   running. An empty `result` means that the history is not there.
+
+   ```sh
+   curl -s http://localhost:9090/-/ready
+   curl -s --get http://localhost:9090/api/v1/query \
+       --data-urlencode 'query=count(up)' \
+       --data-urlencode "time=$(date -d '2 days ago' +%s)"
+   ```
+
+**To go back to 2.45**, set the image in `docker-compose.prod.yml` to
+`prom/prometheus:v2.45.0`, but do not start the stack yourself. Restore the
+metric history: the restore replaces the volume's contents and then starts the
+stack on the image that the file names. Samples written since the backup are not
+in the restored volume.
+
+```sh
+# Print the plan, change nothing (exits 1)
+netmon-backup restore --compose-file docker-compose.prod.yml --from backups/pre-prometheus-3 --only metrics
+
+# Apply it
+netmon-backup restore --compose-file docker-compose.prod.yml --from backups/pre-prometheus-3 --only metrics --apply
+```
+
+The flags are in [backup-restore/cli.md](../backup-restore/cli.md), and the
+backup of this file is described in
+[backup-restore/user.md](../backup-restore/user.md#the-production-compose-file).

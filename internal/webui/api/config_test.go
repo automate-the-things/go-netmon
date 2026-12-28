@@ -499,6 +499,25 @@ func TestImportResponseCarriesNoCommunity(t *testing.T) {
 	}
 }
 
+func TestImportSavesTheSafetyExportForItsOwnerOnly(t *testing.T) {
+	f := newConfigFixture(t)
+	f.seed(t)
+
+	bundle, _ := f.exportBundle(t, "")
+	rec := f.postBundle(t, repack(t, bundle), "?apply=true")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+
+	info, err := os.Stat(decodeReport(t, rec).SafetyExport)
+	if err != nil {
+		t.Fatalf("the safety export is not where the report says: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("mode = %o, want 600", perm)
+	}
+}
+
 func TestImportPushesTheResultToThePoller(t *testing.T) {
 	f := newConfigFixture(t)
 	f.seed(t)

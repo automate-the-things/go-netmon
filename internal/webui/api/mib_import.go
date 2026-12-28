@@ -750,7 +750,7 @@ func (s *Server) handleUpdateMIBTags(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if updateErr := s.storage.UpdateMIBTags(r.Context(), id, req.Tags); updateErr != nil {
-		http.Error(w, "failed to update MIB tags: "+updateErr.Error(), http.StatusInternalServerError)
+		http.Error(w, "failed to update MIB tags: "+updateErr.Error(), storeErrorStatus(updateErr))
 		return
 	}
 

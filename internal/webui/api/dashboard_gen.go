@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -137,16 +138,24 @@ func (s *Server) handleGenerateDashboard(w http.ResponseWriter, r *http.Request)
 	}
 
 	device, err := s.storage.GetDevice(r.Context(), req.DeviceID)
-	if err != nil {
+	if errors.Is(err, storage.ErrDeviceNotFound) {
 		http.Error(w, "device not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to get device", http.StatusInternalServerError)
 		return
 	}
 
 	var mibNames []string
 	for _, mibID := range req.MIBIDs {
 		mib, getErr := s.storage.GetMIB(r.Context(), mibID)
-		if getErr != nil {
+		if errors.Is(getErr, storage.ErrMIBNotFound) {
 			http.Error(w, fmt.Sprintf("MIB %d not found", mibID), http.StatusNotFound)
+			return
+		}
+		if getErr != nil {
+			http.Error(w, "failed to get MIB", http.StatusInternalServerError)
 			return
 		}
 		mibNames = append(mibNames, mib.Name)
@@ -171,8 +180,12 @@ func (s *Server) handleGenerateDeviceDashboard(w http.ResponseWriter, r *http.Re
 	}
 
 	device, err := s.storage.GetDevice(r.Context(), deviceID)
-	if err != nil {
+	if errors.Is(err, storage.ErrDeviceNotFound) {
 		http.Error(w, "device not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to get device", http.StatusInternalServerError)
 		return
 	}
 
