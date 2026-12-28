@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	mibstorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 	ws "github.com/jeremyhahn/go-netmon/internal/webui/websocket"
 )
@@ -263,7 +264,7 @@ func TestHandleGetMIB(t *testing.T) {
 
 func TestHandleGetMIBRejectsUnknownModule(t *testing.T) {
 	s := newTestServer(t)
-	s.mibProvider = &stubMIBProvider{err: errors.New("module not loaded")}
+	s.mibProvider = &stubMIBProvider{err: &mibstorage.ModuleNotFoundError{Module: "NO-SUCH-MIB"}}
 
 	rec := do(t, s, http.MethodGet, "/api/mibs/NO-SUCH-MIB", "")
 	if rec.Code != http.StatusNotFound {
@@ -321,9 +322,9 @@ func TestStoredMIBHandlersRejectBadInput(t *testing.T) {
 		wantStatus int
 	}{
 		{"get an unknown ID", http.MethodGet, "/api/mibs/4242", "", http.StatusNotFound},
-		{"delete an unknown ID", http.MethodDelete, "/api/mibs/4242", "", http.StatusInternalServerError},
+		{"delete an unknown ID", http.MethodDelete, "/api/mibs/4242", "", http.StatusNotFound},
 		{"tag with a malformed body", http.MethodPut, "/api/mibs/1/tags", "{", http.StatusBadRequest},
-		{"tag an unknown ID", http.MethodPut, "/api/mibs/4242/tags", `{"tags":["x"]}`, http.StatusInternalServerError},
+		{"tag an unknown ID", http.MethodPut, "/api/mibs/4242/tags", `{"tags":["x"]}`, http.StatusNotFound},
 	}
 
 	for _, tt := range tests {

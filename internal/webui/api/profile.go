@@ -57,7 +57,7 @@ func (s *Server) handleGetProfile(w http.ResponseWriter, r *http.Request) {
 
 	profile, err := s.storage.GetDeviceProfile(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -88,7 +88,7 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.storage.UpdateDeviceProfile(r.Context(), &profile); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -112,7 +112,7 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.storage.DeleteDeviceProfile(r.Context(), id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -180,7 +180,7 @@ func (s *Server) handleAssignMIBToProfile(w http.ResponseWriter, r *http.Request
 	}
 
 	if err := s.storage.AssignMIBToProfile(r.Context(), profileID, req.MibID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -205,7 +205,7 @@ func (s *Server) handleRemoveMIBFromProfile(w http.ResponseWriter, r *http.Reque
 	}
 
 	if err := s.storage.RemoveMIBFromProfile(r.Context(), profileID, mibID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 

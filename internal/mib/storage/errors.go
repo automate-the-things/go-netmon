@@ -12,6 +12,15 @@ func (e *ModuleRequiredError) Error() string {
 	return fmt.Sprintf("mib/storage: %s requires a module name", e.Op)
 }
 
+// ModuleNotFoundError reports a module that is not in the store.
+type ModuleNotFoundError struct {
+	Module string
+}
+
+func (e *ModuleNotFoundError) Error() string {
+	return "module " + e.Module + " not found"
+}
+
 // WriteError reports a failed write to the underlying key/value store.
 type WriteError struct {
 	Op    string

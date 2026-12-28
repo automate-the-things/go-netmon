@@ -254,9 +254,9 @@ errors, matched with `errors.Is`, or an `*AssignmentNotFoundError`, matched with
 | `ErrMIBNotAssignedToProfile` | Profile assignment |
 | `ErrProfileNotAssignedToDevice` | Profile given to a device |
 
-Any other error is a failed read and keeps its cause. `GET /api/devices/{id}` and the
-assignment routes answer `404` for the first and `500` for the second. Not every handler
-makes the distinction; [the API reference](../api/api.md#conventions) says which do.
+Any other error is a failed read and keeps its cause. The handlers answer `404` for the
+first and `500` for the second. [The API reference](../api/api.md#conventions) names the
+one route that does not.
 
 ## Limits
 
