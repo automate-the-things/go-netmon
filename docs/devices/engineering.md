@@ -63,8 +63,7 @@ Fields and status codes are in [api.md](../api/api.md#devices).
 - Renaming a device removes the old name from the poller, then registers the new one. A
   failed removal is only logged, and leaves the old name polling until the poller
   restarts.
-- Creating a device with a name already in use answers `500`, as do an update and a
-  delete of an unknown ID.
+- Creating a device with a name already in use answers `500`.
 - A device with no enabled MIB is registered with the poller's `default` built-in
   profile, so it is still polled.
 
