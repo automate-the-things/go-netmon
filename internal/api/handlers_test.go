@@ -386,21 +386,42 @@ func TestExtractDeviceName(t *testing.T) {
 	handler := newTestHandler(t)
 
 	tests := []struct {
-		path string
-		want string
+		path   string
+		device string // named by an update or a removal
+		status string // named by a status read
 	}{
-		{"/api/poller/devices/bastion", "bastion"},
-		{"/api/poller/devices/bastion/status", "bastion"},
-		{"/api/poller/devices/bastion/", "bastion"},
-		{"/api/poller/devices", ""},
-		{"/api/poller/devices/", ""},
-		{"", ""},
+		{"/api/poller/devices/bastion", "bastion", ""},
+		{"/api/poller/devices/bastion/", "bastion", ""},
+		{"/api/poller/devices/bastion//", "", ""},
+		{"/api/poller/devices/bastion/status", "", "bastion"},
+		{"/api/poller/devices/bastion/status/", "", "bastion"},
+		{"/api/poller/devices/bastion//status", "", ""},
+		{"/api/poller/devices/core%2Fwest", "core/west", ""},
+		{"/api/poller/devices/core%2Fstatus", "core/status", ""},
+		{"/api/poller/devices/core%2F%2Fwest/status", "", "core//west"},
+		{"/api/poller/devices/core%3Fwest", "core?west", ""},
+		{"/api/poller/devices/core%252Fwest", "core%2Fwest", ""},
+		{"/api/poller/devices/%2E%2E", "..", ""},
+		{"/api/poller/devices/status", "status", ""},
+		{"/api/poller/devices/status/", "status", ""},
+		{"/api/poller/devices/status/status", "", "status"},
+		{"/api/poller/devices/core/west", "", ""},
+		{"/api/poller/devices/core/west/status", "", ""},
+		{"/api/poller/devices/core%zz", "", ""},
+		{"/api/poller/devices/core%zz/status", "", ""},
+		{"/api/poller/devices", "", ""},
+		{"/api/poller/devices/", "", ""},
+		{"/api/poller/devices//status", "", ""},
+		{"", "", ""},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			if got := handler.extractDeviceName(tt.path); got != tt.want {
-				t.Errorf("extractDeviceName(%q) = %q, want %q", tt.path, got, tt.want)
+			if got := handler.extractDeviceName(tt.path); got != tt.device {
+				t.Errorf("extractDeviceName(%q) = %q, want %q", tt.path, got, tt.device)
+			}
+			if got := handler.extractStatusDeviceName(tt.path); got != tt.status {
+				t.Errorf("extractStatusDeviceName(%q) = %q, want %q", tt.path, got, tt.status)
 			}
 		})
 	}
