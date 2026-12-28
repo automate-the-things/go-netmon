@@ -1,5 +1,6 @@
 ### Fixed
 
+- **cli**: `netmon device test --snmp-timeout` now limits the test of an `--address`, up to the server's 8 seconds. With a configured device the flag is refused instead of ignored. ([#36](../../issues/36))
 - **cli**: `netmon monitor <device> --refresh` resolves object names again after a failed MIB lookup instead of showing raw metric names for the rest of the session. ([#36](../../issues/36))
 - **cli**: `netmon monitor <device> --refresh` no longer fetches every MIB of the device again on each frame while one of them cannot be read; it asks again only for that one, at most a minute apart. ([#36](../../issues/36))
 - **cli**: `netmon device walk --json` exits `1` when the walk failed; the JSON document is still written. ([#36](../../issues/36))

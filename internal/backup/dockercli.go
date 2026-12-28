@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -225,6 +226,71 @@ func (c *CLI) RunningServices(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	return lines(out), nil
+}
+
+// ActiveServices lists services with a running, restarting or paused container.
+//
+// It reads the state of every container: "ps --filter" takes one value, and its
+// documentation does not say what several of them mean.
+func (c *CLI) ActiveServices(ctx context.Context) (active, restarting []string, err error) {
+	out, err := c.run(ctx, c.compose("ps", "--all", "--format", "json")...)
+	if err != nil {
+		return nil, nil, err
+	}
+	containers, err := parseComposePS(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, container := range containers {
+		switch container.State {
+		case "restarting":
+			restarting = append(restarting, container.Service)
+			active = append(active, container.Service)
+		case "running", "paused":
+			active = append(active, container.Service)
+		}
+	}
+	// A scaled service has several containers.
+	slices.Sort(active)
+	slices.Sort(restarting)
+	return slices.Compact(active), slices.Compact(restarting), nil
+}
+
+// composeContainer is the subset of "docker compose ps --format json" this
+// tool reads.
+type composeContainer struct {
+	Service string `json:"Service"`
+	State   string `json:"State"`
+}
+
+// parseComposePS reads both forms compose prints: one array, or one object per line.
+func parseComposePS(out string) ([]composeContainer, error) {
+	var containers []composeContainer
+	decoder := json.NewDecoder(strings.NewReader(out))
+	for {
+		var value json.RawMessage
+		err := decoder.Decode(&value)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, &DockerOutputError{Command: "compose ps", Reason: "is not valid JSON", Output: out}
+		}
+		if !bytes.HasPrefix(value, []byte("[")) {
+			value = slices.Concat([]byte("["), value, []byte("]"))
+		}
+		var batch []composeContainer
+		if err := json.Unmarshal(value, &batch); err != nil {
+			return nil, &DockerOutputError{Command: "compose ps", Reason: "is not a list of containers", Output: out}
+		}
+		containers = append(containers, batch...)
+	}
+	for _, container := range containers {
+		if container.Service == "" || container.State == "" {
+			return nil, &DockerOutputError{Command: "compose ps", Reason: "expected a service and a state", Output: out}
+		}
+	}
+	return containers, nil
 }
 
 // StopServices stops the named services.
