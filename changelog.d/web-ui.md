@@ -12,4 +12,5 @@
 - **web-ui**: With no alarm firing, the bell says how many alarm rules could not be evaluated. It said that none could be, even when only some had failed. ([#36](../../issues/36))
 - **web-ui**: Adding a MIB to a profile, removing one, or deleting a profile now reaches the poller for every device on the profile. Those devices used to keep polling the old set until something else changed them. ([#36](../../issues/36))
 - **web-ui**: Creating a device, profile or MIB, and renaming a device or profile, now stores the record and its name together or not at all. A stop part way used to leave a record that could not be found by its name. ([#36](../../issues/36))
+- **web-ui**: Changing how a profile polls a MIB is now answered within about 10 seconds when the poller does not respond. With several devices on the profile, the request could lose its connection without an answer. ([#36](../../issues/36))
 - **web-ui**: `GET /api/mibs/{id}/tables` lists tables and columns in OID order. The order used to be random, so a limited list could show different tables on each call. ([#36](../../issues/36))
