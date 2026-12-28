@@ -1058,15 +1058,20 @@ test_guard_reports_each_foreign_container_on_one_line() {
     esac
 }
 
-# The stack's Prometheus is the deployed one: its version is pinned once,
-# as PROMETHEUS_VERSION in Dockerfile.prometheus, and no other file of the stack
-# may name a different one. What a remote-write receiver does with a request it
+# prometheus_pin prints the version Dockerfile.prometheus pins, or nothing.
+prometheus_pin() {
+    grep -m1 -E '^ARG PROMETHEUS_VERSION=' "$SCRIPT_DIR/Dockerfile.prometheus" | cut -d= -f2
+}
+
+# The stack's Prometheus version is pinned once, as PROMETHEUS_VERSION in
+# Dockerfile.prometheus, and no other file of the stack may name a different
+# one. That production runs the same major version is the next test's subject. What a remote-write receiver does with a request it
 # refuses is a property of its version, so a second, stale version anywhere in
 # the stack is a test or a document describing a receiver the suite does not run.
 test_integration_stack_names_one_prometheus_version() {
     local dockerfile="$SCRIPT_DIR/Dockerfile.prometheus"
     local pin
-    pin="$(grep -m1 -E '^ARG PROMETHEUS_VERSION=' "$dockerfile" | cut -d= -f2)"
+    pin="$(prometheus_pin)"
     if [ -z "$pin" ]; then
         fail "Dockerfile.prometheus pins no PROMETHEUS_VERSION" || return 1
     fi
@@ -1092,6 +1097,95 @@ test_integration_stack_names_one_prometheus_version() {
     if [ -n "$offenders" ]; then
         fail "the stack pins Prometheus $pin, but these name another version: $offenders" || return 1
     fi
+}
+
+# prometheus_major_mismatch prints why compose file $1 does not run the major version of pin $2, or nothing when it does.
+prometheus_major_mismatch() {
+    local file="$1" pin="$2"
+    local images image tag major
+    local pin_major="${pin#v}"
+    pin_major="${pin_major%%.*}"
+
+    # The value of every image: line whose repository is named prometheus,
+    # without quotes and trailing comments. A commented-out line is no image.
+    images="$(sed -nE "s/^[[:space:]]*image:[[:space:]]*[\"']?([^\"'[:space:]]+).*$/\1/p" "$file" \
+        | grep -E '(^|/)prometheus([:@]|$)' || true)"
+    if [ -z "$images" ]; then
+        printf 'names no Prometheus image\n'
+        return
+    fi
+
+    while IFS= read -r image; do
+        tag="${image%%@*}"
+        tag="${tag##*/}"
+        case "$tag" in
+            *:*) tag="${tag#*:}" ;;
+            *) tag="" ;;
+        esac
+        if ! [[ "$tag" =~ ^v?([0-9]+)(\.[0-9]+)*$ ]]; then
+            printf '%s names no Prometheus version\n' "$image"
+            continue
+        fi
+        major="${BASH_REMATCH[1]}"
+        if [ "$major" != "$pin_major" ]; then
+            printf '%s is not major version %s\n' "$image" "$pin_major"
+        fi
+    done <<<"$images"
+}
+
+# What a remote-write receiver does with a request it refuses changes between
+# major versions, so the suite says something about production only while both
+# run the same one.
+test_production_runs_the_prometheus_major_version_of_the_suite() {
+    local pin reason
+    pin="$(prometheus_pin)"
+    [ -n "$pin" ] || fail "Dockerfile.prometheus pins no PROMETHEUS_VERSION" || return 1
+    reason="$(prometheus_major_mismatch "$REPO_ROOT/docker-compose.prod.yml" "$pin")"
+    [ -z "$reason" ] \
+        || fail "the suite runs Prometheus $pin, but docker-compose.prod.yml: $reason" || return 1
+}
+
+test_prometheus_major_check_judges_each_way_to_name_the_image() {
+    local file failed=0 want line reason
+    file="$(mktemp)"
+
+    # "<text the reason must hold, or ok>|<line of the compose file>"
+    local cases=(
+        "ok|    image: prom/prometheus:v3.14.0"
+        "ok|    image: prom/prometheus:v3.9.1  # another minor version"
+        "ok|    image: \"docker.io/prom/prometheus:v3.14.0@sha256:0123\""
+        "is not major version 3|    image: prom/prometheus:v2.45.0"
+        "is not major version 3|    image: 'prom/prometheus:v2.45.0'"
+        "is not major version 3|    image: prom/prometheus:v30.0.0"
+        "names no Prometheus version|    image: prom/prometheus:latest"
+        "names no Prometheus version|    image: prom/prometheus"
+        "names no Prometheus version|    image: registry.example.com:5000/prom/prometheus"
+        "names no Prometheus version|    image: prom/prometheus@sha256:0123"
+        "names no Prometheus version|    image: prom/prometheus:\${PROMETHEUS_TAG}"
+        "names no Prometheus image|    # image: prom/prometheus:v3.14.0"
+        "names no Prometheus image|    image: prom/alertmanager:v3.0.0"
+    )
+    for line in "${cases[@]}"; do
+        want="${line%%|*}"
+        line="${line#*|}"
+        printf 'services:\n  prometheus:\n%s\n  grafana:\n    image: grafana/grafana:10.0.0\n' "$line" >"${file:?}"
+        reason="$(prometheus_major_mismatch "$file" v3.14.0)"
+        case "$want:$reason" in
+            ok:) ;;
+            ok:*) fail "refused '$line': $reason" || failed=1 ;;
+            *:*"$want"*) ;;
+            *) fail "for '$line' expected '$want', got '${reason:-<accepted>}'" || failed=1 ;;
+        esac
+    done
+
+    # A second Prometheus service is judged too, not only the first.
+    printf 'services:\n  a:\n    image: prom/prometheus:v3.14.0\n  b:\n    image: prom/prometheus:v2.45.0\n' >"${file:?}"
+    reason="$(prometheus_major_mismatch "$file" v3.14.0)"
+    [ "$reason" = "prom/prometheus:v2.45.0 is not major version 3" ] \
+        || fail "expected only the second image refused, got '${reason:-<accepted>}'" || failed=1
+
+    rm -f -- "${file:?}"
+    return "$failed"
 }
 
 # --- runner ---------------------------------------------------------------

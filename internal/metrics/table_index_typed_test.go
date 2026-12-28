@@ -134,6 +134,11 @@ func TestParsedAddressIndex(t *testing.T) {
 		{"InetAddress (SIZE(4))", "1.4.100.7", "1.4.100.7"},
 		{"InetAddress (SIZE(16))", ipv6, wantIPv6},
 		{"InetAddress (SIZE(16))", "16.4.0.0.0.0.0.0.0.0.0.0.0.0.0.9", "1004:0:0:0:0:0:0:9"},
+		{"InetAddress (SIZE(8))", "169.254.0.1.0.0.1.2", "169.254.0.1%258"},
+		{"InetAddress (SIZE(8))", "4.1.2.3.0.0.0.5", "4.1.2.3%5"},
+		{"InetAddress (SIZE(20))", ipv6 + ".0.0.0.3", wantIPv6 + "%3"},
+		{"InetAddress (SIZE(5))", "4.10.0.0.1", "4.10.0.0.1"},
+		{"InetAddress (SIZE(6))", "1.4.10.0.0.1", "1.4.10.0.0.1"},
 		{"InetAddress", "4.10.0.0.1", "10.0.0.1"},
 		{"InetAddress", "16." + ipv6, wantIPv6},
 		{"InetAddress (SIZE(4|16))", "4.10.0.0.1", "10.0.0.1"},
@@ -142,6 +147,8 @@ func TestParsedAddressIndex(t *testing.T) {
 		{"InetAddressIPv4z", "169.254.0.1.0.0.1.2", "169.254.0.1%258"},
 		{"InetAddressIPv4z", "169.254.0.1.255.255.255.255", "169.254.0.1%4294967295"},
 		{"InetAddressIPv6z", ipv6 + ".0.0.0.3", wantIPv6 + "%3"},
+		{"InetAddressDNS", "3.110.115.49", "ns1"},
+		{"InetAddressDNS", "4.104.111.115.116", "host"},
 	}
 
 	for _, tt := range tests {
@@ -149,15 +156,14 @@ func TestParsedAddressIndex(t *testing.T) {
 			entry := parseAddressObject(t, tt.syntax)["peerEntry"]
 
 			// The MIB parser records the index columns; a learned table has
-			// only their types, and so no SIZE.
+			// only their types and the SIZE of an address.
 			tables := map[string]*TableIndexInfo{
 				"index columns": {IndexNames: entry.Index, IndexColumns: entry.IndexColumns},
-			}
-			if !strings.Contains(tt.syntax, "SIZE") {
-				tables["index types"] = &TableIndexInfo{
+				"index types": {
 					IndexNames: entry.Index,
 					IndexTypes: []string{entry.IndexColumns[0].Type, entry.IndexColumns[1].Type},
-				}
+					IndexSizes: indexSizes(entry.Index, entry.IndexColumns),
+				},
 			}
 
 			for source, table := range tables {
@@ -170,6 +176,62 @@ func TestParsedAddressIndex(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLearnedAddressIndexKeepsItsSize decodes the index of a learned table
+// whose address has a fixed SIZE. The learner takes the index from the MIB
+// store, or from the index cache when the store did not know the table yet.
+func TestLearnedAddressIndexKeepsItsSize(t *testing.T) {
+	tests := []struct {
+		syntax   string
+		index    string
+		wantAddr string
+	}{
+		{"InetAddress (SIZE(4))", "4.10.0.9", "4.10.0.9"},
+		{"InetAddress (SIZE(8))", "4.10.0.9.0.0.0.5", "4.10.0.9%5"},
+		{"InetAddress (SIZE(6))", "4.10.0.9.7.8", "4.10.0.9.7.8"},
+		{"InetAddress", "4.10.0.0.9", "10.0.0.9"},
+	}
+
+	for _, tt := range tests {
+		objects := parseAddressObject(t, tt.syntax)
+		oids := make([]*mib.OIDMetadata, 0, len(objects))
+		for _, object := range objects {
+			oids = append(oids, object)
+		}
+		known := newCacheWithOIDs(t, oids...)
+		entryOID := objects["peerEntry"].OID
+		walk := []string{entryOID + ".2." + tt.index + ".179", entryOID + ".3." + tt.index + ".179"}
+
+		fromStore := NewOIDLearner(known.storage)
+		fromStore.LearnFromResponses(walk)
+
+		fromCache := NewOIDLearner(nil)
+		fromCache.LearnFromResponses(walk)
+		fromCache.MergeWithMIBMetadata(known)
+
+		for source, learner := range map[string]*OIDLearner{"store": fromStore, "cache": fromCache} {
+			t.Run(tt.syntax+"/"+source, func(t *testing.T) {
+				// A change to a returned table must not reach the learner.
+				if table := learner.GetLearnedTable(entryOID); len(table.IndexSizes) > 0 {
+					table.IndexSizes[0] = 99
+				}
+
+				cache := newCacheWithOIDs(t)
+				if added := learner.ExportToIndexCache(cache); added != 1 {
+					t.Fatalf("exported %d tables, want 1", added)
+				}
+
+				labels := cache.ExtractIndexLabels("router1", walk[1])
+				if got := labels["peeraddr"]; got != tt.wantAddr {
+					t.Errorf("peeraddr = %q, want %q", got, tt.wantAddr)
+				}
+				if got := labels["peerport"]; got != "179" {
+					t.Errorf("peerport = %q, want %q", got, "179")
+				}
+			})
+		}
 	}
 }
 
@@ -408,6 +470,8 @@ func TestDecodeIndexColumnBadAddress(t *testing.T) {
 		wantConsumed int
 	}{
 		{"short fixed address", mib.IndexColumn{Type: "InetAddress", FixedLength: 4}, "4.1.2", "", 3},
+		{"short fixed address of another size", mib.IndexColumn{Type: "InetAddress", FixedLength: 6}, "4.10.0.0.1", "", 5},
+		{"fixed IPv4 without its zone", mib.IndexColumn{Type: "InetAddress", FixedLength: 8}, "4.10.0.0.1", "", 5},
 		{"zoned IPv4 without its zone", mib.IndexColumn{Type: "InetAddressIPv4z", FixedLength: 8}, "10.0.0.1", "", 4},
 		{"zoned IPv6 without its zone", mib.IndexColumn{Type: "InetAddressIPv6z", FixedLength: 20}, "32.1.13.184", "", 4},
 		{"zone above an octet", mib.IndexColumn{Type: "InetAddressIPv4z", FixedLength: 8}, "10.0.0.1.0.0.0.256.7", "10.0.0.1.0.0.0.256", 8},

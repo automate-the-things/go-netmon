@@ -86,7 +86,7 @@ func (s *Server) handleGetStoredMIB(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 	// Show the module's current file, not the path recorded at import.
@@ -125,7 +125,7 @@ func (s *Server) handleGetStoredMIB(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, record)
 }
 
-// handleDeleteStoredMIB deletes a stored MIB
+// handleDeleteStoredMIB deletes a stored MIB. It waits for a running import, so it never removes the record that import is refreshing.
 func (s *Server) handleDeleteStoredMIB(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, err := strconv.ParseInt(vars["id"], 10, 64)
@@ -134,8 +134,14 @@ func (s *Server) handleDeleteStoredMIB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := s.mibImports.lock(r.Context()); err != nil {
+		respondStoreError(w, err)
+		return
+	}
+	defer s.mibImports.unlock()
+
 	if err := s.storage.DeleteMIB(r.Context(), id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -163,7 +169,7 @@ func (s *Server) handleGetMIBTables(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -297,7 +303,7 @@ func (s *Server) handleGetMIBDashboard(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, "MIB not found", http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -310,7 +316,7 @@ func (s *Server) handleGetMIBDashboard(w http.ResponseWriter, r *http.Request) {
 
 	device, err := s.storage.GetDeviceByName(r.Context(), name)
 	if err != nil {
-		http.Error(w, "device not found", http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 

@@ -140,7 +140,7 @@ pollable objects. `search` matches an object's name, OID or description.
 `200` returns `id`, `name`, `file_path`, `description`, `object_count`,
 `imported_at` and `objects`, plus `page` as described above. If the objects
 cannot be read, the stored record is returned without them. `404` is an unknown
-ID.
+ID and `500` a storage failure.
 
 Each object has `oid`, `name`, `type`, `description` and `pollable`. These are
 present only when set: `unit`, `access`, `status`, `display_hint`,
@@ -150,13 +150,14 @@ present only when set: `unit`, `access`, `status`, `display_hint`,
 ## DELETE /api/mibs/{id}
 
 Deletes the record and removes the module from every device and profile. `204` on
-success. An unknown ID is `500`. The uploaded file and the module's parsed
+success. An unknown ID is `404`. The uploaded file and the module's parsed
 objects in the catalog are kept.
 
 ## PUT /api/mibs/{id}/tags
 
 The body `{"tags": ["core", "cisco"]}` replaces all tags. `200` returns `mib` and
-`message`. `400` is an invalid body and `500` a storage failure.
+`message`. `400` is an invalid body, `404` an unknown ID and `500` a storage
+failure.
 
 ## GET /api/mibs/{id}/tables
 
@@ -173,10 +174,11 @@ storage failure.
 ## GET /api/mibs/{id}/dashboard
 
 `device` is required and names the device; without it the status is `400`. `404`
-is an unknown module or device. An unknown module is reported first. See
+is an unknown module or device. An unknown module is reported first. `500` is
+a storage failure. See
 [../dashboard-generation/cli.md](../dashboard-generation/cli.md).
 
 ## GET /api/mibs/{name}
 
 Returns `name`, `description` and `objects` for a module name. `404` is an
-unknown name. Use `GET /api/mibs/{id}` in new clients.
+unknown name and `500` a storage failure. Use `GET /api/mibs/{id}` in new clients.

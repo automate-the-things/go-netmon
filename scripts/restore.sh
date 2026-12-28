@@ -397,7 +397,7 @@ fi
 running_services=()
 add_running_services() {
     local listed svc
-    listed="$(compose ps --services --filter status=running)" ||
+    listed="$(compose_running_services)" ||
         die "could not list the running services; refusing to overwrite data that one of them may be using (check 'docker compose -p $NETMON_PROJECT ps')"
     while read -r svc; do
         [ -n "$svc" ] || continue

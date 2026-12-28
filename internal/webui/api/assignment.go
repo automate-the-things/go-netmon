@@ -217,15 +217,31 @@ func decodeAssignment(w http.ResponseWriter, r *http.Request) (storage.MIBAssign
 	return a, true
 }
 
-// respondAssignmentError maps a storage failure to a status. A MIB that is not
-// assigned is a missing resource, not a server fault.
-func respondAssignmentError(w http.ResponseWriter, err error) {
-	var notFound *storage.AssignmentNotFoundError
-	if errors.As(err, &notFound) {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
+// storeErrorStatus maps a storage failure to a status. A record or an
+// assignment that is not stored is a missing resource, not a server fault.
+func storeErrorStatus(err error) int {
+	var notAssigned *storage.AssignmentNotFoundError
+	if errors.As(err, &notAssigned) {
+		return http.StatusNotFound
 	}
-	http.Error(w, err.Error(), http.StatusInternalServerError)
+	for _, missing := range []error{
+		storage.ErrDeviceNotFound,
+		storage.ErrMIBNotFound,
+		storage.ErrProfileNotFound,
+		storage.ErrMIBNotAssignedToDevice,
+		storage.ErrMIBNotAssignedToProfile,
+		storage.ErrProfileNotAssignedToDevice,
+	} {
+		if errors.Is(err, missing) {
+			return http.StatusNotFound
+		}
+	}
+	return http.StatusInternalServerError
+}
+
+// respondStoreError answers a storage failure with its text and storeErrorStatus.
+func respondStoreError(w http.ResponseWriter, err error) {
+	http.Error(w, err.Error(), storeErrorStatus(err))
 }
 
 // handleGetDeviceMIBAssignment returns how a directly assigned MIB is polled.
@@ -237,7 +253,7 @@ func (s *Server) handleGetDeviceMIBAssignment(w http.ResponseWriter, r *http.Req
 
 	assignment, err := s.storage.DeviceMIBAssignment(deviceID, mibID)
 	if err != nil {
-		respondAssignmentError(w, err)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -258,7 +274,7 @@ func (s *Server) handleSetDeviceMIBAssignment(w http.ResponseWriter, r *http.Req
 	}
 
 	if err := s.storage.SetDeviceMIBAssignment(deviceID, mibID, assignment); err != nil {
-		respondAssignmentError(w, err)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -276,7 +292,7 @@ func (s *Server) handleGetProfileMIBAssignment(w http.ResponseWriter, r *http.Re
 
 	assignment, err := s.storage.ProfileMIBAssignment(profileID, mibID)
 	if err != nil {
-		respondAssignmentError(w, err)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -297,11 +313,11 @@ func (s *Server) handleSetProfileMIBAssignment(w http.ResponseWriter, r *http.Re
 	}
 
 	if err := s.storage.SetProfileMIBAssignment(profileID, mibID, assignment); err != nil {
-		respondAssignmentError(w, err)
+		respondStoreError(w, err)
 		return
 	}
 
-	s.syncProfileDevicesWithPoller(r.Context(), profileID)
+	s.syncProfileChange(r.Context(), profileID)
 
 	respondJSON(w, http.StatusOK, assignment)
 }

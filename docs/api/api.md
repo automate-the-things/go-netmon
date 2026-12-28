@@ -61,10 +61,9 @@ answers `400`. `GET /api/devices/status` differs: an `offset` past the end answe
 `200` with an empty list, and `offset` without `limit` is ignored.
 
 **Records that cannot be read.** `404` means that a record does not exist, and
-`500` that the storage read failed. These routes answer `404` for both:
-`GET /api/profiles/{id}`, `GET /api/mibs/{id}` with its `tables` and `dashboard`,
-the device and MIB dashboards, and the `estimate` and `objects` of a device's MIB.
-Updates and deletes answer `500` for both, and the text tells them apart.
+`500` that the storage read failed. Updates, deletes and assignments follow the
+same rule: `404` means that the record, or the assignment to remove, does not
+exist.
 
 **Time limits.** The web UI server's read and write timeouts are 15 s
 (`ServerReadTimeout` and `ServerWriteTimeout` in `internal/webui/api/timeouts.go`).
@@ -86,8 +85,8 @@ The Handler column names the method of `Server` and its file in
 | `GET /api/devices` | 200 `{"devices": [Device]}` | 500 | storage | `handleListDevices` in `device.go` |
 | `POST /api/devices` | 201 Device | 400, 500 | storage, then poller | `handleCreateDevice` in `device.go` |
 | `GET /api/devices/{id}` | 200 Device | 400, 404, 500 | storage | `handleGetDevice` in `device.go` |
-| `PUT /api/devices/{id}` | 200 Device | 400, 500 | storage, then poller | `handleUpdateDevice` in `device.go` |
-| `DELETE /api/devices/{id}` | 204 | 400, 500, 503 | poller, then storage | `handleDeleteDevice` in `device.go` |
+| `PUT /api/devices/{id}` | 200 Device | 400, 404, 500 | storage, then poller | `handleUpdateDevice` in `device.go` |
+| `DELETE /api/devices/{id}` | 204 | 400, 404, 500, 503 | poller, then storage | `handleDeleteDevice` in `device.go` |
 
 Device:
 
@@ -118,13 +117,13 @@ Device:
   including port and interval: send the whole device. A credential that the
   version and the protocols do not use is dropped. It answers `400` for the same
   reasons as create, and when it changes the address or the port without every
-  credential the device uses; the answer names the missing ones. An unknown ID or
-  a name already in use answers `500`. A poller failure is only logged.
+  credential the device uses; the answer names the missing ones. An unknown ID
+  answers `404` and a name already in use `500`. A poller failure is only logged.
 - **Disabled devices** are not registered with the poller. Disabling a device
   removes it from the poller.
 - **Delete** detaches the device from the poller first, within 5 s. If that fails
   the answer is `503` and the record is kept. A device the poller does not hold
-  counts as detached. An unknown ID answers `500`.
+  counts as detached. An unknown ID answers `404`.
 
 See [devices/engineering.md](../devices/engineering.md) for the full rules.
 
@@ -214,8 +213,8 @@ take 50 s (`WalkBudget`). A longer one is stopped and answers
 | Method and path | Success | Errors | Source | Handler |
 |---|---|---|---|---|
 | `GET /api/devices/{id}/mibs` | 200 `{"direct_mibs", "all_mibs"}` | 400, 500 | storage | `handleGetDeviceMIBs` in `device.go` |
-| `POST /api/devices/{id}/mibs` | 200 assignment result | 400, 500 | storage, poller state, live Prometheus | `handleAssignMIBToDevice` in `device.go` |
-| `DELETE /api/devices/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | `handleRemoveMIBFromDevice` in `device.go` |
+| `POST /api/devices/{id}/mibs` | 200 assignment result | 400, 404, 500 | storage, poller state, live Prometheus | `handleAssignMIBToDevice` in `device.go` |
+| `DELETE /api/devices/{id}/mibs/{mibId}` | 204 | 400, 404, 500 | storage, then poller | `handleRemoveMIBFromDevice` in `device.go` |
 | `GET /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | `handleGetDeviceMIBAssignment` in `assignment.go` |
 | `PUT /api/devices/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | `handleSetDeviceMIBAssignment` in `assignment.go` |
 | `GET /api/devices/{id}/mibs/{mibId}/estimate` | 200 estimate | 400, 404, 500 | storage, poller state, live Prometheus | `handleEstimateMIBSeries` in `mib_cost.go` |
@@ -246,8 +245,8 @@ take 50 s (`WalkBudget`). A longer one is stopped and answers
 | Method and path | Success | Errors | Source | Handler |
 |---|---|---|---|---|
 | `GET /api/devices/{id}/profiles` | 200 `{"profiles": [Profile]}` | 400, 500 | storage | `handleGetDeviceProfiles` in `device.go` |
-| `POST /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | `handleAssignProfileToDevice` in `device.go` |
-| `DELETE /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 500 | storage, then poller | `handleRemoveProfileFromDevice` in `device.go` |
+| `POST /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 404, 500 | storage, then poller | `handleAssignProfileToDevice` in `device.go` |
+| `DELETE /api/devices/{deviceId}/profiles/{profileId}` | 204 | 400, 404, 500 | storage, then poller | `handleRemoveProfileFromDevice` in `device.go` |
 
 ### Profiles
 
@@ -255,18 +254,18 @@ take 50 s (`WalkBudget`). A longer one is stopped and answers
 |---|---|---|---|---|
 | `GET /api/profiles` | 200 `{"profiles": [Profile]}` | 500 | storage | `handleListProfiles` in `profile.go` |
 | `POST /api/profiles` | 201 Profile | 400, 500 | storage | `handleCreateProfile` in `profile.go` |
-| `GET /api/profiles/{id}` | 200 Profile | 400, 404 | storage | `handleGetProfile` in `profile.go` |
-| `PUT /api/profiles/{id}` | 200 Profile | 400, 500 | storage | `handleUpdateProfile` in `profile.go` |
-| `DELETE /api/profiles/{id}` | 204 | 400, 500 | storage, then poller | `handleDeleteProfile` in `profile.go` |
+| `GET /api/profiles/{id}` | 200 Profile | 400, 404, 500 | storage | `handleGetProfile` in `profile.go` |
+| `PUT /api/profiles/{id}` | 200 Profile | 400, 404, 500 | storage | `handleUpdateProfile` in `profile.go` |
+| `DELETE /api/profiles/{id}` | 204 | 400, 404, 500 | storage, then poller | `handleDeleteProfile` in `profile.go` |
 | `GET /api/profiles/{id}/mibs` | 200 `{"mibs"}` | 400, 500 | storage | `handleGetProfileMIBs` in `profile.go` |
-| `POST /api/profiles/{id}/mibs` | 204 | 400, 500 | storage, then poller | `handleAssignMIBToProfile` in `profile.go` |
-| `DELETE /api/profiles/{id}/mibs/{mibId}` | 204 | 400, 500 | storage, then poller | `handleRemoveMIBFromProfile` in `profile.go` |
+| `POST /api/profiles/{id}/mibs` | 204 | 400, 404, 500 | storage, then poller | `handleAssignMIBToProfile` in `profile.go` |
+| `DELETE /api/profiles/{id}/mibs/{mibId}` | 204 | 400, 404, 500 | storage, then poller | `handleRemoveMIBFromProfile` in `profile.go` |
 | `GET /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage | `handleGetProfileMIBAssignment` in `assignment.go` |
 | `PUT /api/profiles/{id}/mibs/{mibId}/assignment` | 200 Assignment | 400, 404, 500 | storage, then poller | `handleSetProfileMIBAssignment` in `assignment.go` |
 | `GET /api/profiles/{id}/devices` | 200 `{"devices"}` | 400, 500 | storage | `handleGetProfileDevices` in `profile.go` |
 
 - Profile: `{"id", "name", "description", "created_at"}`. Names are unique. A
-  duplicate name, and an unknown ID on update or delete, answer `500`.
+  duplicate name answers `500`, and an unknown ID on update or delete `404`.
 - `POST .../mibs` takes `{"mib_id"}`.
 - Adding or removing a profile's MIB, changing its assignment and deleting a
   profile push the new module list to the poller for every device with the
@@ -280,12 +279,12 @@ take 50 s (`WalkBudget`). A longer one is stopped and answers
 |---|---|---|---|---|
 | `POST /api/mibs/import` | 201, or 200 when replaced | 400, 409, 500 | storage; live Prometheus in the background, to refresh the metric catalog | `handleImportMIB` in `mib_import.go` |
 | `GET /api/mibs` | 200 `{"mibs", "page"?}` | 400, 500 | storage; live Prometheus and poller state with `filter=available` | `handleListStoredMIBs` in `mib_handler.go` |
-| `GET /api/mibs/{id}` | 200 MIB with objects | 400, 404 | storage | `handleGetStoredMIB` in `mib_handler.go` |
-| `DELETE /api/mibs/{id}` | 204 | 400, 500 | storage | `handleDeleteStoredMIB` in `mib_handler.go` |
-| `PUT /api/mibs/{id}/tags` | 200 `{"mib", "message"}` | 400, 500 | storage | `handleUpdateMIBTags` in `mib_import.go` |
+| `GET /api/mibs/{id}` | 200 MIB with objects | 400, 404, 500 | storage | `handleGetStoredMIB` in `mib_handler.go` |
+| `DELETE /api/mibs/{id}` | 204 | 400, 404, 500 | storage | `handleDeleteStoredMIB` in `mib_handler.go` |
+| `PUT /api/mibs/{id}/tags` | 200 `{"mib", "message"}` | 400, 404, 500 | storage | `handleUpdateMIBTags` in `mib_import.go` |
 | `GET /api/mibs/{id}/tables` | 200 `{"tables"}` | 400, 404, 500 | storage | `handleGetMIBTables` in `mib_handler.go` |
-| `GET /api/mibs/{id}/dashboard?device=` | 200 Dashboard | 400, 404 | storage, live Prometheus | `handleGetMIBDashboard` in `mib_handler.go` |
-| `GET /api/mibs/{name}` | 200 module detail | 404 | storage | `handleGetMIB` in `server.go` |
+| `GET /api/mibs/{id}/dashboard?device=` | 200 Dashboard | 400, 404, 500 | storage, live Prometheus | `handleGetMIBDashboard` in `mib_handler.go` |
+| `GET /api/mibs/{name}` | 200 module detail | 404, 500 | storage | `handleGetMIB` in `server.go` |
 
 - MIB: `{"id", "name", "file_path", "description", "object_count", "tags"?,
   "imported_at", "refreshed_at"?}`.
@@ -303,8 +302,8 @@ take 50 s (`WalkBudget`). A longer one is stopped and answers
   module already present answers `409`. A file that cannot be parsed answers `400`. The response is `{"mib", "replaced", "unresolved",
   "unresolved_imports", "untyped", "message"}`.
 - **Delete** also removes the module's assignments. It is not pushed to the poller.
-  An unknown ID answers `500`.
-- **Tags** takes `{"tags": []}` and replaces the list. An unknown ID answers `500`.
+  An unknown ID answers `404`.
+- **Tags** takes `{"tags": []}` and replaces the list. An unknown ID answers `404`.
 - **Tables**: `{"table_oid", "table_name", "entry_oid", "entry_name",
   "index_column"?, "columns": [MIBObject]}`. Tables and
   their columns are in OID order.
@@ -313,7 +312,7 @@ take 50 s (`WalkBudget`). A longer one is stopped and answers
 
 | Method and path | Success | Errors | Source | Handler |
 |---|---|---|---|---|
-| `POST /api/dashboards/generate` | 200 Dashboard | 400, 404 | storage, live Prometheus | `handleGenerateDashboard` in `dashboard_gen.go` |
+| `POST /api/dashboards/generate` | 200 Dashboard | 400, 404, 500 | storage, live Prometheus | `handleGenerateDashboard` in `dashboard_gen.go` |
 | `GET /api/devices/{id}/dashboard` | 200 Dashboard | 400, 404, 500 | storage, live Prometheus | `handleGenerateDeviceDashboard` in `dashboard_gen.go` |
 
 `generate` takes `{"device_id", "mib_ids": [], "title"?}`. The device route covers

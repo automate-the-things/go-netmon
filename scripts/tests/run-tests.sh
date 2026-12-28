@@ -544,6 +544,82 @@ test_backup_succeeds_when_no_restart_is_due() {
     make_backup b2 || fail "backup of a stopped stack failed"
 }
 
+# set_mixed_states leaves one service running, one restarting and one paused.
+set_mixed_states() {
+    printf 'go-netmon\n' >"$FAKE_DOCKER_ROOT/running"
+    printf 'webui\n' >"$FAKE_DOCKER_ROOT/restarting"
+    printf 'prometheus\n' >"$FAKE_DOCKER_ROOT/paused"
+}
+
+# last_action_before PATTERN prints the last compose stop or start, with its
+# services, that the stub logged before the first line that holds PATTERN.
+last_action_before() {
+    awk -v pattern="$1" 'index($0, pattern) {exit} / (stop|start) / {last = $0}
+        END {sub(/.* (stop|start) /, last ~ / stop / ? "stop " : "start ", last); print last}' \
+        "$FAKE_DOCKER_ROOT/log"
+}
+
+test_backup_stops_restarting_and_paused_services() {
+    local out
+    set_mixed_states
+    out="$("$BACKUP" --name b1 2>&1)" || fail "backup failed: $out" || return 1
+    assert_eq "stopped before the first copy" "$(last_action_before 'tar -C /src')" \
+        "stop go-netmon webui prometheus" || return 1
+    assert_eq "running afterwards" \
+        "$(sort "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')" "go-netmon prometheus webui " || return 1
+    assert_eq "none paused afterwards" "$(cat "$FAKE_DOCKER_ROOT/paused")" "" || return 1
+    assert_eq "warnings that name the restarting service, and only that one" \
+        "$(grep -c 'already restarting before the backup: webui$' <<<"$out")" "1"
+}
+
+test_backup_does_not_warn_when_no_service_was_restarting() {
+    local out
+    out="$("$BACKUP" --name b1 2>&1)" || fail "backup failed: $out" || return 1
+    case "$out" in *"already restarting"*) fail "warns about a restarting service: $out" ;; esac
+}
+
+# assert_backup_ends_when_listing_fails N makes the Nth service listing fail.
+assert_backup_ends_when_listing_fails() {
+    printf '%s\n' "$1" >"$FAKE_DOCKER_ROOT/ps-fail-at"
+    expect_failure "backup with an unknown set of services" "$BACKUP" --name b1 || return 1
+    assert_eq "the listing failed" "$([ -e "$FAKE_DOCKER_ROOT/ps-fail-at" ] || echo yes)" "yes" || return 1
+    assert_contains "says why" "$OUT" "could not list the running services" || return 1
+    assert_stack_never_touched "failed listing" || return 1
+    assert_eq "no copy" "$(grep -c 'tar -C /src' "$FAKE_DOCKER_ROOT/log")" "0" || return 1
+    assert_no_file "backup directory" "$NETMON_REPO_ROOT/backups/b1"
+}
+
+test_backup_ends_when_services_cannot_be_listed() {
+    assert_backup_ends_when_listing_fails 1
+}
+
+test_backup_ends_when_restarting_services_cannot_be_listed() {
+    assert_backup_ends_when_listing_fails 2
+}
+
+test_backup_names_a_restarting_service_as_down() {
+    local status=0 out
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    printf 'webui\n' >"$FAKE_DOCKER_ROOT/start-restarting"
+    out="$("$BACKUP" --name b1 2>&1)" || status=$?
+    assert_eq "exit status" "$status" "3" || return 1
+    assert_eq "webui is restarting" "$(cat "$FAKE_DOCKER_ROOT/restarting")" "webui" || return 1
+    assert_contains "names it as down" "$out" "services not running: webui prometheus grafana"
+}
+
+# The listings are: active services, restarting services, then the check.
+test_backup_says_when_the_state_after_a_failed_restart_is_unknown() {
+    local status=0 out
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    printf '3\n' >"$FAKE_DOCKER_ROOT/ps-fail-at"
+    out="$("$BACKUP" --name b1 2>&1)" || status=$?
+    assert_eq "exit status" "$status" "3" || return 1
+    assert_eq "the listing failed" "$([ -e "$FAKE_DOCKER_ROOT/ps-fail-at" ] || echo yes)" "yes" || return 1
+    assert_contains "says the backup is complete" "$out" "the backup is complete: " || return 1
+    assert_contains "says that the state is unknown" "$out" "their state could not be checked" || return 1
+    case "$out" in *"services not running:"*) fail "lists services without knowing their state: $out" ;; esac
+}
+
 test_backup_never_touches_unlabelled_lookalike() {
     local before after
     before="$(volume_fingerprint go-netmon-data)"
@@ -1035,6 +1111,17 @@ test_restore_stops_a_service_that_starts_before_the_safety_backup() {
     assert_eq "data restored" "$(volume_fingerprint go-netmon_webui-data)" "$before"
 }
 
+test_restore_stops_restarting_and_paused_services() {
+    make_backup b1 || fail "backup failed" || return 1
+    local out
+    set_mixed_states
+    : >"$FAKE_DOCKER_ROOT/log"
+    out="$("$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite \
+        --no-safety-backup 2>&1)" || fail "restore failed: $out" || return 1
+    assert_eq "stopped before the data is replaced" "$(last_action_before 'find /dst')" \
+        "stop go-netmon webui prometheus"
+}
+
 # assert_restore_stops_when_listing_fails N makes the Nth service listing of a
 # restore fail, and checks that the restore ends before it replaces any data.
 assert_restore_stops_when_listing_fails() {
@@ -1057,12 +1144,12 @@ test_restore_stops_when_services_cannot_be_listed_before_the_safety_backup() {
     assert_eq "no service stopped" "$(grep -c ' stop ' "$FAKE_DOCKER_ROOT/log")" "0"
 }
 
-# The listings are: restore.sh, its safety backup, then restore.sh again.
+# The listings are: restore.sh, two in its safety backup, then restore.sh again.
 test_restore_stops_when_services_cannot_be_listed_after_the_safety_backup() {
     make_backup b1 || fail "backup failed" || return 1
     printf 'go-netmon\n' >"$FAKE_DOCKER_ROOT/running"
     printf 'webui\n' >"$FAKE_DOCKER_ROOT/late-service"
-    assert_restore_stops_when_listing_fails 3 || return 1
+    assert_restore_stops_when_listing_fails 4 || return 1
     assert_contains "the safety backup ran" "$(ls "$NETMON_REPO_ROOT/backups")" "pre-restore" || return 1
     assert_eq "running services" \
         "$(sort "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')" "go-netmon webui "
@@ -1719,6 +1806,22 @@ test_fake_docker_refuses_before_it_answers_or_acts() {
         fail "the fake rejected the ps query production issues: $out" || failed=1
     elif [ -z "$out" ]; then
         fail "the accepted ps query returned nothing, so the refusal above proves nothing" || failed=1
+    fi
+
+    # 2b. Every --status counts, and a state the stub does not model is refused.
+    printf 'grafana\n' >"$root/paused"
+    if ! out="$(_fd compose -p go-netmon -f /x.yml ps --services --status running --status paused)"; then
+        fail "the fake rejected two states: $out" || failed=1
+    fi
+    case "$out" in *grafana*) ;; *) fail "the fake dropped the second state: $out" || failed=1 ;; esac
+    if out="$(_fd compose -p go-netmon -f /x.yml ps --services --status running)"; then
+        case "$out" in *grafana*) fail "the fake listed a paused service as running: $out" || failed=1 ;; esac
+    fi
+    if out="$(_fd compose -p go-netmon -f /x.yml ps --services --status exited)"; then
+        fail "the fake accepted a state it does not model: $out" || failed=1
+    fi
+    if out="$(_fd compose -p go-netmon -f /x.yml ps --services --status)"; then
+        fail "the fake accepted --status with no value: $out" || failed=1
     fi
 
     # 3. "compose version --short <extra>" must print NOTHING before refusing.

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	mibstorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/promname"
+	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
 
 // MIBSeriesEstimate answers the question that has to be asked before a MIB is
@@ -365,16 +367,24 @@ func (s *Server) handleEstimateMIBSeries(w http.ResponseWriter, r *http.Request)
 	}
 
 	device, err := s.storage.GetDevice(r.Context(), deviceID)
-	if err != nil {
+	if errors.Is(err, storage.ErrDeviceNotFound) {
 		notFound := &ResourceNotFoundError{Kind: "device", ID: deviceID}
 		http.Error(w, notFound.Error(), http.StatusNotFound)
 		return
 	}
+	if err != nil {
+		respondStoreError(w, err)
+		return
+	}
 
 	storedMIB, err := s.storage.GetMIB(r.Context(), mibID)
-	if err != nil {
+	if errors.Is(err, storage.ErrMIBNotFound) {
 		notFound := &ResourceNotFoundError{Kind: "MIB", ID: mibID}
 		http.Error(w, notFound.Error(), http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		respondStoreError(w, err)
 		return
 	}
 
