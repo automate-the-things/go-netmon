@@ -270,11 +270,11 @@ your hardware.
 
 | Method | Behavior |
 |---|---|
-| `Load()` | Loads the built-in profiles, then calls `EnsureModuleCurrent` for each `mib.auto_load` name. A module that fails is logged and skipped |
+| `Load()` | Loads the built-in profiles, then calls `EnsureModuleCurrent` for each `mib.auto_load` name and parses every other stored module whose file is newer than its stored copy. A module that fails is logged and skipped |
 | `LoadModule(name)` | Parses and replaces the stored module unconditionally |
-| `EnsureModule(name)` | Parses only a module the store does not hold. Ignores the file's age |
-| `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used for `mib.auto_load`, and by the web UI at startup |
-| `HasModule(name)` | Reports whether the store holds the module |
+| `EnsureModule(name)` | Parses only a module the store does not hold. Takes the declared name only; a file name is an error. Ignores the file's age |
+| `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used by `Load`, and by the web UI at startup |
+| `HasModule(name)` | Reports whether the store holds the module that declares the name |
 | `Revision()` | A counter that increases after each load that wrote to the store |
 | `SetProgress(p)` | Installs a function that `Load` calls after each module. Call it before `Load` |
 | `GetStorage()`, `GetParser()` | Return the concrete `*storage.Storage` and `*parser.Parser` |
@@ -296,9 +296,15 @@ module record is returned. Clearing a module does not delete its `tbl:` records,
 so a table the file no longer defines stays in the store.
 
 `LoadModule` does not call `Reload`. gosmi keeps each module it has loaded, so a
-second load of an edited file in the same process stores the earlier content. A
-web UI import is not affected: it loads the uploaded file with `LoadUploadedFile`
-first, and is refused if the parser holds the module from another file.
+second load of an edited file in the same process stores the earlier content.
+`Load` therefore lists the changed modules before it parses anything, and an
+edited file takes effect at the next start. A stored module whose file cannot be
+read keeps its objects, and `Load` logs one warning for it.
+
+A web UI import does not wait for a restart: it loads the uploaded file with
+`LoadUploadedFile` first, and is refused if the parser holds the module from
+another file. `LoadModule` then stores the module the parser holds, also when
+another file declares it or has its name.
 
 A web UI import finds a module that is stored under another file name by its MIB
 record, or else by the path in the loader's store, so a refresh also works after a
@@ -314,21 +320,41 @@ the rest must be `my`, `mib`, `mi2` or `txt` in lower case, or absent. It ignore
 a search directory that does not exist when the parser starts, until gosmi is
 initialized again.
 
-A module is stored under the name it declares. The store is searched by declared
-name first, then by the base name of the stored file path. A name in
-`mib.auto_load` may therefore be a file name that differs from the module name,
-and the module is not parsed again on the next start unless its file has
-changed. A file whose path is unknown or that cannot be read counts as
-unchanged.
+A module is stored under the name it declares. Assigned and enabled modules are
+looked up by that name only (`EnsureModule`). `LoadModule` and
+`EnsureModuleCurrent` also accept the name of the module's file, so a name in
+`mib.auto_load` may be one. The declared name wins: a file name counts only when
+no file declares a module of that name. A module is not parsed again on the next
+start unless its file has changed. A file whose path is unknown or that cannot
+be read counts as unchanged.
 
-Two limits apply to such a file:
+When gosmi finds no file with the name of a module, or the file of that name
+declares another module, `moduleFiles` (`modulefile.go`) looks for the file that
+declares it. It reads each file in the search directories, of any extension, up
+to the word `DEFINITIONS`, and keeps the result for the process; a later lookup
+reads only files that are new or have another time or size. If several files
+declare the module, it takes the one the stored copy came from, else the first
+by search directory and then by file name, and logs all of them. A file named
+after the module that declares it, or whose header cannot be read, is never
+replaced by another one, even if it does not parse.
 
-- A parse is requested from gosmi by the name given. If the store does not hold
-  the module, name the file, not the module.
-- `ListModuleOIDs` matches the declared name only. Assign a device the declared
-  name: the file name selects no objects.
+A changed module is parsed again only from the file its stored copy came from,
+even if another file is named after the module. The loader compares the path and
+the declared name of what gosmi read with the stored record before it replaces
+anything. If gosmi read another copy first, the loader calls `Reload` and asks
+for the stored file. If gosmi cannot open that file, the stored objects stay and
+`Load` logs a warning. If the file now declares another module, the module is
+looked up again by its declared name.
 
-Name a file after the module it declares to avoid both.
+Three limits apply to a file whose name differs from its module:
+
+- gosmi resolves `IMPORTS` by file name only, so a module that imports from such
+  a file does not find it. Only a web UI import does (§4.1).
+- A file with the same name in an earlier search directory hides it.
+- A device must be assigned the declared name: the file name is reported as a
+  module that cannot be loaded.
+
+Name a file after the module it declares to avoid all three.
 
 ### 4.3 Concurrency
 
@@ -469,6 +495,7 @@ OIDs.
 | `make validate-mibs` | The MIB trees in `mibs/` |
 | `internal/mib/parser/unresolved_imports_test.go` | The typed result for unresolved IMPORTS |
 | `internal/mib/loader/freshness_test.go` | When a restart parses again, including differing file names |
+| `internal/mib/loader/modulefile_test.go` | Changed files outside `mib.auto_load`, and finding the file that declares a module |
 | `internal/mib/loader/revision_test.go` | The revision moves only when the store changes |
 | `internal/metrics/mib_index_test.go` | Late-loaded modules, failed rebuilds, concurrent poll and refresh, allocation-free lookups |
 | `internal/poller/metric_metadata_test.go` | One rebuild per device, none when nothing loaded, retry after failure |
