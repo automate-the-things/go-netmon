@@ -161,6 +161,10 @@ var textualTypes = map[string]bool{
 	"Bits":             true,
 	"Opaque":           true,
 	"Utf8String":       true,
+	"InetAddressIPv4":  true,
+	"InetAddressIPv6":  true,
+	"InetAddressIPv4z": true,
+	"InetAddressIPv6z": true,
 }
 
 // isTextualType reports whether a resolved MIB type carries text.

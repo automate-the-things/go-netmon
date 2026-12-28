@@ -2,7 +2,7 @@ package metrics
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,7 +100,7 @@ func NewTableIndexCache(store *storage.Storage) *TableIndexCache {
 	}
 
 	if err := cache.Refresh(); err != nil {
-		log.Printf("Warning: Failed to load table metadata: %v", err)
+		slog.Warn("Failed to load MIB table metadata", "error", err)
 	}
 
 	return cache
@@ -162,8 +162,8 @@ func (c *TableIndexCache) Refresh() error {
 	mibIndexRebuilds.WithLabelValues(rebuildOutcomeSuccess).Inc()
 	mibIndexLastRebuildTimestamp.SetToCurrentTime()
 
-	log.Printf("[TABLE INDEX CACHE] Indexed %d MIB objects and %d tables with index information",
-		c.index().objectCount(), len(c.index().tables))
+	slog.Info("Indexed MIB objects and tables",
+		"objects", c.index().objectCount(), "tables", len(c.index().tables))
 
 	return nil
 }
@@ -282,8 +282,8 @@ func (c *TableIndexCache) tableInfoFor(oid *mib.OIDMetadata) *TableIndexInfo {
 	if entryOID == "" {
 		entryOIDInfo, err := c.storage.GetOIDByName(oid.Module, oid.Name)
 		if err != nil {
-			log.Printf("Warning: Could not find OID for table entry %s in module %s: %v",
-				oid.Name, oid.Module, err)
+			slog.Warn("Failed to find the OID of a table entry",
+				"entry", oid.Name, "module", oid.Module, "error", err)
 			return nil
 		}
 		entryOID = entryOIDInfo.OID
@@ -314,8 +314,8 @@ func (c *TableIndexCache) tableInfoFor(oid *mib.OIDMetadata) *TableIndexInfo {
 	for i, indexName := range oid.Index {
 		indexOID, err := c.storage.GetOIDByName(oid.Module, indexName)
 		if err != nil {
-			log.Printf("Warning: Could not find index column %s in module %s: %v",
-				indexName, oid.Module, err)
+			slog.Warn("Failed to find an index column",
+				"column", indexName, "module", oid.Module, "error", err)
 			continue
 		}
 		tableInfo.IndexOIDs[i] = indexOID.OID
@@ -527,10 +527,10 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 		return "", 0
 	}
 
-	// Address types are OCTET STRING with their own rendering; InetAddress has a leading family sub-identifier.
+	// Address types are OCTET STRING with their own rendering; InetAddress has a leading length or family sub-identifier.
 	switch column.Type {
-	case "IpAddress", "InetAddress", "InetAddressIPv4", "InetAddressIPv6":
-		return parseIndexValue(parts, column.Type)
+	case "IpAddress", "InetAddress", "InetAddressIPv4", "InetAddressIPv6", "InetAddressIPv4z", "InetAddressIPv6z":
+		return decodeAddressColumn(parts, column)
 	}
 
 	switch column.BaseType {
@@ -571,6 +571,15 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 		indexType = inferTypeFromName(column.Name)
 	}
 	return parseIndexValue(parts, indexType)
+}
+
+// decodeAddressColumn decodes a column of an address type.
+func decodeAddressColumn(parts []string, column mib.IndexColumn) (string, int) {
+	// A fixed SIZE leaves no prefix to read the format from.
+	if column.Type == "InetAddress" && (column.FixedLength == 4 || column.FixedLength == 16) {
+		return renderAddress(parts, 0, column.FixedLength)
+	}
+	return parseIndexValue(parts, column.Type)
 }
 
 // subIDLength reads the length prefix of a variable-length index and reports
@@ -634,6 +643,14 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 		return renderAddress(parts, 0, 4)
 
 	case "InetAddress", "InetAddressIPv4", "InetAddressIPv6":
+		// The family types have a fixed SIZE, so their octets carry no prefix.
+		if indexType == "InetAddressIPv4" && len(parts) >= 4 {
+			return renderAddress(parts, 0, 4)
+		}
+		if indexType == "InetAddressIPv6" && len(parts) >= 16 {
+			return renderAddress(parts, 0, 16)
+		}
+
 		// InetAddress appears as type.length.octets or, after a separate type index, as length.octets; the first values decide which.
 		firstVal, err := strconv.Atoi(parts[0])
 		if err != nil {
@@ -664,6 +681,12 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 
 		// If we reach here, none of the format checks matched
 		return parts[0], 1
+
+	case "InetAddressIPv4z":
+		return renderZonedAddress(parts, 4)
+
+	case "InetAddressIPv6z":
+		return renderZonedAddress(parts, 16)
 
 	case "OCTET STRING", "OctetString", "DisplayString":
 		// Variable length string
@@ -707,6 +730,27 @@ func renderAddress(parts []string, offset, length int) (string, int) {
 		return formatIPv6(octets), end
 	}
 	return strings.Join(octets, "."), end
+}
+
+// renderZonedAddress renders an address of the given length and the four-octet
+// zone index after it as address%zone.
+func renderZonedAddress(parts []string, length int) (string, int) {
+	end := length + 4
+	if len(parts) < end {
+		return "", len(parts)
+	}
+
+	var zone uint32
+	for _, part := range parts[length:end] {
+		octet, err := strconv.ParseUint(part, 10, 8)
+		if err != nil {
+			return strings.Join(parts[:end], "."), end
+		}
+		zone = zone<<8 | uint32(octet)
+	}
+
+	address, _ := renderAddress(parts, 0, length)
+	return address + "%" + strconv.FormatUint(uint64(zone), 10), end
 }
 
 // formatIPv6 formats 16 octets as an IPv6 address
@@ -833,7 +877,7 @@ func ConvertSNMPResultsWithTableIndexes(
 
 		// Export learned tables back to index cache
 		if exported := oidLearner.ExportToIndexCache(indexCache); exported > 0 {
-			log.Printf("[OID LEARNER] Exported %d learned tables to index cache", exported)
+			slog.Info("Exported learned tables to the table index cache", "tables", exported)
 		}
 	}
 	samples := make([]*Sample, 0, len(results))

@@ -23,8 +23,8 @@ not have the counter.
 | `superseded` | another sample already holds that point of the series, or a newer one was accepted; only this sample is dropped | One or two for each device edit is normal. For a steady rate, look for overlapping polls |
 | `aged` | the sample waited longer than six flush intervals, or one minute if that is longer | Check `gonetmon_export_consecutive_failures` and the endpoint. If the endpoint is healthy, check for a step in the collector's clock |
 | `depth` | the queue reached its limit with fresh samples | The endpoint is slower than collection |
-| `rejected` | the endpoint refused a request with a status that is not retried | Read the endpoint's answer in the log |
-| `shutdown` | the process stopped with samples in the queue | Normal when the endpoint was down. The log has `DATA LOSS: N sample(s) never reached Prometheus` |
+| `rejected` | the endpoint refused a request with a status that is not retried | Read the status in the log line `Discarding samples the endpoint refused for good`. The endpoint's answer is not logged |
+| `shutdown` | the process stopped with samples in the queue | Normal when the endpoint was down. The log has `DATA LOSS: samples never reached Prometheus`, with the number in `samples` |
 
 ### Batches and samples
 

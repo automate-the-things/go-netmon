@@ -56,11 +56,12 @@ start.
 | Failed | An operation failed, but the device answered something |
 | Unreachable | The device answered nothing in the whole cycle. Also a failed poll |
 
-An answer is any SNMP response, including an error status, `tooBig`, or some rows of
-a walk that later failed. A timeout or a refused connection is not an answer
-(`internal/snmp/reachable.go`). An SNMP client that cannot be built counts as no answer.
-Any other socket error during a request, such as host unreachable, and a failure to
-open the credentials for a request are counted as an answer.
+An answer is any SNMP response, including an error status, `tooBig` (also when a smaller
+GET sent after it failed), or some rows of a walk that later failed. A timeout, a refused
+connection, and a host or network that cannot be reached (`no route to host`, `network is
+unreachable`, `host is down`) are not an answer (`internal/snmp/reachable.go`). An SNMP
+client that cannot be built counts as no answer. Any other socket error during a request
+and a failure to open the credentials for a request are counted as an answer.
 
 ### Abandoning a silent device
 
