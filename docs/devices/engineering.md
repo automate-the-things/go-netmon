@@ -18,10 +18,12 @@ Fields and status codes are in [api.md](../api/api.md#devices).
 ## Record rules
 
 - Names are unique.
-- `name`, `address` and `snmp_version` are required. A FIPS build answers
-  `400` to a version or protocol it does not permit (`internal/snmppolicy`). Nothing
-  else about the version's value or the credentials is checked when the device is
-  stored. The poller checks them when the device is registered.
+- `name`, `address` and `snmp_version` are required.
+- `snmp_version` is one of `1`, `2c`, `3`, `v1`, `v2c`, `v3`. Case and surrounding
+  space are ignored, and the lower-case form is stored. Any other value answers `400`.
+- A FIPS build answers `400` to a version or protocol it does not permit
+  (`internal/snmppolicy`). Nothing else about the credentials is checked when the
+  device is stored. The poller checks them when the device is registered.
 - `port` defaults to 161, on an update too. An update without a port moves a device
   on another port to 161.
 - `poll_interval` is at least 1 second. An absent value inherits

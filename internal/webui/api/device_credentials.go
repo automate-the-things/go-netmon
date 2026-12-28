@@ -61,7 +61,17 @@ func decodeDeviceWrite(r *http.Request) (deviceWriteRequest, error) {
 	case req.SNMPVersion == "":
 		return req, errors.New("snmp_version is required")
 	}
-	return req, storage.ValidatePollInterval(req.Name, req.PollInterval)
+	if err := storage.ValidatePollInterval(req.Name, req.PollInterval); err != nil {
+		return req, err
+	}
+
+	// Every later rule sees the version as it is stored.
+	version, err := storage.ParseSNMPVersion(req.SNMPVersion)
+	if err != nil {
+		return req, err
+	}
+	req.SNMPVersion = version
+	return req, nil
 }
 
 // mergeDeviceWrite returns the record a write produces: the request, with the
