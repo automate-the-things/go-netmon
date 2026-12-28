@@ -63,7 +63,7 @@ answers `400`. `GET /api/devices/status` differs: an `offset` past the end answe
 **Records that cannot be read.** `404` means that a record does not exist, and
 `500` that the storage read failed. Updates, deletes and assignments follow the
 same rule: `404` means that the record, or the assignment to remove, does not
-exist. The `estimate` of a device's MIB still answers `404` for both.
+exist.
 
 **Time limits.** The web UI server's read and write timeouts are 15 s
 (`ServerReadTimeout` and `ServerWriteTimeout` in `internal/webui/api/timeouts.go`).
