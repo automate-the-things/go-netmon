@@ -1,6 +1,6 @@
 # FIPS 140-3
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 go-netmon has an ordinary build and a FIPS build. The FIPS profile is
@@ -8,26 +8,54 @@ incomplete and tracked in
 [#4](https://github.com/jeremyhahn/go-netmon/issues/4): SNMPv3 encryption fails
 in it.
 
+## The module
+
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+
+That sentence describes a FIPS build with `GODEBUG=fips140=only`. It is the only
+claim that a page, a release note or a help text may make. The certificate
+belongs to the module, not to go-netmon.
+
+| Module | Used for |
+|---|---|
+| v1.26.0 | every FIPS build: `FIPS=1`, the `_fips` archives and the `-fips` images. The FIPS tests run with it |
+| `latest`, the module source in the Go toolchain | every standard release archive and image. The FIPS tests run with it a second time, to see a change in the coming module early. No FIPS artifact is built with it |
+
+A standard release binary starts with `fips140=on`: approved algorithms run
+through the module, and the others still work. It is not a FIPS artifact, and
+nothing is claimed for it. A local `make build-all` without `FIPS=1` sets no
+module.
+
+`FIPS_MODULE` in the `Makefile` is the version. `FIPS_MODULE_RECORDED` is the name
+that `go version -m` prints for it, which includes the hash of the module's
+source: `GOFIPS140=v1.26.0-cd900eea`. A standard release binary records
+`GOFIPS140=latest`. To move to another version, change both variables, the
+`fips` jobs of `ci.yml` and `release.yml`, and this page.
+
+`make release-check-modules` reads every binary in the release archives and fails
+if one records another module or none. The image builds check their binaries in
+the same way with `make check-build-module`.
+
 ## Build and run
 
 | | Ordinary | FIPS |
 |---|---|---|
 | Build | `make build-all` | `make build-all FIPS=1` |
-| One binary with Go | `go build ./cmd/webui` | `GOFIPS140=latest go build -tags fips ./cmd/webui` |
+| One binary with Go | `go build ./cmd/webui` | `GOFIPS140=v1.26.0 go build -tags fips ./cmd/webui` |
 | Local images | `make docker-build docker-build-webui` | `make docker-build docker-build-webui FIPS=1` |
 | Release archives | `make release-build` | `make release-build-fips` |
 | Run | no setting | `GODEBUG=fips140=only` in the environment |
 | Release archive name | default | `_fips` suffix |
 | Published image tag | default | `-fips` suffix; `NETMON_VARIANT=-fips` with `docker-compose.prod.yml` |
 
-`FIPS=1` sets `GOFIPS140=latest` and `-tags fips` for the `build*`,
+`FIPS=1` sets `GOFIPS140=v1.26.0` and `-tags fips` for the `build*`,
 `release-build` and `docker-build*` targets. The `test*` targets do not add the
 tag. A local FIPS image has the same name as the ordinary one,
 `go-netmon:latest` or `go-netmon-webui:latest`.
 
 **Set `GODEBUG=fips140=only` yourself.** The images, the systemd units and the
-compose files do not set it. Without it, a binary built with `GOFIPS140=latest`
-runs with `fips140=on`.
+compose files do not set it. Without it, a FIPS binary runs with
+`fips140=on`.
 
 Use `only`, not `on`. With `on`, Go still permits algorithms that are not
 approved. With `only`, such an operation returns an error or panics.
@@ -125,7 +153,8 @@ runtime refuses them. Both parts are necessary.
 ## CI
 
 The `fips` job in `.github/workflows/ci.yml` builds and tests with the `fips`
-tag, `GOFIPS140=latest` and `GODEBUG=fips140=only`. It runs on a push to `main`,
+tag and `GODEBUG=fips140=only`, once with `GOFIPS140=v1.26.0` and once with
+`GOFIPS140=latest`. `CI Passed` needs both. The job runs on a push to `main`,
 on `workflow_dispatch`, and on a pull request with the label `ci:full`. The
 release workflow has its own required FIPS job, with the same settings. Neither
 job runs the integration tests; those use the ordinary build.
@@ -146,6 +175,7 @@ put the feature behind the tag.
 ```sh
 go build ./...
 go test -count=1 ./...
-GOFIPS140=latest go build -tags fips ./...
+GOFIPS140=v1.26.0 go build -tags fips ./...
+GOFIPS140=v1.26.0 GODEBUG=fips140=only go test -count=1 -tags fips ./...
 GOFIPS140=latest GODEBUG=fips140=only go test -count=1 -tags fips ./...
 ```

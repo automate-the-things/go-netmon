@@ -994,6 +994,7 @@ test_release_build_builds_the_five_binaries_pure_go() {
     expect_success "make -n release-build" make -n -C "$REPO_DIR" --no-print-directory release-build VERSION=v1.2.3 || return 1
     expect_output "all five binaries" "for cmd in go-netmon webui netmon netmon-backup mib-importer;" || return 1
     expect_output "pure Go" "CGO_ENABLED=0 GOOS=linux" || return 1
+    expect_output "the toolchain's own module" "GOFIPS140=latest " || return 1
     expect_output "trimmed paths" "go build -trimpath" || return 1
     expect_output "stamped" "-X main.version=v1.2.3" || return 1
     expect_output "both architectures" "for arch in amd64 arm64;" || return 1
@@ -1009,8 +1010,103 @@ test_release_build_builds_the_five_binaries_pure_go() {
 test_release_build_fips_names_and_tags_the_fips_variant() {
     expect_success "make -n release-build-fips" make -n -C "$REPO_DIR" --no-print-directory release-build-fips VERSION=1.2.3 || return 1
     expect_output "fips tag" "go build -trimpath -tags fips" || return 1
+    expect_output "fips module" "GOFIPS140=v1.26.0 " || return 1
     # shellcheck disable=SC2016  # the recipe's own text, printed unexpanded by make -n
     expect_output "fips archive name" 'name="go-netmon_1.2.3_linux_${arch}_fips"'
+}
+
+# go_binary FILE MODULE builds a small program with GOFIPS140=MODULE.
+go_binary() {
+    local src="$TMPDIR_TEST/hello"
+    mkdir -p "$src"
+    printf 'module hello\n\ngo 1.24\n' >"$src/go.mod"
+    printf 'package main\n\nfunc main() {}\n' >"$src/main.go"
+    (cd "$src" && CGO_ENABLED=0 GOWORK=off GOFLAGS='' GOFIPS140="$2" go build -o "$1" .)
+}
+
+# archive DIST NAME BINARY packs BINARY as NAME.tar.gz, beside a file that is no binary.
+archive() {
+    local stage="$TMPDIR_TEST/stage"
+    mkdir -p "$1" "$stage/$2"
+    cp "$3" "$stage/$2/netmon"
+    echo text >"$stage/$2/LICENSE"
+    chmod 0644 "$stage/$2/LICENSE"
+    tar -czf "$1/$2.tar.gz" -C "$stage" "$2"
+}
+
+# check_modules DIST runs release-check-modules on the archives in DIST.
+check_modules() {
+    make -C "$REPO_DIR" --no-print-directory release-check-modules VERSION=v9.9.9 DIST_DIR="$1"
+}
+
+# The names are what the go command in use records, so a toolchain that
+# records another name for v1.26.0 fails here and not in a release.
+test_release_check_modules_refuses_another_module() {
+    local dist="$TMPDIR_TEST/module-dist" bin="$TMPDIR_TEST/module-bin" module arch
+    local fips=go-netmon_9.9.9_linux_arm64_fips std=go-netmon_9.9.9_linux_arm64
+    mkdir -p "$bin"
+    for module in off latest v1.0.0 v1.26.0; do
+        go_binary "$bin/$module" "$module" || return 1
+    done
+    expect_failure "no archives" check_modules "$dist" || return 1
+    for arch in amd64 arm64; do
+        archive "$dist" "go-netmon_9.9.9_linux_$arch" "$bin/latest"
+        archive "$dist" "go-netmon_9.9.9_linux_${arch}_fips" "$bin/v1.26.0"
+    done
+    expect_success "the right modules" check_modules "$dist" || return 1
+
+    archive "$dist" "$fips" "$bin/v1.0.0"
+    expect_failure "a FIPS binary with v1.0.0" check_modules "$dist" || return 1
+    expect_output "a FIPS binary with v1.0.0" "$fips.tar.gz: netmon: records GOFIPS140=v1.0.0-" || return 1
+    expect_output "a FIPS binary with v1.0.0" "want GOFIPS140=v1.26.0-" || return 1
+    archive "$dist" "$fips" "$bin/latest"
+    expect_failure "a FIPS binary with latest" check_modules "$dist" || return 1
+    expect_output "a FIPS binary with latest" "$fips.tar.gz: netmon: records GOFIPS140=latest, want GOFIPS140=v1.26.0-" || return 1
+    archive "$dist" "$fips" "$bin/off"
+    expect_failure "a FIPS binary without the setting" check_modules "$dist" || return 1
+    expect_output "a FIPS binary without the setting" "$fips.tar.gz: netmon: records GOFIPS140=(not set), want" || return 1
+    archive "$dist" "$fips" "$bin/v1.26.0"
+
+    archive "$dist" "$std" "$bin/v1.26.0"
+    expect_failure "a standard binary with v1.26.0" check_modules "$dist" || return 1
+    expect_output "a standard binary with v1.26.0" "$std.tar.gz: netmon: records GOFIPS140=v1.26.0-" || return 1
+    expect_output "a standard binary with v1.26.0" "want GOFIPS140=latest" || return 1
+    archive "$dist" "$std" "$bin/off"
+    expect_failure "a standard binary without the setting" check_modules "$dist" || return 1
+    expect_output "a standard binary without the setting" "$std.tar.gz: netmon: records GOFIPS140=(not set), want GOFIPS140=latest" || return 1
+    archive "$dist" "$std" "$REPO_DIR/scripts/release.sh"
+    expect_failure "an executable that is no Go binary" check_modules "$dist" || return 1
+    expect_output "an executable that is no Go binary" "$std.tar.gz: netmon: no Go build information" || return 1
+    archive "$dist" "$std" "$bin/latest"
+    expect_success "the right modules again" check_modules "$dist"
+}
+
+# The image builds check their binaries before the image exists, and a FIPS
+# build is made and tested with one module version, named in three files.
+test_every_build_names_the_same_module() {
+    local file job
+    for file in Dockerfile Dockerfile.webui; do
+        # shellcheck disable=SC2016  # the Dockerfile's own text
+        expect_equal "$file checks its binaries" 1 "$(grep -cxF '    make check-build-module FIPS="$FIPS"' "$REPO_DIR/$file" || true)" || return 1
+        expect_equal "$file builds the standard image with latest" 1 "$(grep -c '^RUN .* GOFIPS140=latest ' "$REPO_DIR/$file" || true)" || return 1
+    done
+    expect_success "make -n check-build-module" make -n -C "$REPO_DIR" --no-print-directory check-build-module || return 1
+    expect_output "standard module" "check-fips-module.sh latest " || return 1
+    expect_success "make -n check-build-module FIPS=1" make -n -C "$REPO_DIR" --no-print-directory check-build-module FIPS=1 || return 1
+    expect_output "fips module" "check-fips-module.sh v1.26.0-" || return 1
+    for file in ci release; do
+        run workflow_job "$REPO_DIR/.github/workflows/$file.yml" fips || return 1
+        expect_output "$file.yml tests both modules" "module: [v1.26.0, latest]" || return 1
+        expect_output "$file.yml uses the matrix" "GOFIPS140: \${{ matrix.module }}" || return 1
+        expect_output "$file.yml enforces" "GODEBUG: fips140=only" || return 1
+    done
+    # No image tag and no release before the archives passed their check.
+    for job in manifest publish; do
+        case $'\n'"$(workflow_needs "$REPO_DIR/.github/workflows/release.yml" "$job")"$'\n' in
+            *$'\n'binaries$'\n'*) ;;
+            *) printf '    release.yml: %s does not need binaries\n' "$job" >&2; return 1 ;;
+        esac
+    done
 }
 
 test_release_checksums_refuses_missing_assets() {
@@ -1046,7 +1142,7 @@ test_release_sbom_writes_the_asset_the_release_expects() {
 
     # release.yml writes it before the checksums that must cover it.
     runs="$(workflow_job "$rel" binaries | awk '$1 == "make" { print $2 }')"
-    expect_equal "release.yml builds, in order" "$(printf '%s\n' release-build release-build-fips release-sbom release-checksums)" "$runs"
+    expect_equal "release.yml builds, in order" "$(printf '%s\n' release-build release-build-fips release-check-modules release-sbom release-checksums)" "$runs"
 }
 
 # --- Makefile entry points --------------------------------------------------

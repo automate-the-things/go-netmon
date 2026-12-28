@@ -278,9 +278,18 @@ for `<ver>` the version without its `v` (`0.2.0`):
 | Asset | Contents |
 |---|---|
 | `go-netmon_<ver>_linux_amd64.tar.gz`, `..._linux_arm64.tar.gz` | `go-netmon`, `webui`, `netmon`, `netmon-backup`, `mib-importer` (static, `CGO_ENABLED=0`), `LICENSE`, `README.md`, `config.example.yaml`, `deploy/*.service` |
-| `go-netmon_<ver>_linux_<arch>_fips.tar.gz` | the same, built with the Go Cryptographic Module (`GOFIPS140=latest`, `-tags fips`); see [docs/fips/engineering.md](../fips/engineering.md) |
+| `go-netmon_<ver>_linux_<arch>_fips.tar.gz` | the FIPS build of the same (`GOFIPS140=v1.26.0`, `-tags fips`); see [docs/fips/engineering.md](../fips/engineering.md) |
 | `go-netmon_<ver>_sbom.cdx.json` | CycloneDX SBOM of the module's dependencies |
 | `SHA256SUMS` | the checksum of every asset above |
+
+The FIPS build uses the Go Cryptographic Module v1.26.0. The FIPS tests also run
+with the module of the Go toolchain (`latest`), but no FIPS archive or image is
+built with it. Set `GODEBUG=fips140=only` to run the FIPS build.
+
+The standard archives and images are built with `GOFIPS140=latest`. Their
+binaries start with `fips140=on`: approved algorithms run through the module, and
+the others, such as MD5 for an old SNMPv3 device, still work. They are not FIPS
+builds.
 
 Before 1.0 every release, `-alpha` and `-rc.N` included, is the Latest
 release. From 1.0 on, `-alpha` and `-rc.N` releases are marked as

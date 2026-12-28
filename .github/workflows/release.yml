@@ -298,12 +298,17 @@ jobs:
         run: make lint-scripts
 
   fips:
-    name: FIPS
+    name: FIPS (${{ matrix.module }})
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # As in ci.yml: FIPS artifacts are built with v1.26.0; latest is only tested.
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [v1.26.0, latest]
     env:
-      GOFIPS140: latest
+      GOFIPS140: ${{ matrix.module }}
       GODEBUG: fips140=only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -350,12 +355,15 @@ jobs:
           go-version-file: ${{ env.GO_VERSION_FILE }}
           cache: true
 
-      - name: Build the archives, the SBOM and SHA256SUMS
+      # release-check-modules fails the job when a FIPS binary records another
+      # module than v1.26.0, or a standard binary anything other than latest.
+      - name: Build and check the archives, the SBOM and SHA256SUMS
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           make release-build VERSION="${VERSION}"
           make release-build-fips VERSION="${VERSION}"
+          make release-check-modules VERSION="${VERSION}"
           make release-sbom VERSION="${VERSION}"
           make release-checksums VERSION="${VERSION}"
 
@@ -513,7 +521,8 @@ jobs:
   # carries the same tags with a -fips suffix.
   manifest:
     name: Manifest (${{ matrix.repository }}, ${{ matrix.variant }})
-    needs: [verify, image]
+    # binaries: no image tag is published for a release whose archives failed.
+    needs: [verify, image, binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -630,8 +639,7 @@ jobs:
 
           ## Install
 
-          Archives for linux/amd64 and linux/arm64, and \`_fips\` archives built
-          with the Go Cryptographic Module (GOFIPS140=latest):
+          Archives for linux/amd64 and linux/arm64, each with a \`_fips\` variant:
 
           \`\`\`bash
           curl -LO https://github.com/${REPO}/releases/download/${TAG}/go-netmon_${VERSION}_linux_amd64.tar.gz
@@ -649,6 +657,16 @@ jobs:
 
           Append \`-fips\` to a tag for the FIPS build (\`${VERSION}-fips\`).
           See docs/deployment/user.md.
+
+          ## Cryptographic module
+
+          The \`_fips\` archives and \`-fips\` images, with \`GODEBUG=fips140=only\` set:
+          Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+          The FIPS tests also run with the coming module (\`GOFIPS140=latest\`), which no FIPS artifact uses.
+
+          The standard archives and images are built with \`GOFIPS140=latest\` and start with
+          \`fips140=on\`: approved algorithms run through the module and others still work.
+          They are not FIPS artifacts.
           EOF
           } > "$RUNNER_TEMP/NOTES.md"
           cat "$RUNNER_TEMP/NOTES.md"
