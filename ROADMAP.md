@@ -50,6 +50,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 
 - **docs-match-main** — the SPEC, feature folders, README and references describe what main does — [#20](../../issues/20) — open
 - **qrdb-storage** — the store moves onto go-qrdb as a client — no issue — open
+- **tls13-only** — every TLS connection is TLS 1.3 — [#137](../../issues/137) — open
 
 ## Future
 

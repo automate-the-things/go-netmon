@@ -41,7 +41,8 @@ The system overview is [architecture/system-architecture.md](architecture/system
 | mibs | in progress | Imports MIB modules from files, including a file whose name differs from its module name. A restart parses a module again only when its file has changed. A module with unresolved IMPORTS loads degraded, and the parser, the import API and `netmon mib validate` report it. A module assigned to a device is loaded on demand. | [mibs/](mibs/) |
 | config-export-import | in progress | Exports devices, profiles and per-assignment rules as one archive and imports it, showing the change before applying it. The export carries the MIB sources, with each source path derived at read time. An export holds community strings and is written mode 0600. An import keeps stored SNMPv3 credentials. | [config-export-import/](config-export-import/) |
 | snmp-credentials | in progress | The poller holds SNMP credentials sealed with go-enclave and opens them only during a request. No API response returns a credential, and credentials are encrypted at rest ([#1](../../../issues/1)). | [snmp-credentials/](snmp-credentials/) |
-| fips | in progress | Builds with the `fips` tag and runs under `fips140=only`. Refuses MD5, SHA-1 and DES. Refuses SNMPv1 and v2c, and supports SNMPv3 `authPriv` ([#4](../../../issues/4)). | [fips/engineering.md](fips/engineering.md) |
+| fips | in progress | Builds with the `fips` tag on the Go Cryptographic Module v1.26.0 and runs under `fips140=only`; the tests also run on `latest` ([#136](../../../issues/136)). Refuses MD5, SHA-1 and DES. Refuses SNMPv1 and v2c, and supports SNMPv3 `authPriv` ([#4](../../../issues/4)). | [fips/engineering.md](fips/engineering.md) |
+| tls13-only | planned | Every TLS connection a go-netmon program makes is TLS 1.3, by the handbook's TLS standard (`software/conventions/tls.md`), applied in place because the project takes no TLS constructor from a layer below: the remote-write sender, the Prometheus queries, the web UI's client of the poller, the poller's client of the web UI, the MIB downloader, the backup tool and the Go client. One package builds the TLS configuration. No setting, flag, API field, environment variable or build tag selects a version. A peer that cannot speak TLS 1.3 is refused with a typed error that names it, and an `https` address never falls back to a lower version or to plaintext. The hybrid post-quantum key-exchange groups are offered first by default. Acceptance: each of these clients refuses a server that offers only TLS 1.2; CI fails a change that breaks a rule ([#137](../../../issues/137)). | none |
 | metrics | in progress | Writes samples to Prometheus by remote write in bounded batches. A sample older than one already sent does not reject its batch. Export counters exist from start, so alerts can fire. One sender is the only writer to the endpoint ([#2](../../../issues/2)). Entity sensor metadata is kept for one poll only. | [metrics/](metrics/) |
 | api | in progress | Serves device, MIB, profile, alarm and configuration state over HTTP to the web UI and the CLI. Endpoints serve poller-updated state rather than querying per request ([#3](../../../issues/3)). Only the SNMP test and walk endpoints contact a device during a request. | [api/](api/) |
 | ci | in progress | `make security` scans dependencies with trivy as well as the linked standard library. Every CI template file is current ([#12](../../../issues/12)). No job path prunes a shared Docker daemon ([#10](../../../issues/10)). | [testing/engineering.md](testing/engineering.md) |
@@ -56,7 +57,7 @@ The system overview is [architecture/system-architecture.md](architecture/system
 - Poller control API and Prometheus metrics endpoint, served by `cmd/go-netmon`; [api/api.md](api/api.md#poller-control-api).
 - `netmon` CLI, a client of the management API (`cmd/netmon`); [cli/cli.md](cli/cli.md).
 - Go client for the management API (`pkg/client`); [api/sdk.md](api/sdk.md).
-- `mib-importer` tool (`cmd/mib-importer`); [mibs/cli.md](mibs/cli.md).
+- `mib-importer` tool (`cmd/mib-importer`) and `check-oid`, which prints one stored object (`cmd/check-oid`); [mibs/cli.md](mibs/cli.md).
 - `netmon-backup` tool behind `make backup` and `make restore` (`cmd/netmon-backup`); [backup-restore/cli.md](backup-restore/cli.md).
 - `make deploy` and `make migrate`; [deployment/cli.md](deployment/cli.md).
 
@@ -65,4 +66,5 @@ The system overview is [architecture/system-architecture.md](architecture/system
 - Every issue in the current milestone is closed or moved to a later one.
 - CI is green on `main` for both the ordinary and the `fips` build.
 - `make release-alpha`, `make release-candidate` and `make release` cut a release from `main` through the release workflow.
+- TLS conforms to the handbook's TLS standard, 1.3 only (`tls13-only`).
 - SPEC.md and ROADMAP.md agree feature for feature.
