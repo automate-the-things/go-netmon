@@ -27,6 +27,7 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 - **series-cost** — a MIB's series are estimated before it is enabled — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **cli** — `netmon` and the Go client manage the service — [v0.2.0](../../releases/tag/v0.2.0) — done
 - **logging** — structured, configurable logs — [v0.2.0](../../releases/tag/v0.2.0) — done
+- **testing** — integration suite pinned to production's Prometheus major version — [#123](../../issues/123) — done
 
 ## Now
 
@@ -40,7 +41,6 @@ It stores state in PebbleDB and writes metrics to Prometheus by remote-write.
 - **ci** — CI template files current — [#12](../../issues/12) — in review
 - **ci** — no Docker prune in job paths — [#10](../../issues/10) — open
 - **docs** — every page indexed, with a verified banner — release checklist — open
-- **testing** — integration suite pinned to production's Prometheus major version — release checklist — open
 - **devices** — a renamed device stops polling under its old name — release checklist — open
 - **startup-sync** — SNMPv1 devices are read at start too — release checklist — open
 - **mibs** — an unresolved import is reported wherever a module is loaded — release checklist — open
