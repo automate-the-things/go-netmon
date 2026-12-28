@@ -196,7 +196,7 @@ systemctl restart go-netmon
 
 The journal gives every line of the services the same priority, so
 `journalctl -p err` does not find their errors. Search the text instead, for
-example `journalctl -u go-netmon -g 'error|failed|warning'`.
+example `journalctl -u go-netmon -g 'error|failed|warn'`.
 
 To change the logging level, edit `logging.level` in
 `/etc/go-netmon/config.yaml` and restart.
@@ -250,7 +250,8 @@ Prometheus or point the URL at one that exists.
 the web UI. If `go-netmon-webui` is down, the poller starts with nothing to
 poll and logs `Continuing with local configuration...`. A good start logs
 `Successfully synchronized configuration` with the number of devices.
-`0 enabled devices` is normal: it counts the devices in `config.yaml` only.
+`Poller started successfully` with 0 in `enabled_devices` is normal: it counts the
+devices in `config.yaml` only.
 Check `journalctl -u go-netmon-webui`. When the web UI starts, it registers its
 devices with the running poller. If it logs `failed to register device`, restart
 the poller once the web UI is up.

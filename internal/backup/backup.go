@@ -262,12 +262,16 @@ func (s *Service) planBackup(ctx context.Context, opts Options) (*backupPlan, er
 	return plan, nil
 }
 
-// runBackup does the stopped-window work and restores the running services on every exit path.
+// runBackup does the stopped-window work and starts the services it stopped again on every exit path.
 // The first error is set when the copy succeeded but services are down or their state is unknown.
 func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, keepStopped bool) (*Manifest, time.Duration, error, error) {
-	running, err := s.cfg.Docker.RunningServices(ctx)
+	active, restarting, err := s.cfg.Docker.ActiveServices(ctx)
 	if err != nil {
 		return nil, 0, nil, err
+	}
+	if len(restarting) > 0 {
+		// The check after the restart can meet a crash loop while it runs.
+		s.warn("these services were already restarting before the backup: %s", strings.Join(restarting, ", "))
 	}
 
 	var restartErr error
@@ -284,28 +288,28 @@ func (s *Service) runBackup(ctx context.Context, plan *backupPlan, dst *Root, ke
 			s.warn("--keep-stopped: leaving the stack stopped")
 			return
 		}
-		if len(running) == 0 {
+		if len(active) == 0 {
 			return
 		}
-		s.info("starting services again: %s", strings.Join(running, ", "))
+		s.info("starting services again: %s", strings.Join(active, ", "))
 		// Deliberately detached from ctx: an interrupted or timed-out backup
 		// must still put the stack back, and a canceled context would cancel
 		// the very command that does it.
 		restartCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		startServicesErr := s.cfg.Docker.StartServices(restartCtx, running)
+		startServicesErr := s.cfg.Docker.StartServices(restartCtx, active)
 		downtime = s.cfg.Now().Sub(stopped)
 		if startServicesErr != nil {
 			s.warn("could not start services again: %v", startServicesErr)
 		}
-		restartErr = s.checkRestarted(ctx, plan.dir, running, startServicesErr)
+		restartErr = s.checkRestarted(ctx, plan.dir, active, startServicesErr)
 	}
 	// Registered before the stop, which can fail with some services already down.
 	defer restart()
 
-	if len(running) > 0 {
-		s.info("stopping services for a consistent copy: %s", strings.Join(running, ", "))
-		if stopServicesErr := s.cfg.Docker.StopServices(ctx, running); stopServicesErr != nil {
+	if len(active) > 0 {
+		s.info("stopping services for a consistent copy: %s", strings.Join(active, ", "))
+		if stopServicesErr := s.cfg.Docker.StopServices(ctx, active); stopServicesErr != nil {
 			return nil, 0, nil, stopServicesErr
 		}
 	} else {

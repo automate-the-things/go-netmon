@@ -191,13 +191,14 @@ Request body of the two `POST /api/snmp/*` endpoints:
 | `port` | Default `161` |
 | `community` | SNMPv1 and v2c |
 | `username`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password` | SNMPv3 |
-| `timeout` | Accepted and ignored |
+| `timeout` | Test only: seconds for the whole test, at most the 8 s budget. `0` uses the budget, a negative value answers `400`. Walk ignores it |
 | `oid`, `limit` | Walk only. A `limit` of `0` uses the default |
 
 Test result: `{"success", "message", "device"?, "address"?, "duration",
 "results"?: [{"oid", "name", "type", "value"}], "error"?, "timed_out"?,
 "rejected"?, "sys_descr"?, "sys_name"?, "sys_uptime"?, "sys_contact"?,
 "sys_location"?}`. A test uses a 2 s timeout, 2 retries and an 8 s budget.
+A `timeout` below 6 s shortens each attempt so that all three fit.
 
 Walk result: `{"success", "message"?, "device"?, "address"?, "root", "count",
 "truncated"?, "duration", "varbinds": [{"oid", "name"?, "module"?, "type",

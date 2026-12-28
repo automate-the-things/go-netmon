@@ -19,7 +19,7 @@
 | `integration_test.go` | Poll the simulator, export to Prometheus, query it back |
 | `ordering_test.go` | How the exporter behaves when the receiver refuses out-of-order samples |
 | `endpoint_cost_test.go` | Counts each endpoint's Prometheus queries and compares them with the audit in `docs/api/engineering.md` |
-| `backup_test.go` | Volume round trips against a sibling Docker daemon; skipped without one |
+| `backup_test.go` | Volume round trips against a sibling Docker daemon. Without one they fail under `run-tests.sh`, and skip under a plain `go test` |
 | `table_index_test.go` | Table index extraction, and the poll-to-remote-write pipeline against an in-process agent. No build tag, so `make test` runs it too |
 
 ## Adding a test

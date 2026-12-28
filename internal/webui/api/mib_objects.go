@@ -123,7 +123,7 @@ func PlanMIBObjects(
 	planned := make([]MIBObjectDecision, 0, len(decisions))
 	for _, decision := range decisions {
 		planned = append(planned, MIBObjectDecision{
-			MIBObject: newMIBObject(decision.Object),
+			MIBObject: NewMIBObject(decision.Object),
 			Kind:      string(decision.Kind),
 			Polled:    decision.Polled,
 			Reason:    string(decision.Reason),

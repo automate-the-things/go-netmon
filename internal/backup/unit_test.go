@@ -564,6 +564,7 @@ func (nopDocker) ForeignContainers(context.Context) ([]Container, error)      { 
 func (nopDocker) ComposeVolumes(context.Context) ([]string, error)            { return nil, nil }
 func (nopDocker) ComposeServices(context.Context) ([]ComposeService, error)   { return nil, nil }
 func (nopDocker) RunningServices(context.Context) ([]string, error)           { return nil, nil }
+func (nopDocker) ActiveServices(context.Context) (a, r []string, err error)   { return nil, nil, nil }
 func (nopDocker) StopServices(context.Context, []string) error                { return nil }
 func (nopDocker) StartServices(context.Context, []string) error               { return nil }
 func (nopDocker) CreateVolumes(context.Context) error                         { return nil }

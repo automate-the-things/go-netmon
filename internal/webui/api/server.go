@@ -59,6 +59,9 @@ type Server struct {
 	promClient      *PrometheusClient
 	goNetmonBaseURL string
 
+	// deviceNames serializes the writes of a device name and their poller sync.
+	deviceNames nameLocks
+
 	// pollingConfig is the poller's global timing. It is what lets a device
 	// that inherits the default report the interval it is really polled at.
 	// Read it through s.polling(), which fills in a zero value.
@@ -179,8 +182,8 @@ type MIBObject struct {
 	Index []string `json:"index,omitempty"`
 }
 
-// newMIBObject converts stored OID metadata to its wire representation.
-func newMIBObject(oid *mib.OIDMetadata) MIBObject {
+// NewMIBObject converts stored OID metadata to its wire representation.
+func NewMIBObject(oid *mib.OIDMetadata) MIBObject {
 	return MIBObject{
 		OID:         oid.OID,
 		Name:        oid.Name,

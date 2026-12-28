@@ -3722,7 +3722,8 @@ class MonitoringApp {
         return intent === undefined ? !!obj.polled : intent;
     }
 
-    // objectControl maps the server's verdict to a control: toggle, via-table, never or paused; unknown reasons get a toggle.
+    // objectControl maps the server's verdict to a control: toggle, via-table, capped-row, never or paused;
+    // unknown reasons get a toggle.
     objectControl(obj) {
         if (obj.polled) return 'toggle';
         switch (obj.reason) {
@@ -3730,6 +3731,8 @@ class MonitoringApp {
             case 'not-accessible':
             case 'not-current': return 'never';
             case 'module-disabled': return 'paused';
+            // A row node is only ever collected by its table's walk, so the table is its control.
+            case 'capped-by-max-oids': return obj.kind === 'entry' ? 'capped-row' : 'toggle';
             default: return 'toggle';
         }
     }
@@ -3827,6 +3830,17 @@ class MonitoringApp {
                     Ticking the box adds <code class="mono">${this.escapeHtml(this.anchoredPattern(obj.name))}</code>.</span>
                 `;
             case 'capped-by-max-oids':
+                if (this.objectControl(obj) === 'capped-row') {
+                    const table = this.objectTableFor(obj);
+                    const tableName = table ? this.escapeHtml(table.name) : 'its table';
+                    const advice = table && this.objectChecked(table)
+                        ? `${tableName} is ticked, so its walk returns this row once saved.`
+                        : `Tick ${tableName} to raise the cap and collect it.`;
+                    return `
+                        <span class="tag-badge">capped-by-max-oids</span>
+                        <span>The max-OIDs cap leaves out ${tableName}, and only its walk returns this row. ${advice}</span>
+                    `;
+                }
                 return `
                     <span class="tag-badge">capped-by-max-oids</span>
                     <span>The max-OIDs cap (${this.objectPicker.draft.max_oids || 0}) was already spent by the time the
@@ -3839,11 +3853,15 @@ class MonitoringApp {
 
     // ---- selection edits -------------------------------------------------
 
-    // maxOidsNeededFor counts the polled or capped objects at or before this one in server order.
+    // maxOidsNeededFor counts what the server's cap counts at or before this object, in server order: each
+    // polled or capped scalar and table, and a column only when no table the raised cap walks returns it.
     maxOidsNeededFor(target) {
+        const { plan, index } = this.objectPicker;
+        const spends = obj => !!obj && obj.kind !== 'entry' && (obj.polled || obj.reason === 'capped-by-max-oids');
         let needed = 0;
-        for (const obj of this.objectPicker.plan.objects || []) {
-            if (obj.polled || obj.reason === 'capped-by-max-oids') needed++;
+        for (const obj of plan.objects || []) {
+            const walked = obj.kind === 'column' && spends(index.get(obj.table_oid));
+            if (spends(obj) && !walked) needed++;
             if (obj.oid === target.oid) break;
         }
         return needed;
@@ -4430,6 +4448,7 @@ class MonitoringApp {
             'via-table': stopping
                 ? { glyph: '✓', cls: 'is-stopping', label: `Collected by the ${table.name} walk, which is unticked and will stop when saved` }
                 : { glyph: '✓', cls: 'is-on', label: `Collected by the ${table ? table.name : 'table'} walk` },
+            'capped-row': { glyph: '—', cls: 'is-never', label: `${obj.name} is collected only by the ${table ? table.name : 'table'} walk, which the max-OIDs cap leaves out` },
             never: { glyph: '—', cls: 'is-never', label: `${obj.name} cannot be polled` },
             paused: { glyph: '—', cls: 'is-never', label: `${obj.name} is not polled: the module is paused` }
         };
