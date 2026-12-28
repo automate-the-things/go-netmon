@@ -156,9 +156,17 @@ compose_volume_names() {
     compose config --volumes
 }
 
-# compose_running_services lists services with a running container.
+# compose_running_services [STATE...] lists the services with a container in one
+# of the states, and fails when compose does. The default is every state in which
+# a container can write to its volume, now or without a further command.
+# compose adds up every --status; a second --filter would replace the first.
 compose_running_services() {
-    compose ps --services --filter status=running 2>/dev/null || true
+    local state args=()
+    [ "$#" -gt 0 ] || set -- running restarting paused
+    for state in "$@"; do
+        args+=(--status "$state")
+    done
+    compose ps --services "${args[@]}"
 }
 
 # compose_service_images emits "service<TAB>image<TAB>image-id" for every

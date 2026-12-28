@@ -160,10 +160,16 @@ fi
 
 # --- restart guard --------------------------------------------------------
 
-# Services running when we started. The stack is returned to exactly this set,
-# including on any failure or interrupt: a backup must never be the reason
-# monitoring stayed down.
-mapfile -t running_services < <(compose_running_services)
+# Services running, restarting or paused when we started. All of them are started
+# again, including on any failure or interrupt: a backup must never be the reason
+# monitoring stayed down. Without this list the copy would not be cold.
+if ! listed="$(compose_running_services)" || ! restarting="$(compose_running_services restarting)"; then
+    die "could not list the running services; refusing to copy data that one of them may be using (check 'docker compose -p $NETMON_PROJECT ps')"
+fi
+running_services=()
+# An empty listing is not an empty service name.
+[ -z "$listed" ] || mapfile -t running_services <<<"$listed"
+[ -z "$restarting" ] || warn "services already restarting before the backup: ${restarting//$'\n'/ }"
 
 restarted=0
 restart_failed=0
@@ -477,12 +483,16 @@ info "verify with: scripts/restore.sh --from '$backup_dir' --verify-only"
 
 # restore.sh reads status 3 as "complete backup, failed restart".
 if [ "$restart_failed" -eq 1 ]; then
-    mapfile -t services_up < <(compose_running_services)
-    services_down=()
-    for svc in "${running_services[@]}"; do
-        selection_has "$svc" "${services_up[@]}" || services_down+=("$svc")
-    done
     warn "the backup is complete: $backup_dir"
-    warn "but starting the services again failed; services not running: ${services_down[*]:-none}"
+    if listed="$(compose_running_services running)"; then
+        mapfile -t services_up <<<"$listed"
+        services_down=()
+        for svc in "${running_services[@]}"; do
+            selection_has "$svc" "${services_up[@]}" || services_down+=("$svc")
+        done
+        warn "but starting the services again failed; services not running: ${services_down[*]:-none}"
+    else
+        warn "but starting the services again failed, and their state could not be checked (check 'docker compose -p $NETMON_PROJECT ps')"
+    fi
     exit 3
 fi
