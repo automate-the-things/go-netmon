@@ -17,14 +17,18 @@ It takes no arguments. No flag is required.
 | `--referenced-mibs` | bool | `false` | Carry only the modules a device or profile assigns |
 
 With `--output` the file has mode 0600, also when it existed with another mode.
-The command writes a temporary file in the same directory and renames it over
-FILE, so you must be able to read and write the directory, and a failed write keeps the old file. A
-symbolic link stays, and the file it names is replaced. A FILE that is an
-open descriptor, such as `/dev/stdout`, or that is not a regular file, such as a
-named pipe, is written to directly and keeps its mode. A FILE that ends in a
+You must be able to read and write the directory of FILE:
+
+- If FILE exists, the command writes a temporary file in the same directory and
+  puts it in the place of FILE. A failed write keeps the old file.
+- If FILE does not exist, the command creates it. A failed write removes it.
+
+A symbolic link stays, and the file it names is replaced or created. A FILE that
+is an open descriptor, such as `/dev/stdout`, or that is not a regular file, such
+as a named pipe, is written to directly and keeps its mode. A FILE that ends in a
 slash names a directory, so the command refuses it.
 
-The command also refuses these targets and writes nothing:
+The command also refuses these targets and leaves the files that are there:
 
 - `/proc/self/exe` and `/proc/<pid>/exe`, always
 - a link in `/proc`, such as one in `/proc/<pid>/map_files`, whose text gives a
@@ -35,9 +39,12 @@ The command also refuses these targets and writes nothing:
   has another root directory
 - a symbolic link that the system does not let you follow, for example one of
   another user in a shared directory such as `/tmp`
-- a symbolic link that leads to another file while the command runs
-- a chain of more than 40 symbolic links, if one of the first 20 is in a shared
-  directory such as `/tmp`
+- a path that leads to another file while the command runs, because a link to
+  the file or to one of its directories changed
+- a file that another program replaces or creates while the command runs
+- a path with more than 40 symbolic links, counting links to directories
+- an existing file on a file system that cannot exchange two files in one step,
+  such as NFS, unless you own the directory and no other user can write to it
 
 The command refuses to write an archive to a terminal. Without `--output` the
 output is the payload, and `--json` has no effect. With `--output` the command
