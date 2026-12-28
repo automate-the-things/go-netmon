@@ -40,7 +40,10 @@ func (e *NoOIDsError) Error() string {
 // GetError reports a transport-level failure performing an SNMP GET.
 type GetError struct {
 	Count int
-	Err   error
+	// Answered reports that the agent answered an earlier request of the same
+	// GET, with tooBig, before this one failed.
+	Answered bool
+	Err      error
 }
 
 func (e *GetError) Error() string {

@@ -52,6 +52,7 @@ type Server struct {
 	mibLoader       MIBLoader
 	storage         *storage.Storage
 	mibStoragePath  string
+	mibImports      importLock
 	dbPath          string
 	configBackups   string
 	pollerClient    PollerClient

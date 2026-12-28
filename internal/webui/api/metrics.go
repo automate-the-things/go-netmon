@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -64,11 +63,11 @@ func (s *Server) handleGetSystemInfo(w http.ResponseWriter, r *http.Request) {
 	// Build query for snmp_system_info metric
 	query := fmt.Sprintf("snmp_system_info{device=%q}", req.Device)
 
-	log.Printf("Querying system info for device %s: %s", req.Device, query)
+	s.log().DebugContext(r.Context(), "Querying system info", "device", req.Device)
 
 	metrics, err := s.promClient.Query(r.Context(), query)
 	if err != nil {
-		log.Printf("ERROR querying Prometheus for system info: %v", err)
+		s.log().ErrorContext(r.Context(), "Failed to query system info", "device", req.Device, "error", err)
 		http.Error(w, fmt.Sprintf("failed to query system info: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -105,7 +104,7 @@ func (s *Server) handleGetSystemInfo(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// No data found, return empty values
 		timestamp = time.Now().Unix()
-		log.Printf("No system info found for device %s", req.Device)
+		s.log().DebugContext(r.Context(), "No system info found", "device", req.Device)
 	}
 
 	response := SystemInfoResponse{
@@ -171,8 +170,8 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	step := calculateStep(end.Sub(start))
 
-	log.Printf("Querying metrics: metric=%s, start=%s, end=%s, step=%s",
-		req.Metric, start.Format(time.RFC3339), end.Format(time.RFC3339), step)
+	s.log().DebugContext(r.Context(), "Querying metrics",
+		"metric", req.Metric, "start", start, "end", end, "step", step)
 
 	// Query Prometheus
 	if s.promClient == nil {
@@ -187,7 +186,7 @@ func (s *Server) handleMetricsQuery(w http.ResponseWriter, r *http.Request) {
 
 	metrics, err := s.promClient.QueryRange(ctx, query, start, end, step)
 	if err != nil {
-		log.Printf("ERROR querying Prometheus: %v", err)
+		s.log().ErrorContext(ctx, "Failed to query metrics", "metric", req.Metric, "error", err)
 		http.Error(w, fmt.Sprintf("failed to query metrics: %v", err), http.StatusInternalServerError)
 		return
 	}

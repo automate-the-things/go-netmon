@@ -4,6 +4,7 @@ package parser
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sleepinggenius2/gosmi"
 	"github.com/sleepinggenius2/gosmi/models"
+	"github.com/sleepinggenius2/gosmi/smi"
 	"github.com/sleepinggenius2/gosmi/types"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
@@ -194,8 +196,16 @@ func (p *Parser) ParseModuleWithReport(
 	}
 
 	// Nothing resolved despite defined objects: reload once and retry to clear a cached IMPORTS failure.
+	// The retry reads the file the module came from, which need not be named for the module,
+	// and the modules it imports from theirs.
 	if len(objects) == 0 && report.UnresolvedCount() > 0 {
-		p.reloadLocked()
+		if module, getErr := gosmi.GetModule(moduleName); getErr == nil && module.Path != "" {
+			if _, loadErr := p.loadExactFileLocked(module.Path, filepath.Base(module.Path), newDependencies(nil)); loadErr != nil {
+				return nil, nil, loadErr
+			}
+		} else {
+			p.reloadLocked()
+		}
 		return p.parseModuleLocked(moduleName)
 	}
 
@@ -855,4 +865,245 @@ func (p *Parser) LoadModuleFromFile(path string) (*mib.ModuleInfo, error) {
 	moduleName := strings.TrimSuffix(filename, filepath.Ext(filename))
 
 	return p.loadModuleLocked(moduleName)
+}
+
+// ModuleFiles names the file a module was stored from, or "" when none is known.
+// The parser calls it with its lock held, so it must not use the parser.
+type ModuleFiles func(module string) string
+
+// LoadUploadedFile loads the module in the file at path, whatever other files on
+// the search path share its base name or the name of its module. When a module of
+// the declared name was already loaded, every loaded module is discarded first.
+//
+// The modules it imports, directly or through others, are read again from the
+// files they were loaded from. One the parser neither holds nor finds by name is
+// read from the file that files gives for it, which may be nil. One that cannot
+// be read is left out: see MissingDependencies.
+func (p *Parser) LoadUploadedFile(path string, files ModuleFiles) (*mib.ModuleInfo, error) {
+	gosmiLibrary.Lock()
+	defer gosmiLibrary.Unlock()
+
+	path = filepath.Clean(path)
+	deps := newDependencies(files)
+	info, err := p.readFileLocked(path, fileModuleName(path))
+	if err == nil && deps.held[info.Name] == "" && len(deps.order(info.Name)) == 0 {
+		return info, nil
+	}
+	return p.loadExactFileLocked(path, fileModuleName(path), deps)
+}
+
+// LoadExactFile discards every loaded module and loads the one in the file at
+// path, whatever other files on the search path share its base name. The module
+// stays loaded under the name it declares, so a later load by that name uses it.
+// The modules it imports are read as LoadUploadedFile does.
+func (p *Parser) LoadExactFile(path string, files ModuleFiles) (*mib.ModuleInfo, error) {
+	gosmiLibrary.Lock()
+	defer gosmiLibrary.Unlock()
+
+	return p.loadExactFileLocked(path, filepath.Base(path), newDependencies(files))
+}
+
+// loadExactFileLocked is LoadExactFile for a caller already holding the lock.
+// It asks gosmi for the file by the given name.
+func (p *Parser) loadExactFileLocked(path, name string, deps *dependencies) (*mib.ModuleInfo, error) {
+	path = filepath.Clean(path)
+
+	// What the file imports is known only once it is loaded, and what those
+	// modules import once they are. So load it again until the order is settled:
+	// gosmi resolves the names of a module while it loads it, and never after.
+	var first []string
+	for {
+		p.reloadLocked()
+		if !p.readDependenciesLocked(first, deps) {
+			first = slices.DeleteFunc(first, func(module string) bool { return deps.file[module] == "" })
+			continue
+		}
+
+		// A dependency can be called what the file is called.
+		if loadedModules()[name].Name != "" {
+			name = filepath.Base(path)
+		}
+		info, err := p.readFileLocked(path, name)
+		if err != nil {
+			p.reloadLocked()
+			return nil, err
+		}
+
+		order := deps.order(info.Name)
+		if slices.Equal(order, first) {
+			return info, nil
+		}
+		first = order
+	}
+}
+
+// readDependenciesLocked loads the modules from their files. It stops at one
+// that cannot be read, marks it so and returns false: gosmi may then hold another
+// module from that file.
+func (p *Parser) readDependenciesLocked(modules []string, deps *dependencies) bool {
+	for _, module := range modules {
+		if loadedModules()[module].Name != "" {
+			continue
+		}
+		path := deps.file[module]
+		info, err := p.readFileLocked(path, filepath.Base(path))
+		if err != nil || info.Name != module {
+			deps.file[module] = ""
+			return false
+		}
+	}
+	return true
+}
+
+// dependencies finds the files of the modules that a reloaded one imports.
+type dependencies struct {
+	// held is the file of every module loaded before the reload.
+	held map[string]string
+
+	// recorded gives the file of a module that was not loaded; it may be nil.
+	recorded ModuleFiles
+
+	// file is the file to read each module from, "" for one that cannot be read.
+	file map[string]string
+}
+
+// newDependencies notes the modules gosmi holds. The caller holds the lock.
+func newDependencies(recorded ModuleFiles) *dependencies {
+	deps := &dependencies{held: make(map[string]string), recorded: recorded, file: make(map[string]string)}
+	for name, module := range loadedModules() {
+		deps.held[name] = module.Path
+	}
+	return deps
+}
+
+// order names the modules to read from their files before the given loaded one,
+// each after those it imports itself. Modules that gosmi found by name in the
+// right file are not among them.
+func (d *dependencies) order(module string) []string {
+	loaded := loadedModules()
+	var order []string
+	for _, name := range withImports(loaded, module) {
+		if name == module {
+			continue
+		}
+		path, known := d.file[name]
+		if !known {
+			path = d.held[name]
+			if path == "" && loaded[name].Name == "" && d.recorded != nil {
+				path = d.recorded(name)
+			}
+			if path == "" || path == loaded[name].Path {
+				continue
+			}
+			path = filepath.Clean(path)
+			d.file[name] = path
+		}
+		if path != "" {
+			order = append(order, name)
+		}
+	}
+	return order
+}
+
+// loadedModules is every module gosmi holds, by name. Unlike gosmi.GetModule, it
+// does not load one that is missing. The caller holds the lock.
+func loadedModules() map[string]gosmi.SmiModule {
+	loaded := make(map[string]gosmi.SmiModule)
+	for _, module := range gosmi.GetLoadedModules() {
+		loaded[module.Name] = module
+	}
+	return loaded
+}
+
+// withImports names the modules and all they import, directly or through others,
+// once each and after those they import.
+func withImports(loaded map[string]gosmi.SmiModule, modules ...string) []string {
+	var names []string
+	seen := make(map[string]bool)
+	var add func(name string)
+	add = func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		if module, ok := loaded[name]; ok {
+			for _, imp := range module.GetImports() {
+				add(imp.Module)
+			}
+		}
+		names = append(names, name)
+	}
+	for _, name := range modules {
+		add(name)
+	}
+	return names
+}
+
+// MissingDependencies names, sorted, those of the modules and of all they import,
+// directly or through others, that are not loaded.
+func (p *Parser) MissingDependencies(modules ...string) []string {
+	gosmiLibrary.Lock()
+	defer gosmiLibrary.Unlock()
+
+	loaded := loadedModules()
+	missing := slices.DeleteFunc(withImports(loaded, modules...), func(name string) bool {
+		return loaded[name].Name != ""
+	})
+	slices.Sort(missing)
+	return missing
+}
+
+// fileModuleName is the name gosmi finds the file at path by.
+func fileModuleName(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+// readFileLocked asks gosmi for name with the file at path ahead of the search
+// path. It fails when gosmi answers with a module of another file.
+func (p *Parser) readFileLocked(path, name string) (*mib.ModuleInfo, error) {
+	// Search the file's directory for this load only, after the configured
+	// ones, so IMPORTS resolve as they do for any other load.
+	saved := gosmi.GetPath()
+	defer gosmi.SetPath(saved)
+	dir := filepath.Dir(path)
+	if !slices.Contains(filepath.SplitList(saved), dir) {
+		gosmi.AppendPath(dir)
+	}
+	gosmi.PrependFS(smi.NamedFS{Name: dir, FS: &singleFileFS{path: path}})
+
+	info, err := p.loadModuleLocked(name)
+	if err != nil {
+		return nil, err
+	}
+	if info.Path != path {
+		// The import response carries this text, so it names no directory.
+		return nil, fmt.Errorf("failed to load %s: another file was read instead", filepath.Base(path))
+	}
+	return info, nil
+}
+
+// singleFileFS holds one file and gives it out once: a module the file IMPORTS
+// may share its base name and has to be found on the search path instead.
+type singleFileFS struct {
+	path   string
+	opened bool
+}
+
+func (f *singleFileFS) Open(name string) (fs.File, error) {
+	if f.opened || name != filepath.Base(f.path) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	f.opened = true
+	return os.Open(f.path)
+}
+
+func (f *singleFileFS) ReadDir(string) ([]fs.DirEntry, error) {
+	if f.opened {
+		return nil, nil
+	}
+	info, err := os.Stat(f.path)
+	if err != nil {
+		return nil, err
+	}
+	return []fs.DirEntry{fs.FileInfoToDirEntry(info)}, nil
 }
