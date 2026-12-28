@@ -11,6 +11,10 @@ on:
     types: [checks_requested]
   workflow_dispatch:
 
+# No job writes with the token.
+permissions:
+  contents: read
+
 # Two tiers. There is no `schedule:` trigger: a full-tier run on demand
 # is a `workflow_dispatch`.
 #
