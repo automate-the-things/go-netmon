@@ -1,7 +1,7 @@
 package metrics
 
 import (
-	"log"
+	"log/slog"
 	"slices"
 	"sort"
 	"strings"
@@ -168,8 +168,8 @@ func (l *OIDLearner) identifyTables() {
 				sort.Strings(info.ColumnOIDs)
 
 				l.learnedTables[entryOID] = info
-				log.Printf("[OID LEARNER] Discovered table entry: %s with %d columns (source: %s)",
-					entryOID, len(pattern.ColumnIDs), info.Source)
+				slog.Debug("Discovered a table entry",
+					"entry", entryOID, "columns", len(pattern.ColumnIDs), "source", info.Source)
 			}
 
 			// Update stats
@@ -307,7 +307,7 @@ func (l *OIDLearner) MergeWithMIBMetadata(indexCache *TableIndexCache) {
 		learnedInfo.IndexTypes = tableInfo.IndexTypes
 		learnedInfo.TableName = tableInfo.TableOID
 		learnedInfo.Source = "hybrid"
-		log.Printf("[OID LEARNER] Enriched %s with MIB metadata", entryOID)
+		slog.Debug("Enriched a learned table with MIB metadata", "entry", entryOID)
 	}
 }
 
