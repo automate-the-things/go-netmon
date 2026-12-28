@@ -217,10 +217,18 @@ func (s *Server) performSNMPWalk(
 		return response
 	}
 	if connectErr := conn.Connect(); connectErr != nil {
+		response.Duration = time.Since(started).String()
+		// A walk that is canceled or out of budget is classified the same here as during the walk.
+		if ctx.Err() != nil {
+			response.TimedOut = true
+			response.Error = (&SNMPUnreachableError{
+				Device: probe.Device, Address: probe.Address, Budget: WalkBudget, Err: connectErr,
+			}).Error()
+			return response
+		}
 		response.Error = (&SNMPProbeError{
 			Device: probe.Device, Address: probe.Address, Reason: "connect failed", Err: connectErr,
 		}).Error()
-		response.Duration = time.Since(started).String()
 		return response
 	}
 	defer func() { _ = conn.Conn.Close() }()
