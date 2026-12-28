@@ -17,7 +17,6 @@ const (
 	PanelTypeStat       PanelType = "stat"
 	PanelTypeGauge      PanelType = "gauge"
 	PanelTypeTable      PanelType = "table"
-	PanelTypeHeatmap    PanelType = "heatmap"
 )
 
 // PanelGenerator generates Grafana panels from MIB metadata
@@ -67,7 +66,7 @@ func (pg *PanelGenerator) GenerateScalarPanel(oid *mib.OIDMetadata, gridPos graf
 	}
 
 	// Add panel-specific options
-	panel.Options = pg.buildPanelOptions(panelType, oid)
+	panel.Options = pg.buildPanelOptions(panelType)
 
 	return panel, nil
 }
@@ -97,7 +96,7 @@ func (pg *PanelGenerator) GenerateCounterPanel(oid *mib.OIDMetadata, gridPos gra
 		panel.Description = oid.Description
 	}
 
-	panel.Options = pg.buildPanelOptions(PanelTypeTimeSeries, oid)
+	panel.Options = pg.buildPanelOptions(PanelTypeTimeSeries)
 
 	return panel, nil
 }
@@ -131,7 +130,7 @@ func (pg *PanelGenerator) GenerateGaugePanel(oid *mib.OIDMetadata, gridPos grafa
 		panel.Description = oid.Description
 	}
 
-	panel.Options = pg.buildPanelOptions(panelType, oid)
+	panel.Options = pg.buildPanelOptions(panelType)
 
 	return panel, nil
 }
@@ -182,7 +181,7 @@ func (pg *PanelGenerator) GenerateTablePanels(
 		target := pg.queryBuilder.BuildTableCounterQuery(col, true, true, "5m")
 		panel.Targets = []grafana.Target{target}
 		panel.FieldConfig = pg.buildFieldConfig(col, PanelTypeTimeSeries)
-		panel.Options = pg.buildPanelOptions(PanelTypeTimeSeries, col)
+		panel.Options = pg.buildPanelOptions(PanelTypeTimeSeries)
 
 		if col.Description != "" {
 			panel.Description = col.Description
@@ -217,7 +216,7 @@ func (pg *PanelGenerator) GenerateTablePanels(
 		target := pg.queryBuilder.BuildColumnQuery(col, true, true)
 		panel.Targets = []grafana.Target{target}
 		panel.FieldConfig = pg.buildFieldConfig(col, PanelTypeTimeSeries)
-		panel.Options = pg.buildPanelOptions(PanelTypeTimeSeries, col)
+		panel.Options = pg.buildPanelOptions(PanelTypeTimeSeries)
 
 		if col.Description != "" {
 			panel.Description = col.Description
@@ -263,9 +262,9 @@ func (pg *PanelGenerator) GenerateTablePanels(
 		}
 		panel.Targets = targets
 
-		panel.Options = map[string]interface{}{
+		panel.Options = map[string]any{
 			"showHeader": true,
-			"sortBy": []map[string]interface{}{
+			"sortBy": []map[string]any{
 				{
 					"displayName": "device",
 					"desc":        false,
@@ -350,13 +349,13 @@ func (pg *PanelGenerator) buildFieldConfig(oid *mib.OIDMetadata, panelType Panel
 
 	// Add custom settings for time series
 	if panelType == PanelTypeTimeSeries {
-		config.Defaults.Custom = map[string]interface{}{
+		config.Defaults.Custom = map[string]any{
 			"lineWidth":     1,
 			"fillOpacity":   10,
 			"gradientMode":  "none",
 			"axisPlacement": "auto",
 			"axisLabel":     "",
-			"scaleDistribution": map[string]interface{}{
+			"scaleDistribution": map[string]any{
 				"type": "linear",
 			},
 		}
@@ -366,23 +365,23 @@ func (pg *PanelGenerator) buildFieldConfig(oid *mib.OIDMetadata, panelType Panel
 }
 
 // buildPanelOptions creates panel-specific options
-func (pg *PanelGenerator) buildPanelOptions(panelType PanelType, _ *mib.OIDMetadata) map[string]interface{} {
-	options := make(map[string]interface{})
+func (pg *PanelGenerator) buildPanelOptions(panelType PanelType) map[string]any {
+	options := make(map[string]any)
 
 	switch panelType {
 	case PanelTypeTimeSeries:
-		options["tooltip"] = map[string]interface{}{
+		options["tooltip"] = map[string]any{
 			"mode": "multi",
 			"sort": "none",
 		}
-		options["legend"] = map[string]interface{}{
+		options["legend"] = map[string]any{
 			"displayMode": "list",
 			"placement":   "bottom",
 			"showLegend":  true,
 		}
 
 	case PanelTypeStat:
-		options["reduceOptions"] = map[string]interface{}{
+		options["reduceOptions"] = map[string]any{
 			"values": false,
 			"calcs":  []string{"lastNotNull"},
 		}
@@ -393,7 +392,7 @@ func (pg *PanelGenerator) buildPanelOptions(panelType PanelType, _ *mib.OIDMetad
 		options["justifyMode"] = "auto"
 
 	case PanelTypeGauge:
-		options["reduceOptions"] = map[string]interface{}{
+		options["reduceOptions"] = map[string]any{
 			"values": false,
 			"calcs":  []string{"lastNotNull"},
 		}
@@ -403,7 +402,7 @@ func (pg *PanelGenerator) buildPanelOptions(panelType PanelType, _ *mib.OIDMetad
 
 	case PanelTypeTable:
 		options["showHeader"] = true
-		options["sortBy"] = []map[string]interface{}{
+		options["sortBy"] = []map[string]any{
 			{
 				"displayName": "Time",
 				"desc":        true,
@@ -545,14 +544,4 @@ func (pg *PanelGenerator) isLikelyCounter(oid *mib.OIDMetadata) bool {
 		strings.Contains(name, "drop") ||
 		strings.Contains(name, "collision") ||
 		strings.Contains(name, "frame")
-}
-
-// ResetPanelID resets the panel ID counter (useful for testing)
-func (pg *PanelGenerator) ResetPanelID() {
-	pg.nextPanelID = 1
-}
-
-// GetNextPanelID returns the next panel ID without incrementing
-func (pg *PanelGenerator) GetNextPanelID() int {
-	return pg.nextPanelID
 }

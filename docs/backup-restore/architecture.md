@@ -1,13 +1,32 @@
 # Backup and restore architecture
 
-> **Status: NORMATIVE** · Scope: `cmd/netmon-backup`, `internal/backup` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/netmon-backup`, `internal/backup` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Design
 
 **Backups are cold.** A backup stops every service in the compose project,
-copies the volumes, and starts the services that were running. It starts them
-again on every exit path. Downtime is the length of the copy.
+copies the volumes, and starts the services it stopped. It starts them
+again on every exit path, also after an error or an interruption, unless
+`--keep-stopped` is given. Downtime is the length of the copy.
+
+A backup and a restore stop each service that has a running, restarting or
+paused container. Docker can start a restarting container again at any moment,
+and a paused one can be in the middle of a write. After a backup, a service that
+was paused runs. A service that was restarting is named in a warning, because
+the check below can meet a crash loop at a moment when it runs.
+
+Three seconds after the start, the backup checks that the services run, so it
+also sees one that exits shortly after its start. This wait is not part of the
+downtime. The backup is completed in every case, but the command exits with
+status 1 when:
+
+- services are down. The error names them; start them by hand.
+- the runtime does not answer the check. The error says that the state of the
+  services is not verified and names them; look with `docker compose ps`.
+
+Both errors give the path of the complete backup. The safety backup of a restore
+only warns in both cases, and the restore continues.
 
 There is no hot mode. A live copy of a Pebble store or of a Prometheus TSDB can
 be corrupt without showing it. Stopping the whole project also gives one

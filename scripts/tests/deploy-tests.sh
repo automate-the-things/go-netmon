@@ -168,6 +168,7 @@ make_repo() {
     local b
     mkdir -p "$WORK/repo/scripts" "$WORK/repo/bin" "$WORK/repo/dist" "$WORK/repo/mibs/standard"
     cp "$REPO_DIR/scripts/deploy.sh" "$WORK/repo/scripts/deploy.sh"
+    cp -a "$REPO_DIR/scripts/lib" "$WORK/repo/scripts/lib"
     cp -a "$REPO_DIR/deploy" "$WORK/repo/deploy"
     echo mib >"$WORK/repo/mibs/standard/TEST-MIB"
     for b in bin/go-netmon bin/go-netmon-webui bin/netmon bin/netmon-backup bin/mib-importer dist/prometheus; do
@@ -235,6 +236,82 @@ test_deploy_removes_the_remote_staging_directory_when_a_step_fails() {
         assert_empty_dir "$WORK/local-tmp" || return 1
         refute_called "is-active" || return 1
     done
+}
+
+# --- options deploy.sh and migrate.sh share ---------------------------------
+
+test_shared_options_mean_the_same_in_both_scripts() {
+    local script
+    make_backup poller webui metrics
+    for script in deploy.sh migrate.sh; do
+        local cmd=("$REPO_DIR/scripts/$script")
+        run "${cmd[@]}" --help
+        assert_rc 0 || return 1
+        assert_output "Usage: $script" || return 1
+
+        run "${cmd[@]}" --host appliance.invalid --bogus
+        assert_rc 2 || return 1
+        assert_output "unknown option: --bogus" || return 1
+        assert_output "Usage: $script" || return 1
+
+        run "${cmd[@]}" --dry-run
+        assert_rc 2 || return 1
+        assert_output "--host is required" || return 1
+
+        run "${cmd[@]}" --host
+        assert_failed || return 1
+    done
+    run "$REPO_DIR/scripts/migrate.sh" --host appliance.invalid
+    assert_rc 2 || return 1
+    assert_output "--backup is required" || return 1
+    [ ! -s "$WORK/calls" ] || fail "commands were run: $(calls)"
+}
+
+test_shared_options_reach_ssh() {
+    # Prints its arguments, so that the options and the target can be read.
+    stub ssh <<'EOF'
+#!/usr/bin/env bash
+printf '<%s>' "$@" >>"$WORK/calls"
+exit 1
+EOF
+    make_repo
+    run SSH_OPTS="-p 2222" "$WORK/repo/scripts/deploy.sh" \
+        --skip-build --user admin --host appliance.invalid
+    assert_failed || return 1
+    assert_called "<-p><2222><admin@appliance.invalid><true>" || return 1
+
+    : >"$WORK/calls"
+    make_backup poller webui metrics
+    run SSH_OPTS="-p 2222" HOST=other.invalid "$REPO_DIR/scripts/migrate.sh" \
+        --backup "$WORK/backup" --user admin --host appliance.invalid --dry-run
+    assert_rc 0 || return 1
+    assert_output "DRY RUN" || return 1
+    assert_called "<-p><2222><admin@appliance.invalid><sudo" || return 1
+
+    : >"$WORK/calls"
+    run HOST=other.invalid "$REPO_DIR/scripts/migrate.sh" --backup "$WORK/backup" --dry-run
+    assert_rc 0 || return 1
+    assert_called "<ops@other.invalid><sudo"
+}
+
+test_deploy_dry_run_option_runs_no_remote_command() {
+    make_repo
+    run "$WORK/repo/scripts/deploy.sh" --host appliance.invalid --with-prometheus --dry-run
+    assert_rc 0 || return 1
+    assert_output "DRY RUN" || return 1
+    [ ! -s "$WORK/calls" ] || fail "commands were run: $(calls)"
+}
+
+test_deploy_no_start_tells_the_installer_not_to_start() {
+    deploy_with
+    assert_rc 0 || return 1
+    assert_called "START_SERVICES='1'" || return 1
+
+    : >"$WORK/calls"
+    run "$WORK/repo/scripts/deploy.sh" --host appliance.invalid --skip-build --no-start
+    assert_rc 0 || return 1
+    assert_called "START_SERVICES=''" || return 1
+    refute_called "is-active"
 }
 
 # --- unit files -------------------------------------------------------------
@@ -310,6 +387,15 @@ test_install_names_the_unit_that_cannot_be_enabled() {
     assert_failed || return 1
     assert_output "Failed to enable unit: stub refusal" || return 1
     assert_output "cannot enable go-netmon-webui.service" || return 1
+    refute_called "systemctl restart"
+}
+
+test_install_with_empty_start_services_starts_nothing() {
+    make_payload || return 1
+    install_with START_SERVICES=
+    assert_rc 0 || return 1
+    assert_called "systemctl enable go-netmon.service" || return 1
+    assert_output "not started" || return 1
     refute_called "systemctl restart"
 }
 

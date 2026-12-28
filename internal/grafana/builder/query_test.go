@@ -172,7 +172,7 @@ func TestQueryBuilder_BuildCounterQuery(t *testing.T) {
 	}
 }
 
-func TestQueryBuilder_BuildTableQuery(t *testing.T) {
+func TestQueryBuilder_BuildColumnQuery(t *testing.T) {
 	qb := NewQueryBuilder("snmp___")
 
 	tests := []struct {
@@ -223,59 +223,6 @@ func TestQueryBuilder_BuildTableQuery(t *testing.T) {
 			for _, want := range tt.wantExprContains {
 				if !strings.Contains(target.Expr, want) {
 					t.Errorf("BuildColumnQuery() Expr = %v, want to contain %v", target.Expr, want)
-				}
-			}
-		})
-	}
-}
-
-func TestQueryBuilder_BuildAggregateQuery(t *testing.T) {
-	qb := NewQueryBuilder("snmp___")
-
-	tests := []struct {
-		name             string
-		oid              *mib.OIDMetadata
-		aggregation      string
-		groupBy          []string
-		wantExprContains []string
-	}{
-		{
-			name: "sum aggregation with grouping",
-			oid: &mib.OIDMetadata{
-				OID:  "1.3.6.1.2.1.2.2.1.10",
-				Name: "ifInOctets",
-				Type: "Counter32",
-			},
-			aggregation: "sum",
-			groupBy:     []string{"device"},
-			wantExprContains: []string{
-				"sum by (",
-				"rate(",
-				"by (device)",
-			},
-		},
-		{
-			name: "avg aggregation without grouping",
-			oid: &mib.OIDMetadata{
-				OID:  "1.3.6.1.2.1.25.3.3.1.2",
-				Name: "hrProcessorLoad",
-				Type: "Integer32",
-			},
-			aggregation: "avg",
-			groupBy:     []string{},
-			wantExprContains: []string{
-				"avg(",
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			target := qb.BuildAggregateQuery(tt.oid, tt.aggregation, tt.groupBy)
-
-			for _, want := range tt.wantExprContains {
-				if !strings.Contains(target.Expr, want) {
-					t.Errorf("BuildAggregateQuery() Expr = %v, want to contain %v", target.Expr, want)
 				}
 			}
 		})
@@ -390,45 +337,18 @@ func TestQueryBuilder_buildLegendFormat(t *testing.T) {
 	qb := NewQueryBuilder("snmp___")
 
 	tests := []struct {
-		name            string
-		oid             *mib.OIDMetadata
-		includeIndex    bool
-		wantContains    []string
-		wantNotContains []string
+		name    string
+		oidName string
+		want    string
 	}{
-		{
-			name: "with index",
-			oid: &mib.OIDMetadata{
-				Name: "ifInOctets",
-			},
-			includeIndex: true,
-			wantContains: []string{"{{device}}", "{{index}}", "ifInOctets"},
-		},
-		{
-			name: "without index",
-			oid: &mib.OIDMetadata{
-				Name: "sysDescr",
-			},
-			includeIndex:    false,
-			wantContains:    []string{"{{device}}", "sysDescr"},
-			wantNotContains: []string{"{{index}}"},
-		},
+		{name: "named object", oidName: "sysDescr", want: "{{device}} - sysDescr"},
+		{name: "unnamed object", want: "{{device}}"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := qb.buildLegendFormat(tt.oid, tt.includeIndex)
-
-			for _, want := range tt.wantContains {
-				if !strings.Contains(got, want) {
-					t.Errorf("buildLegendFormat() = %v, want to contain %v", got, want)
-				}
-			}
-
-			for _, notWant := range tt.wantNotContains {
-				if strings.Contains(got, notWant) {
-					t.Errorf("buildLegendFormat() = %v, want to NOT contain %v", got, notWant)
-				}
+			if got := qb.buildLegendFormat(&mib.OIDMetadata{Name: tt.oidName}); got != tt.want {
+				t.Errorf("buildLegendFormat() = %q, want %q", got, tt.want)
 			}
 		})
 	}

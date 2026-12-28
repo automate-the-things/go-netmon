@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -18,7 +19,7 @@ func (s *Server) handleListProfiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, http.StatusOK, map[string]any{
 		"profiles": profiles,
 	})
 }
@@ -103,9 +104,22 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The deletion removes the links to the devices, so read them first.
+	devices, err := s.storage.GetDevicesByProfile(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
 	if err := s.storage.DeleteDeviceProfile(r.Context(), id); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), HandlerBudget)
+	defer cancel()
+	for i := range devices {
+		s.syncDeviceWithPoller(ctx, devices[i].ID, "profile deletion")
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -127,13 +141,13 @@ func (s *Server) handleGetProfileMIBs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	assignments, err := s.storage.ProfileMIBAssignments(r.Context(), id)
+	assignments, err := s.storage.ProfileMIBAssignments(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, http.StatusOK, map[string]any{
 		"mibs": mibAssignmentViews(mibs, func(mibID int64) storage.MIBAssignment {
 			if a, ok := assignments[mibID]; ok {
 				return a
@@ -170,6 +184,8 @@ func (s *Server) handleAssignMIBToProfile(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	s.syncProfileChange(r.Context(), profileID)
+
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -193,7 +209,18 @@ func (s *Server) handleRemoveMIBFromProfile(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	s.syncProfileChange(r.Context(), profileID)
+
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// syncProfileChange pushes a saved profile change to the poller for every device
+// on the profile. HandlerBudget covers all of them together, so an unresponsive
+// poller cannot hold the request past the connection's write deadline.
+func (s *Server) syncProfileChange(ctx context.Context, profileID int64) {
+	ctx, cancel := context.WithTimeout(ctx, HandlerBudget)
+	defer cancel()
+	s.syncProfileDevicesWithPoller(ctx, profileID)
 }
 
 // handleGetProfileDevices returns all devices using a specific profile

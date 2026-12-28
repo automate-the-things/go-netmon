@@ -1,7 +1,9 @@
 # Managing devices
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> Adding, changing and removing SNMP devices in the web UI and with the CLI.
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+
+Adding, changing and removing SNMP devices in the web UI and with the CLI.
 
 ## Add a device
 
@@ -24,6 +26,14 @@ export NETMON_PRIV_PASSWORD='<privacy password>'
 netmon device add --name router-2 --address 198.51.100.11 --version 3 \
     --username monitor --auth-protocol SHA256 --priv-protocol AES
 ```
+
+The CLI takes the authentication protocols `SHA`, `SHA224`, `SHA256`, `SHA384`,
+`SHA512` and `MD5`, and the privacy protocols `AES`, `AES192`, `AES192C`, `AES256`,
+`AES256C` and `DES`. The
+web UI form offers only `SHA`, `MD5`, `AES` and `DES`.
+
+A FIPS build refuses SNMPv1, SNMPv2c, `SHA`, `MD5` and `DES`. Use the CLI to add a
+device with authentication there.
 
 The device is stored even when the poller cannot be reached. Check that polling
 started with `netmon device status router-1`.
@@ -52,8 +62,9 @@ netmon device update router-1 --address 198.51.100.20 --community public
 Prefer the CLI when a device has its own poll interval: saving the web UI form resets it
 to the default.
 
-To rename a device, delete it and add it again. A renamed device keeps being polled
-under its old name as well until the poller restarts.
+You can rename a device. The poller stops polling the old name and starts polling the
+new one. If the poller cannot be reached during the rename, the new name is still saved,
+but the poller can go on polling the old name until it restarts.
 
 ## Remove a device
 

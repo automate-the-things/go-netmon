@@ -15,12 +15,8 @@ import (
 
 // Config contains builder configuration
 type Config struct {
-	PrometheusDataSource string
-	RefreshInterval      string
-	DeviceLabel          string
-	OIDLabel             string
-	MetricPrefix         string
-	PrometheusURL        string // URL for querying Prometheus to check metric existence
+	MetricPrefix  string
+	PrometheusURL string // URL for querying Prometheus to check metric existence
 }
 
 // Builder generates Grafana dashboards from MIB storage
@@ -29,7 +25,6 @@ type Builder struct {
 	storage    *storage.Storage
 	panelGen   *PanelGenerator
 	varGen     *VariableGenerator
-	queryGen   *QueryBuilder
 	promClient *PrometheusClient
 }
 
@@ -53,8 +48,7 @@ func New(config *Config, store *storage.Storage) *Builder {
 		config:     config,
 		storage:    store,
 		panelGen:   NewPanelGenerator(config.MetricPrefix),
-		varGen:     NewVariableGenerator(config.MetricPrefix),
-		queryGen:   NewQueryBuilder(config.MetricPrefix),
+		varGen:     NewVariableGenerator(),
 		promClient: promClient,
 	}
 }
@@ -62,11 +56,7 @@ func New(config *Config, store *storage.Storage) *Builder {
 // DefaultConfig returns default builder configuration
 func DefaultConfig() *Config {
 	return &Config{
-		PrometheusDataSource: "Prometheus",
-		RefreshInterval:      "30s",
-		DeviceLabel:          promname.DeviceLabel,
-		OIDLabel:             promname.OIDLabel,
-		MetricPrefix:         promname.Prefix,
+		MetricPrefix: promname.Prefix,
 	}
 }
 
@@ -127,11 +117,7 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 	spec := template.NewDashboardSpec(module)
 
 	// Add device variable (using template types)
-	sampleOID := pollableOIDs[0].OID
-	deviceVar := b.varGen.GenerateDeviceVariable(sampleOID)
-
-	templateVar := b.convertToTemplateVariable(deviceVar)
-	spec.AddVariable(templateVar)
+	spec.AddVariable(b.convertToTemplateVariable(b.varGen.GenerateDeviceVariable()))
 
 	// Get tables in this module
 	tables, err := b.storage.ListTables(moduleName)
@@ -157,18 +143,12 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 
 	// Add interface variable if this dashboard has table columns
 	if len(tableOIDMap) > 0 {
-		// Use first table's first OID to query interface names
-		for _, columns := range tableOIDMap {
-			if len(columns) > 0 {
-				interfaceVar := b.varGen.GenerateInterfaceVariable(columns[0].OID)
-				interfaceTemplateVar := b.convertToTemplateVariable(interfaceVar)
-				spec.AddVariable(interfaceTemplateVar)
-				break
-			}
-		}
+		spec.AddVariable(b.convertToTemplateVariable(b.varGen.GenerateInterfaceVariable()))
 	}
 
-	// Generate panels
+	// Generate panels. The IDs start at 1 in each dashboard, so they do not
+	// depend on what this builder generated before.
+	b.panelGen.nextPanelID = 1
 	currentY := 0
 
 	// Add scalar panels first
@@ -182,10 +162,10 @@ func (b *Builder) Generate(moduleName string) (*template.Spec, error) {
 		currentY += rows * 8
 	}
 
-	// Add table panels
-	for tableName, columns := range tableOIDMap {
-		table := b.findTable(tableName, tables)
-		if table == nil {
+	// Add table panels in the order of ListTables, which is by table name
+	for _, table := range tables {
+		columns := tableOIDMap[table.Name]
+		if len(columns) == 0 {
 			continue
 		}
 
@@ -228,7 +208,7 @@ func (b *Builder) GenerateAll() ([]*template.Spec, []*ModuleError, error) {
 	}
 
 	if len(modules) == 0 {
-		return nil, nil, fmt.Errorf("no modules found in storage")
+		return nil, nil, errors.New("no modules found in storage")
 	}
 
 	specs := make([]*template.Spec, 0, len(modules))
@@ -270,7 +250,7 @@ func (b *Builder) generateScalarPanels(oids []*mib.OIDMetadata, startY int) []te
 			gPanel, err = b.panelGen.GenerateScalarPanel(oid, gridPos)
 		}
 
-		if err == nil && gPanel != nil {
+		if err == nil {
 			panel := b.convertGrafanaPanelToTemplate(gPanel)
 			panels = append(panels, panel)
 		}
@@ -305,16 +285,6 @@ func (b *Builder) findTableForColumn(oid *mib.OIDMetadata, tables []*mib.TableIn
 		}
 	}
 	return ""
-}
-
-// findTable finds a table by name
-func (b *Builder) findTable(name string, tables []*mib.TableInfo) *mib.TableInfo {
-	for _, table := range tables {
-		if table.Name == name {
-			return table
-		}
-	}
-	return nil
 }
 
 // convertGrafanaPanelToTemplate converts grafana.Panel to template.Panel
@@ -416,7 +386,7 @@ func (b *Builder) convertToTemplateVariable(gVar grafana.Variable) template.Vari
 		if q != nil {
 			queryStr = q.Query
 		}
-	case map[string]interface{}:
+	case map[string]any:
 		if qs, ok := q["query"].(string); ok {
 			queryStr = qs
 		}

@@ -2,7 +2,7 @@ package metrics
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -260,6 +260,6 @@ func (e *CatalogEmitter) render() ([]*Sample, catalogStats) {
 // recordFailure reports a catalog that did not reach Prometheus; the last-success gauge is left alone.
 func (e *CatalogEmitter) recordFailure(err error) {
 	catalogEmissions.WithLabelValues("error").Inc()
-	log.Printf("ERROR: the metric catalog did not reach Prometheus, so dashboards will lose "+
-		"every metric description once the series age out: %v", err)
+	slog.Error("The metric catalog did not reach Prometheus; dashboards lose metric descriptions when it ages out",
+		"error", loggedError(err))
 }

@@ -31,6 +31,9 @@ NETMON_PROM_URL="${NETMON_PROM_URL:-http://localhost:9091}"
 # shellcheck disable=SC2034  # consumed by backup.sh and restore.sh
 NETMON_MANIFEST_SCHEMA=2
 
+# The lists below are the shell tooling's only copy; internal/backup/component.go
+# holds netmon-backup's, and run-tests.sh checks that the two agree.
+
 # Restorable components, in the order they are applied. Host-side content
 # (config files, the MIB source tree) is restored before the volumes, so the
 # sources are in place by the time the stack comes back up and re-reads them.
@@ -196,11 +199,18 @@ component_volume() {
     esac
 }
 
+# comma_list prints its arguments separated by ", ".
+comma_list() {
+    local list
+    printf -v list '%s, ' "$@"
+    printf '%s' "${list%, }"
+}
+
 # component_description explains, in operator terms, what a component holds.
 # Restore plans must say what is being destroyed, not just name a volume.
 component_description() {
     case "$1" in
-    config) printf 'bind-mounted repository config (%s)' "${NETMON_CONFIG_FILES[*]}" ;;
+    config) printf 'bind-mounted repository config (%s)' "$(comma_list "${NETMON_CONFIG_FILES[@]}")" ;;
     mibs) printf 'MIB source tree bind-mounted read-only into the poller and web UI' ;;
     webui) printf 'devices, profiles, MIB assignments, poll intervals, MIB catalog' ;;
     poller) printf 'poller MIB metadata store and uploaded MIB files' ;;
@@ -208,6 +218,15 @@ component_description() {
     grafana) printf 'Grafana database and dashboards' ;;
     *) return 1 ;;
     esac
+}
+
+# component_help prints the components part of a usage text.
+component_help() {
+    local c
+    printf 'Components: %s\n\n' "$(comma_list "${NETMON_COMPONENTS[@]}")"
+    for c in "${NETMON_COMPONENTS[@]}"; do
+        printf '  %-8s %s\n' "$c" "$(component_description "$c")"
+    done
 }
 
 # is_component returns success if the name is a known component.

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/cockroachdb/pebble"
@@ -37,10 +38,22 @@ const (
 	CounterMIB     = PrefixCounter + "mib"
 )
 
+// cacheSize bounds the memory the store's block cache may use.
+const cacheSize = 128 << 20
+
 // New creates a new storage instance
 func New(dbPath string) (*Storage, error) {
+	return openWithCache(dbPath, pebble.NewCache(cacheSize))
+}
+
+// openWithCache opens the store at dbPath and takes over the caller's reference
+// to cache.
+func openWithCache(dbPath string, cache *pebble.Cache) (*Storage, error) {
+	// The database holds a reference of its own until it is closed.
+	defer cache.Unref()
+
 	db, err := pebble.Open(dbPath, &pebble.Options{
-		Cache:        pebble.NewCache(128 << 20), // 128MB cache
+		Cache:        cache,
 		MaxOpenFiles: 1000,
 	})
 	if err != nil {
@@ -111,7 +124,7 @@ func parseID(key string) (int64, error) {
 }
 
 // storeJSON stores a value as JSON
-func (s *Storage) storeJSON(key []byte, value interface{}) error {
+func (s *Storage) storeJSON(key []byte, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("failed to marshal JSON: %w", err)
@@ -120,11 +133,11 @@ func (s *Storage) storeJSON(key []byte, value interface{}) error {
 }
 
 // getJSON retrieves and unmarshals a JSON value
-func (s *Storage) getJSON(key []byte, value interface{}) error {
+func (s *Storage) getJSON(key []byte, value any) error {
 	data, closer, err := s.db.Get(key)
 	if err != nil {
 		if err == pebble.ErrNotFound {
-			return fmt.Errorf("key not found")
+			return errKeyNotFound
 		}
 		return fmt.Errorf("failed to get key: %w", err)
 	}
@@ -143,11 +156,29 @@ func (s *Storage) deleteKey(key []byte) error {
 	return s.db.Delete(key, pebble.Sync)
 }
 
-// deletePrefix deletes all keys with a given prefix
-func (s *Storage) deletePrefix(prefix string) error {
-	prefixBytes := []byte(prefix)
+// deleteKeys deletes all the keys or, when it fails, none of them.
+func (s *Storage) deleteKeys(keys []string) error {
+	batch := s.db.NewBatch()
+	// Close only releases the batch's memory, committed or not.
+	defer func() { _ = batch.Close() }()
+
+	for _, key := range keys {
+		if err := batch.Delete([]byte(key), nil); err != nil {
+			return fmt.Errorf("failed to delete key in batch: %w", err)
+		}
+	}
+	if err := batch.Commit(pebble.Sync); err != nil {
+		return fmt.Errorf("failed to commit batch: %w", err)
+	}
+	return nil
+}
+
+// scanKeys visits every key under prefix in order. A read failure that ends the
+// scan early is returned, so a nil error means every key was visited. The
+// caller holds s.mu.
+func (s *Storage) scanKeys(prefix string, visit func(key string)) error {
 	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: prefixBytes,
+		LowerBound: []byte(prefix),
 		UpperBound: []byte(prefix + "~"),
 	})
 	if err != nil {
@@ -156,25 +187,44 @@ func (s *Storage) deletePrefix(prefix string) error {
 	// Iteration has finished; a close error cannot change the rows already read.
 	defer func() { _ = iter.Close() }()
 
-	batch := s.db.NewBatch()
-	// Close only releases the batch's memory, committed or not.
-	defer func() { _ = batch.Close() }()
-
 	for iter.First(); iter.Valid(); iter.Next() {
-		if err := batch.Delete(iter.Key(), nil); err != nil {
-			return fmt.Errorf("failed to delete key in batch: %w", err)
-		}
+		visit(string(iter.Key()))
 	}
-
 	if err := iter.Error(); err != nil {
 		return fmt.Errorf("iterator error: %w", err)
 	}
-
-	if err := batch.Commit(pebble.Sync); err != nil {
-		return fmt.Errorf("failed to commit batch: %w", err)
-	}
-
 	return nil
+}
+
+// joinedIDs returns the IDs that the join rows under prefix attach to one
+// owner. The caller holds s.mu.
+func (s *Storage) joinedIDs(prefix string, ownerID int64) ([]int64, error) {
+	var ids []int64
+	err := s.scanKeys(prefix+formatID(ownerID)+":", func(key string) {
+		if _, id, ok := parseJoinKey(key, prefix); ok {
+			ids = append(ids, id)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// joinKeysTo returns the join rows under prefix that attach the record id to
+// any owner. The caller holds s.mu.
+func (s *Storage) joinKeysTo(prefix string, id int64) ([]string, error) {
+	var keys []string
+	suffix := ":" + formatID(id)
+	err := s.scanKeys(prefix, func(key string) {
+		if strings.HasSuffix(key, suffix) {
+			keys = append(keys, key)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 // keyExists checks if a key exists

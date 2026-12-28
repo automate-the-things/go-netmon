@@ -1,6 +1,6 @@
 # Metrics architecture
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 How a poll becomes Prometheus series, and how a consumer learns what each
@@ -15,10 +15,10 @@ MIB store    -> index     -> catalog emitter -> queue
 collector state -> /metrics endpoint, scraped by Prometheus
 ```
 
-- The converter (`internal/metrics/table_index_cache.go:897`) names and labels
+- The converter (`internal/metrics/table_index_cache.go:815`) names and labels
   every sample of a poll against one immutable MIB index.
 - The exporter buffers samples and hands them to a queue. One goroutine writes
-  the queue in order (`internal/metrics/sender.go:440`).
+  the queue in order (`internal/metrics/sender.go:448`).
 - The catalog emitter runs on its own timer
   (`internal/metrics/catalog_emitter.go:162`). It puts the catalog in the same
   queue and waits for the sender's answer.
@@ -28,15 +28,15 @@ collector state -> /metrics endpoint, scraped by Prometheus
 
 | Property | Value | Source |
 |---|---|---|
-| Hand-over to the queue | at `prometheus.batch_size` samples (default 1000), or every `prometheus.flush_interval` (default 10 s) | `internal/config/config.go:109` |
-| Request bound | `batch_size` series and 4 MiB encoded; a larger batch is split | `prometheus.go:438` |
+| Hand-over to the queue | at `prometheus.batch_size` samples (default 1000), or every `prometheus.flush_interval` (default 10 s) | `internal/config/config.go:104` |
+| Request bound | `batch_size` samples and 4 MiB encoded, before compression; a larger batch is split. A single larger sample is sent alone | `request_bounds.go:10` |
 | Memory bound | 10 batches, at least 100000 samples | `prometheus.go:27` |
 | Age horizon | 6 flush intervals, at least 1 minute | `sender.go:53` |
 | Send timeout | 30 s per batch, and per catalog | `sender.go:49` |
 | Retried | transport errors, 429 and 5xx | `sender.go:24` |
 | Not retried | any other response; the unsent rest of the batch is dropped as `rejected` | `sender.go:24` |
 
-Before a send, `partition` (`sender.go:341`) removes the samples the endpoint
+Before a send, `partition` (`sender.go:349`) removes the samples the endpoint
 would refuse: older than the newest accepted sample of their series, or a
 different value at an instant already taken. They are dropped as `superseded`
 and the rest of the batch is sent. Samples out of order inside the batch are
@@ -49,7 +49,7 @@ counter holds telemetry only.
 
 The check knows only what this process has sent. It starts empty at every
 process start, and each set of heads is cleared when it reaches 50000 series
-(`sender.go:338`). Until a series is sent again, a sample older than the
+(`sender.go:346`). Until a series is sent again, a sample older than the
 endpoint's head is not detected, and the endpoint can refuse its whole request.
 
 ### Export ordering
@@ -79,7 +79,7 @@ The counters are in [engineering.md](engineering.md#ordering-counters).
 ### Writers
 
 The sender goroutine is the only writer to the endpoint. `SendCatalog`
-(`prometheus.go:851`) puts the catalog in the sender's queue and waits. It
+(`prometheus.go:829`) puts the catalog in the sender's queue and waits. It
 returns nil only when the endpoint took every row.
 
 - A catalog never shares a request with device samples.
@@ -127,7 +127,7 @@ the catalog does not depend on the number of devices.
 ### Rows
 
 There is one row per published name, not per MIB object
-(`internal/metrics/catalog.go:237`):
+(`internal/metrics/catalog.go:238`):
 
 | Object | Published as |
 |---|---|
@@ -136,25 +136,28 @@ There is one row per published name, not per MIB object
 | status column with a numeric value | both |
 
 The derived families, `snmp_system_info` and `snmp_entity_sensor_*`, have rows
-too (`catalog.go:337`). When two objects claim one name, the first definition
+too (`catalog.go:338`). When two objects claim one name, the first definition
 wins and `gonetmon_catalog_name_collisions` counts the other.
 
 ### Kind
 
-| Kind | Rule (`catalog.go:131`) |
+| Kind | Rule (`catalog.go:132`) |
 |---|---|
 | `unknown` | the type did not resolve, usually because an imported module is missing |
 | `enum` | the object has enumeration values |
-| `counter` | `Counter32`, `Counter64`, `TimeTicks` |
+| `counter` | `Counter32`, `Counter64`, `Counter`, `TimeTicks` |
 | `string` | text and address types |
 | `gauge` | every other numeric type |
+
+The `_info` family of an object always has the kind `string`, and no unit or
+enumeration rows.
 
 A renderer selects a chart by `kind`. `unit` is optional: a missing unit never
 hides a panel.
 
 ### Identity
 
-`identityInfoMetric` (`catalog.go:311`) selects the column that names a row.
+`identityInfoMetric` (`catalog.go:312`) selects the column that names a row.
 It takes the table's status columns in sorted order, without the enumerated
 ones, and picks the first name that ends in `Name`, then `Descr`, then
 `Description`, then `Alias`. With no match the row has no identity, and a
@@ -166,7 +169,7 @@ the name is on the series.
 - The catalog describes every family the loaded MIBs can produce, not only those
   this collector published. One emitter can then describe the whole fleet.
 - `prometheus.emit_metric_catalog` designates the emitter. An unset key means
-  false (`internal/config/types.go:142`). `deploy/config.yaml` and
+  false (`internal/config/types.go:144`). `deploy/config.yaml` and
   `config.example.yaml` set it to true.
 - Set it on exactly one collector. The rows carry no device label, so two
   emitters would write the same series.
@@ -213,7 +216,7 @@ in [engineering.md](engineering.md#entity-sensors).
 
 There is no metadata cache. The type, scale, precision, status and name of a
 reading all come from the poll that returned the reading (`observeEntitySensors`,
-`internal/metrics/entity_sensor_poll.go:127`). The metadata in memory is therefore
+`internal/metrics/entity_sensor_poll.go:122`). The metadata in memory is therefore
 bounded by what the device answered in that poll, and a reused `entPhysicalIndex`
 never inherits the scale or name of an earlier sensor.
 

@@ -1,6 +1,6 @@
 # MIBs — Engineering
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The contracts of the MIB packages: what the parser returns, how objects are
@@ -30,13 +30,25 @@ Main methods:
   whose `Unresolved` lists the objects that came out without an OID,
   `MissingImports` the modules named in IMPORTS that could not be loaded, and
   `Untyped` the scalars and columns kept without a resolved type. See §1.6.
-  If no object resolved, it reloads gosmi once and parses again, because gosmi
-  caches a failed import.
+  If no object resolved, it reloads gosmi once and parses the module's file
+  again, because gosmi caches a failed import. The modules it imports are read
+  again from the files they came from.
 - `GetTableInfo(name)`: returns a `TableInfo` for every table node in the module.
 - `LoadModuleFromFile(path)`: loads the module in one file, adding the file's
   directory to the search path for that load only. The file name may differ from
-  the module name; the returned `ModuleInfo.Name` is the declared name.
-- `GetModules()`: the names of the modules gosmi has loaded.
+  the module name; the returned `ModuleInfo.Name` is the declared name. A module
+  gosmi already holds is returned as it was first read.
+- `LoadUploadedFile(path, files)`: loads the module in exactly this file, for an
+  import. It reloads gosmi first if a module of the declared name is already
+  loaded. The modules it imports, directly or through others, are then read again
+  from the files they were loaded from, before the module itself. The function
+  `files` gives the file of a module that gosmi neither holds nor finds by name.
+- `LoadExactFile(path, files)`: reloads gosmi, then loads the module in exactly
+  this file, with the modules it imports as above. The undo of a failed import
+  uses it.
+- `MissingDependencies(names...)`: lists those of the modules, and of all they
+  import, that are not loaded.
+- `Close()`: shuts gosmi down and drops every module it has loaded.
 
 ### 1.1 What `parseNode` extracts
 
@@ -172,8 +184,9 @@ OIDs), `EntryOID`, `IndexColumns`, `Implied`.
 
 `IsCounter()`: `Counter32`, `Counter64`, `Counter`, `TimeTicks` (counter-like,
 monotonically increasing). `IsGauge()`: `Gauge32`, `Gauge`, `Integer32`,
-`Integer`, `Unsigned32`. `IsString()`: `OctetString`, `DisplayString`. The
-Prometheus exporter uses these for metric type mapping.
+`Integer`, `Unsigned32`. `IsString()`: `OctetString`, `DisplayString`. The parser
+and the dashboard generator use all three. The metric catalog uses only
+`IsCounter()`.
 
 `IsPollable()` is the per-object test used by storage queries. What a device
 actually polls is decided by the selection rules in section 5.
@@ -182,8 +195,9 @@ actually polls is decided by the selection rules in section 5.
 
 `Storage` wraps a PebbleDB directory opened with a 64 MB cache and
 `MaxOpenFiles` 500. A `sync.RWMutex` gives writers the exclusive lock and readers
-the shared lock. Errors are `*ModuleRequiredError`, `*WriteError` and
-`*IndexError`.
+the shared lock. The typed errors are `*ModuleRequiredError`, `*WriteError` and
+`*IndexError`. A record that does not exist and a record that cannot be read both come
+back as untyped errors, so a caller can only tell them apart by the text.
 
 ### 3.1 Key schema
 
@@ -259,9 +273,18 @@ your hardware.
 | `Load()` | Loads the built-in profiles, then calls `EnsureModuleCurrent` for each `mib.auto_load` name. A module that fails is logged and skipped |
 | `LoadModule(name)` | Parses and replaces the stored module unconditionally |
 | `EnsureModule(name)` | Parses only a module the store does not hold. Ignores the file's age |
-| `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used at startup |
+| `EnsureModuleCurrent(name)` | Also parses when the file is newer than the stored `LoadedAt`. Used for `mib.auto_load`, and by the web UI at startup |
 | `HasModule(name)` | Reports whether the store holds the module |
 | `Revision()` | A counter that increases after each load that wrote to the store |
+| `SetProgress(p)` | Installs a function that `Load` calls after each module. Call it before `Load` |
+| `GetStorage()`, `GetParser()` | Return the concrete `*storage.Storage` and `*parser.Parser` |
+| `GetProfileManager()` | Returns the `*profiles.Manager` with the built-in profiles |
+| `ListLoadedModules()` | Returns the names of the stored modules |
+| `Close()` | Closes the parser and the store |
+
+The web UI depends on the `MIBLoader` interface in `internal/webui/api/server.go`:
+`LoadModule`, `EnsureModuleCurrent`, `GetParser` and `GetStorage`. `GetStorage().ListModules()`
+lists the stored modules with their metadata.
 
 `LoadModule` parses the module and its tables first, then clears the old module
 and stores each object, each table and last the `ModuleInfo`, then increases the
@@ -269,10 +292,27 @@ revision. A parse failure leaves the stored copy unchanged. A failure to store
 one object is logged and the rest are stored, but the module record is not
 written and the error is returned, so the next `EnsureModule` loads the module
 again. A failure to store a table is logged and skipped; a failure to store the
-module record is returned. Clearing a module does not delete its `tbl:` records, so a table
-the file no longer defines stays in the store.
+module record is returned. Clearing a module does not delete its `tbl:` records,
+so a table the file no longer defines stays in the store.
+
+`LoadModule` does not call `Reload`. gosmi keeps each module it has loaded, so a
+second load of an edited file in the same process stores the earlier content. A
+web UI import is not affected: it loads the uploaded file with `LoadUploadedFile`
+first, and is refused if the parser holds the module from another file.
+
+A web UI import finds a module that is stored under another file name by its MIB
+record, or else by the path in the loader's store, so a refresh also works after a
+restart. A refresh is refused, before anything is stored, when an object would
+lose its OID or its type because a module the stored version already imported
+cannot be loaded, itself or through one it imports. An import that is new in the
+uploaded version does not refuse it.
 
 ### 4.2 File names and module names
+
+gosmi finds a module by file name: the text before the first dot is the name, and
+the rest must be `my`, `mib`, `mi2` or `txt` in lower case, or absent. It ignores
+a search directory that does not exist when the parser starts, until gosmi is
+initialized again.
 
 A module is stored under the name it declares. The store is searched by declared
 name first, then by the base name of the stored file path. A name in
@@ -308,7 +348,7 @@ Name a file after the module it declares to avoid both.
 
 ### 5.1 Devices with explicit modules
 
-When a device has `modules` assigned, `Poller.startWorker`
+When a device has `modules` assigned, `Poller.newWorker`
 (`internal/poller/poller.go`) reads only those modules with
 `ListModuleOIDs` and passes the objects to `selectModuleOIDs`
 (`internal/poller/selection.go`), which calls `selector.Polled(objects, modules,
@@ -323,7 +363,11 @@ poller and the web UI therefore use one rule. Highlights:
   `not-accessible` in practice, so readability is not the test for it.
 - Columns and entry nodes are redundant once their table is walked
   (`covered-by-table-walk`).
-- Per-module filters (include and exclude patterns, `max_oids`) narrow further.
+- Per-module filters (include and exclude patterns, `max_oids`) narrow further. The
+  columns of a table that the patterns reject are judged one by one.
+- `max_oids` is spent in the order of the objects, and a walked table counts as
+  one. A table the cap drops is not walked: its entry node and the readable
+  columns after it that pass the patterns are `capped-by-max-oids` too.
 - Objects without an OID are rejected as `unresolved-oid`.
 
 The reasons are `polled`, `module-disabled`, `not-accessible`, `not-current`,
@@ -342,7 +386,8 @@ profile to a `selector.DeviceProfile` and calls `Selector.SelectOIDs`.
 `SelectOIDs`:
 
 1. Collects the pollable OIDs of each listed module (a module that is not
-   loaded adds none; one that cannot be read fails the selection); with no modules it takes every module.
+   loaded adds none; one that cannot be read fails the selection). With no
+   modules it takes every module.
 2. Applies the exclude patterns, then the include patterns.
 3. Truncates to `MaxOIDs` when that is greater than zero.
 
@@ -427,3 +472,17 @@ OIDs.
 | `internal/mib/loader/revision_test.go` | The revision moves only when the store changes |
 | `internal/metrics/mib_index_test.go` | Late-loaded modules, failed rebuilds, concurrent poll and refresh, allocation-free lookups |
 | `internal/poller/metric_metadata_test.go` | One rebuild per device, none when nothing loaded, retry after failure |
+
+## 10. Adding a MIB file to the repository
+
+The directories are listed in [mibs/README.md](../../mibs/README.md). Only
+`mibs/standard` is in the container images and in what `scripts/deploy.sh`
+installs.
+
+1. Check that the file's terms permit redistribution.
+2. Name the file after the module it declares, with the extension `.txt`, `.my`
+   or `.mib`, and put it in the matching directory.
+3. Add every module it imports that is not in the repository yet.
+4. Run `make validate-mibs`. It checks two sets, and each must resolve without
+   the other: `asr1001`, `standard`, `cisco` and `vendor`, then `r640` and
+   `standard`.

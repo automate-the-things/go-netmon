@@ -126,6 +126,9 @@ func (h *harness) newService(cfg backup.Config) *backup.Service {
 	if cfg.Now == nil {
 		cfg.Now = h.now
 	}
+	if cfg.RestartWait == 0 {
+		cfg.RestartWait = time.Nanosecond
+	}
 	if cfg.CreatedBy == "" {
 		cfg.CreatedBy = "tester@fixture"
 	}

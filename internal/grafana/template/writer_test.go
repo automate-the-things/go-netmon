@@ -1,6 +1,7 @@
 package template
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,6 +27,21 @@ func TestNewWriter(t *testing.T) {
 	}
 }
 
+// readDashboard decodes a dashboard file the writer wrote.
+func readDashboard(t *testing.T, path string) *Dashboard {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read dashboard: %v", err)
+	}
+	var dashboard Dashboard
+	if err := json.Unmarshal(data, &dashboard); err != nil {
+		t.Fatalf("failed to decode dashboard: %v", err)
+	}
+	return &dashboard
+}
+
 func TestWrite(t *testing.T) {
 	tmpDir := t.TempDir()
 	writer := NewWriter(tmpDir)
@@ -44,17 +60,7 @@ func TestWrite(t *testing.T) {
 		t.Fatalf("failed to write: %v", err)
 	}
 
-	// Verify file exists
-	fullPath := filepath.Join(tmpDir, filename)
-	if _, err := os.Stat(fullPath); os.IsNotExist(err) {
-		t.Fatal("file was not created")
-	}
-
-	// Load and verify
-	loaded, err := writer.LoadDashboard(filename)
-	if err != nil {
-		t.Fatalf("failed to load dashboard: %v", err)
-	}
+	loaded := readDashboard(t, filepath.Join(tmpDir, filename))
 
 	if loaded.UID != dashboard.UID {
 		t.Errorf("expected UID %s, got %s", dashboard.UID, loaded.UID)
@@ -118,57 +124,10 @@ func TestWriteSpec(t *testing.T) {
 		t.Fatalf("failed to write spec: %v", err)
 	}
 
-	// Verify file exists
-	fullPath := filepath.Join(tmpDir, filename)
-	if _, err := os.Stat(fullPath); os.IsNotExist(err) {
-		t.Fatal("file was not created")
-	}
-
-	// Load and verify
-	loaded, err := writer.LoadDashboard(filename)
-	if err != nil {
-		t.Fatalf("failed to load dashboard: %v", err)
-	}
+	loaded := readDashboard(t, filepath.Join(tmpDir, filename))
 
 	if loaded.UID != "test-mib" {
 		t.Errorf("expected UID 'test-mib', got %s", loaded.UID)
-	}
-}
-
-func TestWriteAll(t *testing.T) {
-	tmpDir := t.TempDir()
-	writer := NewWriter(tmpDir)
-
-	dashboards := []*Dashboard{
-		{
-			UID:           "test1",
-			Title:         "Test 1",
-			SchemaVersion: 39,
-			Templating:    &Templating{List: []Variable{}},
-			Time:          &TimeRange{From: "now-6h", To: "now"},
-			Panels:        []Panel{},
-		},
-		{
-			UID:           "test2",
-			Title:         "Test 2",
-			SchemaVersion: 39,
-			Templating:    &Templating{List: []Variable{}},
-			Time:          &TimeRange{From: "now-6h", To: "now"},
-			Panels:        []Panel{},
-		},
-	}
-
-	if err := writer.WriteAll(dashboards, ""); err != nil {
-		t.Fatalf("failed to write all: %v", err)
-	}
-
-	// Verify files exist
-	for _, dashboard := range dashboards {
-		filename := dashboard.UID + ".json"
-		fullPath := filepath.Join(tmpDir, filename)
-		if _, err := os.Stat(fullPath); os.IsNotExist(err) {
-			t.Errorf("file %s was not created", filename)
-		}
 	}
 }
 
@@ -458,60 +417,6 @@ func TestListDashboardsNonExistentDir(t *testing.T) {
 
 	if len(dashboards) != 0 {
 		t.Errorf("expected 0 dashboards, got %d", len(dashboards))
-	}
-}
-
-func TestLoadDashboard(t *testing.T) {
-	tmpDir := t.TempDir()
-	writer := NewWriter(tmpDir)
-
-	// Write a dashboard
-	dashboard := &Dashboard{
-		UID:           "test",
-		Title:         "Test Dashboard",
-		SchemaVersion: 39,
-		Templating:    &Templating{List: []Variable{}},
-		Time:          &TimeRange{From: "now-6h", To: "now"},
-		Panels:        []Panel{},
-	}
-
-	filename := "test.json"
-	if err := writer.Write(dashboard, filename); err != nil {
-		t.Fatalf("failed to write: %v", err)
-	}
-
-	// Load dashboard
-	loaded, err := writer.LoadDashboard(filename)
-	if err != nil {
-		t.Fatalf("failed to load dashboard: %v", err)
-	}
-
-	if loaded.UID != dashboard.UID {
-		t.Errorf("expected UID %s, got %s", dashboard.UID, loaded.UID)
-	}
-
-	if loaded.Title != dashboard.Title {
-		t.Errorf("expected title %s, got %s", dashboard.Title, loaded.Title)
-	}
-}
-
-func TestLoadDashboardNonExistent(t *testing.T) {
-	tmpDir := t.TempDir()
-	writer := NewWriter(tmpDir)
-
-	_, err := writer.LoadDashboard("non-existent.json")
-	if err == nil {
-		t.Fatal("expected error for non-existent file")
-	}
-}
-
-func TestLoadDashboardEmptyFilename(t *testing.T) {
-	tmpDir := t.TempDir()
-	writer := NewWriter(tmpDir)
-
-	_, err := writer.LoadDashboard("")
-	if err == nil {
-		t.Fatal("expected error for empty filename")
 	}
 }
 

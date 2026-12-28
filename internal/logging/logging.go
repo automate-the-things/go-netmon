@@ -16,7 +16,7 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/config"
 )
 
-// logFileMode is the permission for new log files: owner write, group read.
+// logFileMode is the permission for new log files: owner read and write, group read.
 const logFileMode os.FileMode = 0o640
 
 // New builds a logger from cfg, opening the log file when the output is "file".
@@ -62,6 +62,15 @@ func NewWithWriter(cfg config.LoggingConfig, w io.Writer) (*slog.Logger, error) 
 	}
 
 	return slog.New(handler), nil
+}
+
+// SetDefault makes logger the process default: for slog, and for the lines
+// other code writes with the standard log package.
+func SetDefault(logger *slog.Logger) {
+	slog.SetDefault(logger)
+	// A line from the standard log package carries no level. At info, a failure
+	// reported that way would be lost when the configured level is warn.
+	slog.SetLogLoggerLevel(slog.LevelWarn)
 }
 
 // ParseLevel maps a configured level name to its slog level.

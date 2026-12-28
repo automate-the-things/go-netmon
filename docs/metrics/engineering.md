@@ -1,6 +1,6 @@
 # Metrics engineering
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Names, labels, the exporter's contract, and every metric the collector exports
@@ -51,7 +51,6 @@ No consumer builds one by hand.
 | `MetricName("ifInOctets")` | `snmp_ifInOctets` |
 | `InfoMetricName("ifDescr")` | `snmp_ifdescr_info` |
 | `IndexLabel("ifIndex")` | `ifindex` |
-| `RawOIDMetricName(oid)` | the unresolved-OID name |
 | `EntitySensorMetricName` | the entity sensor name for a sensor type |
 | `IsInfoMetric` | whether a name is an info metric |
 | `IdentityLabel` | the reading's label that holds an info metric's value |
@@ -65,8 +64,10 @@ each new consumer.
 
 A numeric reading that no loaded MIB describes keeps a raw-OID name, and
 `gonetmon_metric_name_unresolved_samples_total{device}` counts it. Only then
-does a metric name contain an OID. A text value in a table column that no loaded
-MIB describes is not published.
+does a metric name contain an OID. A text value that no loaded MIB describes is
+published as an info metric with a raw-OID name, such as `snmp__1_3_6_1_4_1_9_9_999_1_0_info`,
+and is not counted. It is not published when it belongs to a known table: one from
+a loaded MIB, or one the collector learned from the OIDs it polled.
 
 ## Labels
 
@@ -167,7 +168,7 @@ scale `units(9)` and precision 1 is -7.5.
 #### Scale
 
 The exponent is `3 * (scale - 9)` for scales 1 to 17, with one exception
-(`Exponent`, `entity_sensor.go:229`):
+(`Exponent`, `entity_sensor.go:240`):
 
 | Module | Scale 14 | Scale 15 |
 |---|---|---|
@@ -181,7 +182,7 @@ modules. `TestSensorScaleExponentDiffersOnlyAtFourteenAndFifteen` guards this.
 
 #### Precision
 
-| Precision | Effect (`FractionalDigits`, `entity_sensor.go:283`) |
+| Precision | Effect (`FractionalDigits`, `entity_sensor.go:294`) |
 |---|---|
 | 1 to 9 | divide by 10^precision |
 | 0 | none |
@@ -189,10 +190,10 @@ modules. `TestSensorScaleExponentDiffersOnlyAtFourteenAndFifteen` guards this.
 
 #### Refused values
 
-A scale or precision outside its range is refused. The values `1000000000` and
-`-1000000000` mean overflow and underflow and are refused, and a value beyond them
-is malformed. For `other`, `unknown` and `specialEnum` all of these are ordinary
-readings.
+A scale or precision outside its range is refused, for every type. The values
+`1000000000` and `-1000000000` mean overflow and underflow and are refused, and a
+value beyond them is malformed. For `other`, `unknown` and `specialEnum`, every
+32-bit integer is an ordinary reading, and a value outside that range is malformed.
 
 A reading that cannot be interpreted is dropped and counted, never published.
 
@@ -247,7 +248,7 @@ reasons are a closed set:
 |---|---|
 | `missing_metadata` | the reading's own module described nothing at this index |
 | `missing_type`, `missing_scale`, `missing_precision`, `missing_status` | that column is absent |
-| `missing_reading` | the value column has no value |
+| `missing_reading` | no integer in the value column; such a value is skipped first, so this reason is not expected |
 | `invalid_scale`, `invalid_precision` | the value is out of range |
 | `overflow`, `underflow` | the device reported the sentinel |
 | `malformed_value` | the value is not a valid integer reading |
@@ -255,7 +256,8 @@ reasons are a closed set:
 | `status_nonoperational` | the agent considers the sensor broken |
 | `status_unknown` | any status the MIBs do not declare |
 
-`unknown` is the fallback for an error with no reason. `sensor_type` is also a
+A value column that holds no integer, such as `NoSuchInstance`, is skipped and not
+counted. `unknown` is the fallback for an error with no reason. `sensor_type` is also a
 closed set. A device therefore cannot create series by answering new values.
 
 `gonetmon_entity_sensor_samples_total` counts published readings and
@@ -275,14 +277,14 @@ snmp_entity_sensor_dbm - snmp_entity_sensor_dbm offset 7d
 | Method | Contract |
 |---|---|
 | `Export` (:361) | buffers samples; does not wait for the endpoint |
-| `Flush` (:400) | hands the buffer to the queue |
-| `SendCatalog` (:851) | queues the catalog for the sender and waits; nil only when the endpoint took every row |
-| `Close` (:726) | drains for a bounded time; returns `DroppedError` when samples were lost, a catalog not included |
+| `Flush` (:398) | hands the buffer to the queue, waits for it to be sent, and returns the error |
+| `SendCatalog` (:829) | queues the catalog for the sender and waits; nil only when the endpoint took every row |
+| `Close` (:720) | drains for at most 15 s; returns `DroppedError` when samples were lost, a catalog not included |
 
 Invariants:
 
 - A delivered sample is never sent again. When a batch is partly delivered, only
-  the remainder is retried (`keepWhatLanded`, `sender.go:485`).
+  the remainder is retried (`keepWhatLanded`, `sender.go:493`).
 - Every sample that is given up on is counted, with a reason.
 - A catalog is never retried. What `SendCatalog` returns is the only report of
   its loss to the caller; see [writers](architecture.md#writers).
@@ -296,13 +298,13 @@ Errors are typed: `ConfigError`, `ClosedError`, `MarshalError`, `RequestError`,
 
 | Key under `prometheus` | Default | Meaning |
 |---|---|---|
-| `remote_write_url` | none | the remote-write endpoint |
-| `batch_size` | 1000 | series per request, and the flush trigger |
+| `remote_write_url` | none; required | the remote-write endpoint |
+| `batch_size` | 1000 | samples per request, and the flush trigger |
 | `flush_interval` | 10 | seconds between flushes |
 | `emit_metric_catalog` | false | this collector writes the metric catalog |
 
 `batch_size` and `flush_interval` must be positive
-(`internal/config/types.go:247`).
+(`internal/config/types.go:249`).
 
 ## Self metrics
 
@@ -337,7 +339,8 @@ deleted with the device.
 | `gonetmon_export_consecutive_failures` | gauge | | yes |
 | `gonetmon_export_stalled` | gauge | | yes |
 
-`gonetmon_exports_total` counts batches, not requests or samples. A batch with
+`gonetmon_exports_total` counts attempts to send a batch, not requests or samples.
+A batch that is retried counts as `error` at each failed attempt. A batch with
 nothing left to send is not counted. The meaning of each metric in operation is
 in [user.md](user.md).
 
@@ -384,6 +387,11 @@ in [user.md](user.md).
 A `gonetmon_catalog_undescribed_metrics` above zero means that this collector
 publishes a name no loaded MIB describes. A `gonetmon_catalog_unknown_kind`
 above zero means that a module has an unresolved import.
+
+Only the designated emitter updates `gonetmon_catalog_series`,
+`gonetmon_catalog_undescribed_metrics`, `gonetmon_catalog_unknown_kind`,
+`gonetmon_catalog_name_collisions` and the last success. On any other collector
+they stay 0.
 
 ## Tests
 

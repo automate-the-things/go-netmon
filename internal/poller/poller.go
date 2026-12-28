@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -18,7 +17,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/metrics"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
 )
 
@@ -135,8 +133,8 @@ func (w *worker) commit(ctx context.Context, result *PollResult, health cycle) b
 	defer w.commitMu.Unlock()
 
 	if w.retired() {
-		log.Printf("Discarding the poll of %s that finished after the device was removed: %d results",
-			w.device.Name, len(result.Results))
+		w.logger.DebugContext(ctx, "Discarding a poll that finished after the device was removed",
+			"results", len(result.Results))
 		return false
 	}
 
@@ -145,7 +143,7 @@ func (w *worker) commit(ctx context.Context, result *PollResult, health cycle) b
 
 	if w.exporter != nil && len(result.Results) > 0 {
 		if exportErr := w.exporter.ExportSNMPResults(ctx, w.device.Name, result.Results, w.device.Tags); exportErr != nil {
-			log.Printf("Failed to export metrics for device %s: %v", w.device.Name, exportErr)
+			w.logger.ErrorContext(ctx, "Failed to export metrics", "error", exportErr)
 		}
 	}
 
@@ -228,7 +226,7 @@ func (p *Poller) Start(ctx context.Context) error {
 
 	enabledDevices := p.config.GetEnabledDevices()
 	if len(enabledDevices) == 0 {
-		log.Println("No enabled devices to poll - poller will wait for devices to be added via API")
+		p.logger.InfoContext(ctx, "No enabled devices to poll - poller will wait for devices to be added via API")
 	} else {
 		// Start workers for each enabled device
 		for i := range enabledDevices {
@@ -244,7 +242,8 @@ func (p *Poller) Start(ctx context.Context) error {
 			err := p.whenFree(ctx, device.Name, func() error { return p.startWorker(device) })
 			var exists *DeviceExistsError
 			if errors.As(err, &exists) {
-				log.Printf("Device %s is already polled; skipping the one in the local configuration", device.Name)
+				p.logger.WarnContext(ctx, "Device is already polled; skipping the one in the local configuration",
+					"device", device.Name)
 				continue
 			}
 			if err != nil {
@@ -332,9 +331,8 @@ func (p *Poller) newWorker(device *config.Device) (*worker, error) {
 		// If device has explicit modules assigned, use those instead of profile
 		if len(device.Modules) > 0 {
 			// Select OIDs from specified modules
-			storageInterface := p.mibLoader.GetStorage()
-			mibStorage, ok := storageInterface.(*storage.Storage)
-			if !ok || mibStorage == nil {
+			mibStorage := p.mibLoader.GetStorage()
+			if mibStorage == nil {
 				return nil, fmt.Errorf("failed to get MIB storage")
 			}
 
@@ -350,8 +348,8 @@ func (p *Poller) newWorker(device *config.Device) (*worker, error) {
 
 			oids = selectModuleOIDs(moduleOIDs, device)
 
-			log.Printf("Selected %d OIDs for device %s from %d modules",
-				len(oids), device.Name, len(device.Modules))
+			p.logger.Info("Selected OIDs from modules",
+				"device", device.Name, "oids", len(oids), "modules", len(device.Modules))
 		} else {
 			// Use profile-based OID selection
 			profileName := device.Profile
@@ -367,9 +365,10 @@ func (p *Poller) newWorker(device *config.Device) (*worker, error) {
 			}
 
 			if len(oids) == 0 {
-				log.Printf("Warning: no OIDs selected for device %s with profile %s", device.Name, profileName)
+				p.logger.Warn("No OIDs selected for the profile", "device", device.Name, "profile", profileName)
 			} else {
-				log.Printf("Selected %d OIDs for device %s with profile %s", len(oids), device.Name, profileName)
+				p.logger.Info("Selected OIDs for the profile",
+					"device", device.Name, "oids", len(oids), "profile", profileName)
 			}
 		}
 	}
@@ -418,7 +417,7 @@ func (p *Poller) launch(w *worker) {
 	p.wg.Add(1)
 	go w.run(p.baseCtx, &p.wg)
 
-	log.Printf("Started worker for device %s (profile: %s, interval: %s)", name, w.device.Profile, w.interval)
+	w.logger.Info("Started worker", "profile", w.device.Profile, "interval", w.interval.String())
 }
 
 // run executes a worker's polling loop, asking for the next wait after each poll so retries can back off.
@@ -439,8 +438,8 @@ func (w *worker) run(ctx context.Context, wg *sync.WaitGroup) {
 		// the retry an operator is told about is the one actually waited for.
 		delay := w.health.delay()
 		if w.health.unreachable() {
-			log.Printf("Device %s is unreachable (%d consecutive failed polls); next attempt in %s",
-				w.device.Name, w.health.failures(), delay)
+			w.logger.WarnContext(ctx, "Device is unreachable",
+				"failed_polls", w.health.failures(), "next_attempt_in", delay.String())
 		}
 
 		if !timer.Stop() {
@@ -492,7 +491,7 @@ func (w *worker) ensureClient() error {
 	}
 
 	w.client = client
-	log.Printf("Initialized SNMP client for device %s", w.device.Name)
+	w.logger.Info("Initialized SNMP client")
 	return nil
 }
 
@@ -511,7 +510,7 @@ func (w *worker) poll(ctx context.Context) {
 
 	// Lazy-initialize client on first poll
 	if err := w.ensureClient(); err != nil {
-		log.Printf("Failed to initialize client for device %s: %v", w.device.Name, err)
+		w.logger.ErrorContext(ctx, "Failed to initialize SNMP client", "error", err)
 		// Through commit, like every outcome; a client that cannot be built backs off like a silent device.
 		w.commit(ctx, &PollResult{
 			DeviceName: w.device.Name,
@@ -615,8 +614,8 @@ func (w *worker) poll(ctx context.Context) {
 			}
 			results, err := w.client.GetMultipleContext(ctx, chunk)
 			if err != nil {
-				log.Printf("Error polling scalar OID chunk (%d-%d/%d) for device %s: %v",
-					i, end, len(scalarOIDs), w.device.Name, err)
+				w.logger.WarnContext(ctx, "Failed to poll scalar OIDs",
+					"first", i, "end", end, "scalars", len(scalarOIDs), "error", err)
 				if pollErr == nil {
 					pollErr = err
 				}
@@ -629,8 +628,8 @@ func (w *worker) poll(ctx context.Context) {
 		}
 
 		if pollErr == nil && len(allResults) > 0 {
-			log.Printf("Successfully polled %d scalar OIDs in %d chunks for device %s",
-				len(scalarOIDs), chunks, w.device.Name)
+			w.logger.DebugContext(ctx, "Successfully polled scalar OIDs",
+				"scalars", len(scalarOIDs), "chunks", chunks)
 		}
 	}
 
@@ -643,8 +642,8 @@ func (w *worker) poll(ctx context.Context) {
 
 		results, err := w.client.BulkWalkAllContext(ctx, tableOID.OID)
 		if err != nil {
-			log.Printf("Error walking table OID %s (%s) for device %s: %v",
-				tableOID.Name, tableOID.OID, w.device.Name, err)
+			w.logger.WarnContext(ctx, "Error walking table OID",
+				"table", tableOID.Name, "oid", tableOID.OID, "error", err)
 			if pollErr == nil {
 				pollErr = err
 			}
@@ -654,8 +653,8 @@ func (w *worker) poll(ctx context.Context) {
 		health.record(nil)
 
 		if len(results) > 0 {
-			log.Printf("Walked table %s (%s) on device %s: got %d results",
-				tableOID.Name, tableOID.OID, w.device.Name, len(results))
+			w.logger.DebugContext(ctx, "Walked table",
+				"table", tableOID.Name, "oid", tableOID.OID, "results", len(results))
 			allResults = append(allResults, results...)
 		}
 	}
@@ -668,8 +667,8 @@ func (w *worker) poll(ctx context.Context) {
 			Skipped:  skipped,
 			Err:      pollErr,
 		}
-		log.Printf("Device %s answered none of its %d SNMP operations; %d more skipped this cycle",
-			w.device.Name, health.silent, skipped)
+		w.logger.WarnContext(ctx, "Device answered none of its SNMP operations",
+			"attempted", health.silent, "skipped", skipped)
 	}
 
 	// Everything this poll produced is published, or none of it is. See commit.
@@ -693,8 +692,8 @@ func (w *worker) abandon(ctx context.Context, c *cycle) bool {
 
 	_, err := w.client.GetMultipleContext(ctx, []string{sysUpTimeOID})
 	if err != nil {
-		log.Printf("Device %s did not answer %d operations; direct probe of sysUpTime also failed: %v",
-			w.device.Name, c.silent, err)
+		w.logger.WarnContext(ctx, "Device stopped answering; direct probe of sysUpTime also failed",
+			"unanswered", c.silent, "error", err)
 	}
 
 	return c.record(err)
@@ -824,7 +823,7 @@ func (p *Poller) UpdateDevice(ctx context.Context, device *config.Device) error 
 	}
 
 	if err = p.RemoveDevice(device.Name); err != nil {
-		log.Printf("Warning: failed to remove old device %s: %v", device.Name, err)
+		p.logger.WarnContext(ctx, "Failed to remove old device", "device", device.Name, "error", err)
 	}
 
 	err = p.whenFree(context.WithoutCancel(ctx), device.Name, func() error {

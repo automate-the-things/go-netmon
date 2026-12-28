@@ -3,13 +3,12 @@
 package loader
 
 import (
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
@@ -99,18 +98,18 @@ func (l *Loader) report(done, total int, module string) {
 // before it has been told which devices exist. Modules a device turns out to
 // need are brought in afterwards by EnsureModule.
 func (l *Loader) Load() error {
-	log.Println("Loading MIB modules...")
+	slog.Info("Loading MIB modules...")
 
 	// Load built-in profiles first
 	if err := l.profileManager.LoadBuiltInProfiles(); err != nil {
 		return &ProfileLoadError{Err: err}
 	}
-	log.Printf("Loaded %d built-in profiles", len(l.profileManager.ListProfiles()))
+	slog.Info("Loaded built-in profiles", "profiles", len(l.profileManager.ListProfiles()))
 
 	// At startup a changed file can be detected reliably, so reparse only changed modules.
 	for i, moduleName := range l.config.AutoLoad {
 		if err := l.EnsureModuleCurrent(moduleName); err != nil {
-			log.Printf("Warning: failed to load module %s: %v", moduleName, err)
+			slog.Warn("Failed to load MIB module", "module", moduleName, "error", err)
 			// Continue loading other modules
 		}
 		// Reported for the failures too: an operator watching a start needs to
@@ -125,8 +124,8 @@ func (l *Loader) Load() error {
 		return &StoreError{Op: "count stored MIB metadata", Err: err}
 	}
 
-	log.Printf("MIB loading complete: %d OIDs, %d modules, %d tables",
-		oidCount, moduleCount, tableCount)
+	slog.Info("MIB loading complete",
+		"oids", oidCount, "modules", moduleCount, "tables", tableCount)
 
 	return nil
 }
@@ -284,8 +283,8 @@ func (l *Loader) loadModule(moduleName string) error {
 		return err
 	}
 
-	log.Printf("Loaded MIB module %s: %d OIDs, %d tables",
-		moduleName, len(parsed.oids), len(parsed.tables))
+	slog.Info("Loaded MIB module",
+		"module", moduleName, "oids", len(parsed.oids), "tables", len(parsed.tables))
 
 	return nil
 }
@@ -308,7 +307,7 @@ func (l *Loader) parseModule(moduleName string) (*parsedModule, error) {
 
 	// Unresolved IMPORTS leave some objects untyped; the module still loads.
 	if degraded := report.Err(); degraded != nil {
-		log.Printf("Warning: %v", degraded)
+		slog.Warn("MIB module loaded with unresolved imports", "module", moduleName, "error", degraded)
 	}
 
 	// Table metadata is an enrichment: a module with no tables is perfectly
@@ -316,7 +315,7 @@ func (l *Loader) parseModule(moduleName string) (*parsedModule, error) {
 	// leaves every object usable. So this failure is reported and not fatal.
 	tables, err := l.parser.GetTableInfo(moduleName)
 	if err != nil {
-		log.Printf("Warning: failed to read table metadata for %s: %v", moduleName, err)
+		slog.Warn("Failed to read MIB table metadata", "module", moduleName, "error", err)
 		tables = nil
 	}
 
@@ -341,7 +340,7 @@ func (l *Loader) replaceModule(parsed *parsedModule) error {
 	storedOIDs := 0
 	for _, oid := range parsed.oids {
 		if err := l.storeOID(oid); err != nil {
-			log.Printf("Warning: failed to store OID %s of %s: %v", oid.OID, moduleName, err)
+			slog.Warn("Failed to store OID", "oid", oid.OID, "module", moduleName, "error", err)
 			if storeErr == nil {
 				storeErr = err
 			}
@@ -350,12 +349,13 @@ func (l *Loader) replaceModule(parsed *parsedModule) error {
 		storedOIDs++
 	}
 	if storedOIDs < len(parsed.oids) {
-		log.Printf("Stored %d of %d OIDs from %s", storedOIDs, len(parsed.oids), moduleName)
+		slog.Warn("Stored only part of a MIB module",
+			"module", moduleName, "stored", storedOIDs, "oids", len(parsed.oids))
 	}
 
 	for _, table := range parsed.tables {
 		if err := l.storage.StoreTable(table); err != nil {
-			log.Printf("Warning: failed to store table %s of %s: %v", table.Name, moduleName, err)
+			slog.Warn("Failed to store MIB table", "table", table.Name, "module", moduleName, "error", err)
 		}
 	}
 
@@ -395,24 +395,24 @@ func (l *Loader) clearModule(moduleName string) error {
 		}
 	}
 	if staleOIDs > 0 {
-		log.Printf("Failed to delete %d of %d OIDs for module %s; the reload may leave stale entries",
-			staleOIDs, len(moduleOIDs), moduleName)
+		slog.Warn("Failed to delete some OIDs of a MIB module; the reload may leave stale entries",
+			"module", moduleName, "failed", staleOIDs, "oids", len(moduleOIDs))
 	}
 
 	if err := l.storage.DeleteModule(moduleName); err != nil {
-		log.Printf("Failed to delete module metadata for %s: %v", moduleName, err)
+		slog.Warn("Failed to delete MIB module metadata", "module", moduleName, "error", err)
 	}
 
 	return nil
 }
 
-// GetStorage returns the storage instance as interface{} to avoid import cycles
-func (l *Loader) GetStorage() interface{} {
+// GetStorage returns the MIB metadata store.
+func (l *Loader) GetStorage() *storage.Storage {
 	return l.storage
 }
 
-// GetParser returns the parser instance as interface{} to avoid import cycles
-func (l *Loader) GetParser() interface{} {
+// GetParser returns the parser, which has every configured MIB path on its search list.
+func (l *Loader) GetParser() *parser.Parser {
 	return l.parser
 }
 
@@ -442,35 +442,6 @@ func (l *Loader) Close() error {
 	return nil
 }
 
-// GetModuleStatistics returns statistics about a loaded module
-func (l *Loader) GetModuleStatistics(moduleName string) (*ModuleStats, error) {
-	moduleInfo, err := l.storage.GetModule(moduleName)
-	if err != nil {
-		return nil, &ModuleNotFoundError{Module: moduleName}
-	}
-
-	// Get all OIDs for this module
-	oids, err := l.storage.GetPollableOIDs(moduleName)
-	if err != nil {
-		return nil, &StoreError{Op: "read pollable OIDs of " + moduleName, Err: err}
-	}
-
-	// Get tables
-	tables, err := l.storage.ListTables(moduleName)
-	if err != nil {
-		// Tables might not exist
-		tables = nil
-	}
-
-	return &ModuleStats{
-		Name:         moduleInfo.Name,
-		TotalOIDs:    moduleInfo.OIDCount,
-		PollableOIDs: len(oids),
-		Tables:       len(tables),
-		LoadedAt:     moduleInfo.LoadedAt,
-	}, nil
-}
-
 // ListLoadedModules returns all loaded modules
 func (l *Loader) ListLoadedModules() ([]string, error) {
 	modules, err := l.storage.ListModules()
@@ -484,13 +455,4 @@ func (l *Loader) ListLoadedModules() ([]string, error) {
 	}
 
 	return names, nil
-}
-
-// ModuleStats contains statistics about a loaded module
-type ModuleStats struct {
-	Name         string
-	TotalOIDs    int
-	PollableOIDs int
-	Tables       int
-	LoadedAt     time.Time
 }

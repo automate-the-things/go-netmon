@@ -1,6 +1,6 @@
 # Alarms
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The bell at the top right of the web UI shows what is wrong now. Each alarm
@@ -9,7 +9,7 @@ comes from a PromQL rule in the configuration file.
 ## Write a rule
 
 Rules are in the `alarms:` section of the file that `CONFIG_PATH` names for the
-web UI, `/etc/go-netmon/config.yaml` on a native install. The collector ignores
+web UI, `/etc/go-netmon/config.yaml` on a native install. The poller ignores
 this section.
 
 ```yaml
@@ -29,7 +29,7 @@ alarms:
 | `severity` | yes | `critical`, `warning` or `info`; sets the order and the colour |
 | `summary` | no | the line shown first |
 | `description` | no | the text under the summary |
-| `for` | no | how long the series must be returned before the alarm is raised |
+| `for` | no | how long the series must be returned before the alarm is raised, such as `90s`, `10m` or `1h30m`. Days (`1d`) are not accepted |
 
 Rules are evaluated at start and then every 15 seconds.
 
@@ -67,9 +67,12 @@ Only the alarm rules are read again. Every other setting needs a restart.
 A file that is not valid keeps the running rules, and the log says why:
 
 ```
-Reload refused, keeping the running rules: config validation error:
-alarms[4].severity: must be one of: critical, warning, info
+"level":"ERROR","msg":"Reload refused, keeping the running rules",
+"error":"config validation error: alarms[4].severity: must be one of: critical, warning, info"
 ```
+
+If the configuration does not load when the web UI starts, there are no rules. The
+web UI log says why.
 
 An alarm that is still present keeps its start time through a reload. A new or
 renamed rule starts its `for` period again.
@@ -78,7 +81,7 @@ renamed rule starts its `for` period again.
 
 | Text | Meaning |
 |---|---|
-| `6 rules watching` | rules are evaluated and none fires |
+| `6 rules watching` | no rule failed in the last round. Alarms may be firing; the list shows them |
 | `No alarm rules are configured` | nothing is watched |
 | `2 of 6 rules could not be evaluated` | Prometheus did not answer, or the expression is wrong. **This is not an all-clear** |
 

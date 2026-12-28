@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,10 +95,8 @@ type metricKind string
 
 const (
 	kindCounter metricKind = "counter"
-	kindGauge   metricKind = "gauge"
 	kindEnum    metricKind = "enum"
 	kindString  metricKind = "string"
-	kindUnknown metricKind = "unknown"
 )
 
 // ChartType is the widget this entry should be drawn with.
@@ -161,7 +158,7 @@ func (s *Server) metricCatalog(ctx context.Context) metricCatalogResult {
 func (s *Server) catalogRows(ctx context.Context, query string) (map[string]CatalogEntry, bool) {
 	rows, err := s.promClient.Query(ctx, query)
 	if err != nil {
-		log.Printf("WARNING: could not read the metric catalog (%s): %v", query, err)
+		s.log().WarnContext(ctx, "Failed to read the metric catalog", "query", query, "error", err)
 		return map[string]CatalogEntry{}, false
 	}
 
@@ -234,7 +231,7 @@ func attachEnums(entries map[string]CatalogEntry, retained, current map[string]m
 func (s *Server) enumRows(ctx context.Context, query string) map[string]map[string]string {
 	rows, err := s.promClient.Query(ctx, query)
 	if err != nil {
-		log.Printf("WARNING: could not read catalog enumerations (%s): %v", query, err)
+		s.log().WarnContext(ctx, "Failed to read catalog enumerations", "query", query, "error", err)
 		return map[string]map[string]string{}
 	}
 

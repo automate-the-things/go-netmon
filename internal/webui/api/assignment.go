@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -88,7 +87,7 @@ func mergeProfileAssignments(assignments []storage.MIBAssignment) storage.MIBAss
 // loadDeviceAssignments reads every assignment that bears on a device: its own,
 // and those of each profile it uses.
 func (s *Server) loadDeviceAssignments(ctx context.Context, deviceID int64) (deviceAssignments, error) {
-	direct, err := s.storage.DeviceMIBAssignments(ctx, deviceID)
+	direct, err := s.storage.DeviceMIBAssignments(deviceID)
 	if err != nil {
 		return deviceAssignments{}, err
 	}
@@ -100,7 +99,7 @@ func (s *Server) loadDeviceAssignments(ctx context.Context, deviceID int64) (dev
 
 	byMIB := make(map[int64][]storage.MIBAssignment)
 	for _, profile := range profiles {
-		profileAssignments, err := s.storage.ProfileMIBAssignments(ctx, profile.ID)
+		profileAssignments, err := s.storage.ProfileMIBAssignments(profile.ID)
 		if err != nil {
 			return deviceAssignments{}, err
 		}
@@ -236,7 +235,7 @@ func (s *Server) handleGetDeviceMIBAssignment(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	assignment, err := s.storage.DeviceMIBAssignment(r.Context(), deviceID, mibID)
+	assignment, err := s.storage.DeviceMIBAssignment(deviceID, mibID)
 	if err != nil {
 		respondAssignmentError(w, err)
 		return
@@ -258,7 +257,7 @@ func (s *Server) handleSetDeviceMIBAssignment(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if err := s.storage.SetDeviceMIBAssignment(r.Context(), deviceID, mibID, assignment); err != nil {
+	if err := s.storage.SetDeviceMIBAssignment(deviceID, mibID, assignment); err != nil {
 		respondAssignmentError(w, err)
 		return
 	}
@@ -275,7 +274,7 @@ func (s *Server) handleGetProfileMIBAssignment(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	assignment, err := s.storage.ProfileMIBAssignment(r.Context(), profileID, mibID)
+	assignment, err := s.storage.ProfileMIBAssignment(profileID, mibID)
 	if err != nil {
 		respondAssignmentError(w, err)
 		return
@@ -297,7 +296,7 @@ func (s *Server) handleSetProfileMIBAssignment(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if err := s.storage.SetProfileMIBAssignment(r.Context(), profileID, mibID, assignment); err != nil {
+	if err := s.storage.SetProfileMIBAssignment(profileID, mibID, assignment); err != nil {
 		respondAssignmentError(w, err)
 		return
 	}
@@ -317,7 +316,7 @@ func (s *Server) syncProfileDevicesWithPoller(ctx context.Context, profileID int
 
 	devices, err := s.storage.GetDevicesByProfile(ctx, profileID)
 	if err != nil {
-		log.Printf("Warning: failed to list devices for profile %d: %v", profileID, err)
+		s.log().WarnContext(ctx, "Failed to list devices for profile", "profile_id", profileID, "error", err)
 		return
 	}
 

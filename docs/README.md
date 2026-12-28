@@ -1,6 +1,6 @@
 # go-netmon documentation index
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-27
 
 Every page under `docs/`, by subject.
 

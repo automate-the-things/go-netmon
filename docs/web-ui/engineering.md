@@ -1,6 +1,6 @@
 # Web UI engineering
 
-> **Status: NORMATIVE** · Scope: `cmd/webui`, `internal/webui` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/webui`, `internal/webui` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Configuration
@@ -19,7 +19,9 @@ For the three addresses a flag wins over the environment, the environment over
 the file, and the file over the default. An empty value counts as unset. The
 defaults are in `internal/config/addresses.go`.
 
-A configuration file that does not load is a warning, and defaults are used.
+A configuration file that does not load is a warning. Nothing in it is used: the
+addresses then come from flags, the environment and the defaults, and there are no
+alarm rules.
 
 ## Startup
 
@@ -34,9 +36,14 @@ in place. Readiness and progress are covered in
 [restart and startup](../deployment/user.md).
 
 The static files are compiled into the binary (`internal/webui/assets.go`). A
-binary whose `index.html` is missing or empty does not start.
+binary whose `index.html` is missing or empty does not start. Do not run a
+formatter on `internal/webui/static/js/app.js`; see
+[CONTRIBUTING.md](../../CONTRIBUTING.md#testing).
 
 ## Server construction
+
+The routes are registered in `internal/webui/api/server.go`. A FIPS build
+compiles `websocket_fips.go` in that directory in place of `websocket.go`.
 
 `api.NewServer` takes an `api.Config` (`internal/webui/api/server.go`):
 
@@ -66,7 +73,10 @@ zero-padded to 20 digits.
 | `idx:<kind>:<name>` | Name to id |
 | `counter:<kind>` | Id allocator |
 
-Deleting a device, profile or MIB removes its join records.
+Deleting a device, profile or MIB removes its join records. The join records are
+found first, so a failed scan deletes nothing. A device and its records go in one
+batch. A profile or a MIB is deleted key by key, the record first: a failure part way
+can leave join records behind.
 
 `-mib-catalog` is a second Pebble store. It must not be the poller's store,
 which admits one process. `-mib-storage` holds the uploaded MIB files, and the
@@ -78,12 +88,19 @@ poller may read the same directory.
   Responses add `effective_poll_interval`.
 - An interval shorter than SNMP timeout × (retries + 1) is accepted and reported
   in `warnings`.
-- An update replaces the record. An update that omits `poll_interval` therefore
-  returns the device to the default.
-- `enabled` is the exception: absent means enabled on a create and unchanged on
-  an update.
-- `snmp_version` must be present. Its value is not checked on a write.
-- `port` defaults to 161.
+- An update replaces the record, except for `created_at`, `enabled` and the
+  credentials. An update that omits `poll_interval` returns the device to the
+  default.
+- An absent `enabled` means enabled on a create and unchanged on an update.
+- An update that omits a credential, or sends it empty, keeps the stored one. A
+  credential that the device's version and protocols do not use is dropped.
+- An update that changes the address or the port must carry every credential the
+  device uses. Otherwise it answers `400`.
+- An absent `port` means 161, on an update too. For a device on another port, that
+  is a change of port.
+- `snmp_version` must be present. A FIPS build refuses a version or protocol it
+  does not permit with `400`. No other check is made on its value on a write.
+- Responses state whether each credential is set, never its value.
 
 ## Poller client
 
@@ -137,7 +154,8 @@ The frames, the round rules and the limits are in [api.md](api.md). The hub is
   `metrics_unchanged` frame per client. The browser replays the reading it holds,
   so charts keep advancing.
 - **Change detection is per client.** A new subscriber gets a whole reading in the
-  next round. A reading that cannot be delivered is sent whole in the next round.
+  next round. A reading that cannot be delivered is sent whole in the next round
+  that reads the query. A query on the slower rate may take one round more.
   An unchanged notice that cannot be delivered is not repeated.
 - **A steady query is read less often** (`SteadyRoundsBeforeBackoff`), and returns
   to every round when its value moves or it gains a subscriber.
@@ -173,6 +191,7 @@ next. The values are in `internal/webui/api/timeouts.go`.
 SNMPProbeTimeout x SNMPProbeAttempts <= SNMPProbeBudget   <= HandlerBudget < ServerWriteTimeout
 PollerRequestTimeout                  < PollerSyncBudget  <= HandlerBudget < ServerWriteTimeout
 PollerRequestTimeout                  < FleetStatusBudget <= HandlerBudget < ServerWriteTimeout
+WalkBudget < WalkWriteTimeout < client.DefaultTimeout
 ```
 
 | Constant | Value | Bounds |
@@ -183,14 +202,28 @@ PollerRequestTimeout                  < FleetStatusBudget <= HandlerBudget < Ser
 | `PollerRequestTimeout` | 3s | One call to the poller |
 | `PollerSyncBudget` | 5s | An assignment push or a detach, with retries |
 | `FleetStatusBudget` | 8s | A fleet status request |
-| `HandlerBudget` | 10s | All outbound work of one handler |
+| `HandlerBudget` | 10s | The upper limit for the budgets above. Also all pushes together when a profile is deleted, or a MIB is added to it or removed from it |
+| `WalkBudget` | 50s | An SNMP walk (`snmp_walk.go`) |
+| `WalkWriteTimeout` | 55s | The connection deadline of a walk |
+| `client.DefaultTimeout` | 60s | A whole request of the Go client (`pkg/client`), unless `WithTimeout` changes it |
 | `ServerWriteTimeout` | 15s | The connection's write deadline |
 | `ServerReadTimeout` | 15s | Reading a request and its body |
 | `ConfigImportBudget` | 10m | A configuration import |
 
-The import handler extends its own connection deadline, so it sits outside the
-chain. The create and update handlers push on the request context, without
-`PollerSyncBudget`. Prometheus queries time out after 10 seconds.
+The import and walk handlers replace the connection's deadline with their own
+(`extendDeadlines` in `config.go`), so `ServerWriteTimeout` does not limit them. A walk
+must end before the client gives up, so its two limits are below
+`client.DefaultTimeout`. An import may take longer than that: a caller of the Go client
+sets a longer timeout for a large one.
+
+Two pushes have no limit of their own above the single call:
+
+- `handleCreateDevice` and `handleUpdateDevice` push on the request context, without
+  `PollerSyncBudget`.
+- `handleSetProfileMIBAssignment` pushes to each device of the profile in turn. Each push
+  has `PollerSyncBudget`, but `HandlerBudget` does not limit them together.
+
+Prometheus queries time out after 10 seconds.
 
 A probe of an unreachable device answers with a structured body:
 
@@ -203,8 +236,27 @@ A probe of an unreachable device answers with a structured body:
 
 ## Errors
 
-Handlers report errors as plain text. The probe endpoints and the FIPS `/ws`
-answer are JSON.
+Handlers report errors as plain text. The probe and walk endpoints, the configuration
+export and import (`ConfigErrorResponse` in `config.go`) and the FIPS `/ws` answer
+report theirs as JSON.
+
+The record store tells a missing record from a failed read
+(`internal/webui/storage/errors.go`). A missing record or assignment is one of these
+errors, matched with `errors.Is`, or an `*AssignmentNotFoundError`, matched with
+`errors.As`:
+
+| Error | Missing |
+| --- | --- |
+| `ErrDeviceNotFound` | Device |
+| `ErrMIBNotFound` | MIB record |
+| `ErrProfileNotFound` | Profile |
+| `ErrMIBNotAssignedToDevice` | Direct assignment |
+| `ErrMIBNotAssignedToProfile` | Profile assignment |
+| `ErrProfileNotAssignedToDevice` | Profile given to a device |
+
+Any other error is a failed read and keeps its cause. `GET /api/devices/{id}` and the
+assignment routes answer `404` for the first and `500` for the second. Not every handler
+makes the distinction; [the API reference](../api/api.md#conventions) says which do.
 
 ## Limits
 
@@ -224,6 +276,6 @@ answer are JSON.
 | `make test-webui-storage` | Record store |
 | `make test-webui-websocket` | Hub and frame protocol |
 
-`make coverage-webui` reports coverage. `TestTimeoutBudgetOrdering` pins the
+`make coverage-webui` writes an HTML coverage report. `TestTimeoutBudgetOrdering` pins the
 budget's order, and `TestServerTimeoutsComeFromTheBudget` ties the listener to
 it (`internal/webui/api/timeouts_test.go`).

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,12 +36,11 @@ import (
 const WalkDefaultRoot = "1.3.6.1"
 
 // Walk bounds. A walk runs inside an HTTP handler against a device that may hold
-// tens of thousands of objects, so it is capped in both dimensions: the caller
-// gets a truncated answer with Truncated set rather than a closed connection.
+// tens of thousands of objects, so it is capped in objects here and in time by
+// WalkBudget: the caller gets an answer saying so, not a closed connection.
 const (
 	WalkDefaultLimit = 500
 	WalkMaxLimit     = 20000
-	WalkBudget       = 60 * time.Second
 )
 
 // SNMPWalkVarbind is one object a device answered with.
@@ -104,6 +104,7 @@ func (s *Server) handleWalkDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	extendDeadlines(w, WalkWriteTimeout)
 	response := s.performSNMPWalk(r.Context(), probeForDevice(device), root, limit)
 	respondJSON(w, statusForWalk(response), response)
 }
@@ -136,17 +137,8 @@ func (s *Server) handleWalkDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	probe := snmpProbe{
-		Address:      req.Address,
-		SNMPVersion:  req.SNMPVersion,
-		Community:    req.Community,
-		Port:         req.Port,
-		Username:     req.Username,
-		AuthProtocol: req.AuthProtocol,
-		AuthPassword: req.AuthPassword,
-		PrivProtocol: req.PrivProtocol,
-		PrivPassword: req.PrivPassword,
-	}
+	probe := probeForRequest(req.SNMPTestRequest)
+	extendDeadlines(w, WalkWriteTimeout)
 	response := s.performSNMPWalk(r.Context(), probe, root, limit)
 	respondJSON(w, statusForWalk(response), response)
 }
@@ -200,19 +192,11 @@ func validOID(text string) bool {
 	return true
 }
 
-// statusForWalk maps a walk to the status describing it, on the same reasoning
-// as statusForProbe: a silent device is not a server error.
+// statusForWalk maps a walk to its HTTP status by the rule a probe follows.
 func statusForWalk(resp *SNMPWalkResponse) int {
-	switch {
-	case resp.Success:
-		return http.StatusOK
-	case resp.Rejected:
-		return http.StatusBadRequest
-	case resp.TimedOut:
-		return http.StatusGatewayTimeout
-	default:
-		return http.StatusBadGateway
-	}
+	return statusForProbe(&SNMPTestResponse{
+		Success: resp.Success, Rejected: resp.Rejected, TimedOut: resp.TimedOut,
+	})
 }
 
 // performSNMPWalk walks root and reports what the device answered; no varbinds is a success.
@@ -297,15 +281,7 @@ func (s *Server) performSNMPWalk(
 }
 
 // errWalkLimitReached stops a walk that has filled its cap.
-var errWalkLimitReached = &WalkLimitError{}
-
-// WalkLimitError reports that a walk stopped at its cap rather than at the end
-// of the subtree.
-type WalkLimitError struct{ Limit int }
-
-func (e *WalkLimitError) Error() string {
-	return "walk stopped at its limit of " + strconv.Itoa(e.Limit) + " objects"
-}
+var errWalkLimitReached = errors.New("walk stopped at its object limit")
 
 // walkSummary is the one line describing what came back.
 func walkSummary(resp *SNMPWalkResponse) string {

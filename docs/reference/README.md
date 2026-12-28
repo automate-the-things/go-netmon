@@ -1,6 +1,6 @@
 # Standards reference
 
-> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-27
 
 The SNMP and MIB RFCs that the code implements or relies on. The protocol comes
 from [gosnmp](https://github.com/gosnmp/gosnmp) and the MIB language from
@@ -41,10 +41,10 @@ it, is not listed.
 
 | RFC | Title | Used by | Limit |
 |---|---|---|---|
-| [2863](https://www.rfc-editor.org/rfc/rfc2863) | The Interfaces Group MIB | `internal/metrics/ifname_cache.go`: `ifDescr`. `internal/webui/api/server.go`: `ifName`, `ifDescr` and `ifAlias`. `internal/mib/profiles`: `IF-MIB` in every built-in profile | |
+| [2863](https://www.rfc-editor.org/rfc/rfc2863) | The Interfaces Group MIB | `internal/webui/api/server.go`: `ifName`, `ifDescr` and `ifAlias`, to name interfaces. `internal/mib/profiles`: `IF-MIB` in every built-in profile | |
 | [3418](https://www.rfc-editor.org/rfc/rfc3418) | Management Information Base (MIB) for the Simple Network Management Protocol (SNMP) | `internal/snmp/client.go`, `internal/metrics/exporter.go`, `internal/poller/reachability.go`, `internal/webui/api/snmp_tester.go`: the `system` group, by OID | Go code names only `system` objects. The rest of `SNMPv2-MIB` is polled as any imported module. |
 | [3433](https://www.rfc-editor.org/rfc/rfc3433) | Entity Sensor Management Information Base | `internal/metrics/entity_sensor.go`, `internal/metrics/entity_sensor_poll.go`: sensor type, scale, precision, value and status | Scales 14 and 15 follow erratum 2008. See [../metrics/engineering.md](../metrics/engineering.md). |
 | [6933](https://www.rfc-editor.org/rfc/rfc6933) | Entity MIB (Version 4) | `internal/metrics/entity_sensor_poll.go`: `entPhysicalDescr` and `entPhysicalName`, to name sensors | No other object is read by name. Obsoletes RFC 4133. |
-| [4293](https://www.rfc-editor.org/rfc/rfc4293) | Management Information Base for the Internet Protocol (IP) | `internal/mib/profiles/builtin.go`, `internal/mib/selector/selector.go`: `IP-MIB` | Selected by module name only. |
+| [4293](https://www.rfc-editor.org/rfc/rfc4293) | Management Information Base for the Internet Protocol (IP) | `internal/mib/profiles/builtin.go`: `IP-MIB` | Selected by module name only. |
 | [4022](https://www.rfc-editor.org/rfc/rfc4022) | Management Information Base for the Transmission Control Protocol (TCP) | `internal/mib/profiles/builtin.go`: `TCP-MIB` | Selected by module name only. In the generic router profile only. |
 | [4113](https://www.rfc-editor.org/rfc/rfc4113) | Management Information Base for the User Datagram Protocol (UDP) | `internal/mib/profiles/builtin.go`: `UDP-MIB` | Selected by module name only. In the generic router profile only. |

@@ -1,6 +1,6 @@
 # Go client
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `github.com/jeremyhahn/go-netmon/pkg/client` is a Go client for the web UI's
@@ -99,6 +99,9 @@ has them empty, and states in `CommunitySet`, `AuthPasswordSet` and `PrivPasswor
 whether they are stored. Left empty, they keep the stored values. A change of `Address`
 or `Port` must carry every credential the device uses.
 
+A failed SNMP test or walk is returned as a response with `Success` false, not as an
+error.
+
 ### Device MIBs and profiles
 
 | Method | Endpoint |
@@ -168,7 +171,7 @@ An import is a dry run unless `ConfigImportOptions.Apply` is true.
 
 | Method | Notes |
 |---|---|
-| `ResolveDevice(ref string) (int64, error)` | Name or numeric ID to ID. Listings are cached in the client |
+| `ResolveDevice(ref string) (int64, error)` | Name or numeric ID to ID. Names match in any letter case. Listings are cached in the client |
 | `ResolveProfile(ref string) (int64, error)` | Same |
 | `ResolveMIB(ref string) (int64, error)` | Same |
 | `InvalidateDevices()`, `InvalidateProfiles()`, `InvalidateMIBs()` | Drop the cached listing. These take no context |
@@ -182,13 +185,15 @@ An import is a dry run unless `ConfigImportOptions.Apply` is true.
 | `PollIntervalOf(d Device) (int, bool)` | The device's own interval, and whether it has one |
 | `SetPollInterval(d *Device, seconds int)` | |
 | `InheritPollInterval(d *Device)` | Clears the device's own interval |
-| `(MIBAssignment) Validate() error` | Checks the filter patterns |
+| `(MIBAssignment) Validate() error` | Checks the filter patterns and refuses a negative `MaxOIDs` |
 | `(*Page) More() bool` | Whether entries remain after this page |
 | `(DeviceStatus) MarshalJSON() ([]byte, error)` | Omits `next_poll_time` when it is zero |
 
 ## Types
 
-JSON names and field meanings are in [api.md](api.md).
+JSON names and field meanings are in [api.md](api.md). The API does not send
+`DeviceStatus.Address` and the client leaves it empty: a caller that shows it fills
+it in from the device record.
 
 | Type | Fields |
 |---|---|
@@ -232,7 +237,8 @@ through `ExportConfig` and `ImportConfig` loses a device's disabled flag. Use th
 bundle methods to preserve it.
 
 Change constants: `ConfigActionCreate`, `ConfigActionUpdate`,
-`ConfigActionDelete`, `MIBActionImport`, `MIBActionRefresh`, `MIBActionPresent`.
+`ConfigActionDelete`, `MIBActionImport`, `MIBActionRefresh`, `MIBActionPresent`,
+`MIBActionMissing`.
 
 ## Errors
 

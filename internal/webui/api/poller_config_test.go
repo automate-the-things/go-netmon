@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
 	mibStorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
@@ -27,11 +28,11 @@ func (m *testMIBLoader) LoadModule(moduleName string) error {
 // so "already loaded and current" is not a state it can be in.
 func (m *testMIBLoader) EnsureModuleCurrent(moduleName string) error { return m.LoadModule(moduleName) }
 
-func (m *testMIBLoader) GetParser() interface{} {
+func (m *testMIBLoader) GetParser() *parser.Parser {
 	return nil
 }
 
-func (m *testMIBLoader) GetStorage() interface{} {
+func (m *testMIBLoader) GetStorage() *mibStorage.Storage {
 	return m.mibStorage
 }
 
@@ -481,97 +482,6 @@ func TestBuildPollerDeviceConfig(t *testing.T) {
 	}
 }
 
-func TestBuildMIBConfig(t *testing.T) {
-	// Create temporary MIB storage
-	mibStore, err := mibStorage.New(t.TempDir() + "/mib.db")
-	if err != nil {
-		t.Fatalf("failed to create MIB storage: %v", err)
-	}
-	defer mibStore.Close()
-
-	ctx := context.Background()
-
-	// Create test MIB record
-	mibRecord := &storage.MIB{
-		ID:          1,
-		Name:        "TEST-MIB",
-		Description: "Test MIB",
-	}
-
-	// Store pollable and non-pollable OIDs
-	pollableOID := &mib.OIDMetadata{
-		OID:         ".1.2.3.4.5.0",
-		Name:        "testObject",
-		Module:      "TEST-MIB",
-		Type:        "Counter32",
-		Access:      "read-only",
-		Status:      "current",
-		Description: "Test object",
-		Units:       "packets",
-		IsScalar:    true,
-		Pollable:    true,
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
-	}
-	if storeErr := mibStore.StoreOID(pollableOID); storeErr != nil {
-		t.Fatalf("failed to store pollable OID: %v", storeErr)
-	}
-
-	nonPollableOID := &mib.OIDMetadata{
-		OID:         ".1.2.3.4",
-		Name:        "testGroup",
-		Module:      "TEST-MIB",
-		Type:        "ObjectIdentifier",
-		Access:      "not-accessible",
-		Status:      "current",
-		Description: "Test group",
-		Pollable:    false,
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
-	}
-	if storeErr := mibStore.StoreOID(nonPollableOID); storeErr != nil {
-		t.Fatalf("failed to store non-pollable OID: %v", storeErr)
-	}
-
-	// Create server
-	server := &Server{
-		mibLoader: &testMIBLoader{mibStorage: mibStore},
-	}
-
-	// Test buildMIBConfig
-	config, err := server.buildMIBConfig(ctx, mibRecord)
-	if err != nil {
-		t.Fatalf("buildMIBConfig failed: %v", err)
-	}
-
-	// Verify MIB config
-	if config.Name != "TEST-MIB" {
-		t.Errorf("expected name 'TEST-MIB', got '%s'", config.Name)
-	}
-
-	// Should only include pollable objects
-	if len(config.Objects) != 1 {
-		t.Fatalf("expected 1 pollable object, got %d", len(config.Objects))
-	}
-
-	obj := config.Objects[0]
-	if obj.Name != "testObject" {
-		t.Errorf("expected object name 'testObject', got '%s'", obj.Name)
-	}
-	if obj.OID != ".1.2.3.4.5.0" {
-		t.Errorf("expected OID '.1.2.3.4.5.0', got '%s'", obj.OID)
-	}
-	if obj.Type != "Counter32" {
-		t.Errorf("expected type 'Counter32', got '%s'", obj.Type)
-	}
-	if obj.Unit != "packets" {
-		t.Errorf("expected unit 'packets', got '%s'", obj.Unit)
-	}
-	if !obj.Pollable {
-		t.Errorf("expected pollable to be true")
-	}
-}
-
 func TestFormatDeviceAddress(t *testing.T) {
 	tests := []struct {
 		address  string
@@ -606,14 +516,14 @@ func TestBuildPollerDeviceConfigCarriesAssignments(t *testing.T) {
 			t.Fatalf("failed to assign MIB: %v", err)
 		}
 	}
-	if err := server.storage.SetDeviceMIBAssignment(ctx, deviceID, filteredID, storage.MIBAssignment{
+	if err := server.storage.SetDeviceMIBAssignment(deviceID, filteredID, storage.MIBAssignment{
 		Enabled:      true,
 		IncludeNames: []string{"^ifHC"},
 		MaxOIDs:      12,
 	}); err != nil {
 		t.Fatalf("failed to set assignment: %v", err)
 	}
-	if err := server.storage.SetDeviceMIBAssignment(ctx, deviceID, pausedID, storage.MIBAssignment{Enabled: false}); err != nil {
+	if err := server.storage.SetDeviceMIBAssignment(deviceID, pausedID, storage.MIBAssignment{Enabled: false}); err != nil {
 		t.Fatalf("failed to disable MIB: %v", err)
 	}
 
@@ -663,7 +573,7 @@ func TestHandleGetPollerConfigSerializesModuleFilters(t *testing.T) {
 	if err := server.storage.AssignMIBToDevice(ctx, deviceID, mibID); err != nil {
 		t.Fatalf("failed to assign MIB: %v", err)
 	}
-	if err := server.storage.SetDeviceMIBAssignment(ctx, deviceID, mibID, storage.MIBAssignment{
+	if err := server.storage.SetDeviceMIBAssignment(deviceID, mibID, storage.MIBAssignment{
 		Enabled:     true,
 		ExcludeOIDs: []string{"^1\\.3\\.6\\.1\\.2\\.1\\.2\\.2\\.1\\.1"},
 	}); err != nil {

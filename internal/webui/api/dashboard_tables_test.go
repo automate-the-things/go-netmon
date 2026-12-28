@@ -72,7 +72,7 @@ func columnFor(t *testing.T, dash Dashboard, metric string) TableColumn {
 
 // TestAUniformStateColumnMovesToTheSummaryRatherThanVanishing: a uniform column of any kind moves to the summary line.
 func TestAUniformStateColumnMovesToTheSummaryRatherThanVanishing(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifOperStatus", catModule: "IF-MIB", catObject: "ifOperStatus",
 			catKind: "enum", catDescription: "operational state", catIndexLabels: "ifindex"},
 		{catMetric: "snmp_ifMtu", catModule: "IF-MIB", catObject: "ifMtu",
@@ -114,7 +114,7 @@ func TestAUniformStateColumnMovesToTheSummaryRatherThanVanishing(t *testing.T) {
 // one interface goes down, the column migrates out of the summary and into the
 // table, where it can be sorted and read per row.
 func TestAStateColumnTheRowsDisagreeAboutIsAColumn(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifOperStatus", catModule: "IF-MIB", catObject: "ifOperStatus",
 			catKind: "enum", catDescription: "operational state", catIndexLabels: "ifindex"},
 	}
@@ -137,7 +137,7 @@ func TestAStateColumnTheRowsDisagreeAboutIsAColumn(t *testing.T) {
 // TestAVaryingNumericColumnIsShown is the other half of the same rule: the
 // filter is about whether the rows disagree, not about the column being numeric.
 func TestAVaryingNumericColumnIsShown(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifMtu", catModule: "IF-MIB", catObject: "ifMtu",
 			catKind: "gauge", catDescription: "MTU", catIndexLabels: "ifindex"},
 	}
@@ -155,7 +155,7 @@ func TestAVaryingNumericColumnIsShown(t *testing.T) {
 
 // TestASingleRowTableShowsItsColumns: a one-row table shows all its columns.
 func TestASingleRowTableShowsItsColumns(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifMtu", catModule: "IF-MIB", catObject: "ifMtu",
 			catKind: "gauge", catDescription: "MTU", catIndexLabels: "ifindex"},
 	}
@@ -176,7 +176,7 @@ func TestASingleRowTableShowsItsColumns(t *testing.T) {
 // than two modes: scalars are cards, indexed metrics are tables, and a device
 // gets whichever sections it has data for.
 func TestScalarsAreNotTableColumns(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_sysUpTime", catModule: "SNMPv2-MIB", catObject: "sysUpTime",
 			catKind: "counter", catDescription: "uptime"},
 		{catMetric: "snmp_ifMtu", catModule: "SNMPv2-MIB", catObject: "ifMtu",
@@ -207,12 +207,12 @@ func TestScalarsAreNotTableColumns(t *testing.T) {
 // horizontal scrolling is the same failure as a legend needing scroll arrows.
 func TestVaryingNumericColumnsAreBounded(t *testing.T) {
 	names := []string{"a", "b", "c", "d", "e", "f"}
-	catalog := make([]map[string]interface{}, 0, len(names))
+	catalog := make([]map[string]any, 0, len(names))
 	reported := make([]string, 0, len(names))
 	values := map[string][]float64{}
 	for _, name := range names {
 		metric := "snmp_if" + name
-		catalog = append(catalog, map[string]interface{}{
+		catalog = append(catalog, map[string]any{
 			catMetric: metric, catModule: "IF-MIB", catObject: "if" + name,
 			catKind: "gauge", catDescription: "column " + name, catIndexLabels: "ifindex",
 		})
@@ -233,7 +233,7 @@ func TestVaryingNumericColumnsAreBounded(t *testing.T) {
 
 // TestAColumnWithTooFewRowsIsJudgedOnItsOwn: uniformity is judged per column, not by table row count.
 func TestAColumnWithTooFewRowsIsJudgedOnItsOwn(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifSpeed", catModule: "IF-MIB", catObject: "ifSpeed",
 			catKind: "gauge", catDescription: "speed", catIndexLabels: "ifindex"},
 		{catMetric: "snmp_ifLastChange", catModule: "IF-MIB", catObject: "ifLastChange",
@@ -264,7 +264,7 @@ func TestAColumnWithTooFewRowsIsJudgedOnItsOwn(t *testing.T) {
 
 // TestATextColumnIsJudgedByItsWordsNotItsSample: info columns are compared by their value label.
 func TestATextColumnIsJudgedByItsWordsNotItsSample(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifalias_info", catModule: "IF-MIB", catObject: "ifAlias",
 			catKind: "string", catDescription: "interface alias",
 			catIndexLabels: "ifindex"},
@@ -295,7 +295,7 @@ func TestATextColumnIsJudgedByItsWordsNotItsSample(t *testing.T) {
 // A description column reading the same words on every row is as much one fact
 // as an MTU reading 1500 on every row, and the summary line says it once.
 func TestATextColumnThatReallyIsUniformIsSummarized(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_iftype_info", catModule: "IF-MIB", catObject: "ifType",
 			catKind: "string", catDescription: "interface type",
 			catIndexLabels: "ifindex"},
@@ -321,7 +321,7 @@ func TestATextColumnThatReallyIsUniformIsSummarized(t *testing.T) {
 
 // TestAFailedColumnReadShowsMoreColumnsNotFewer: a failed read keeps every column.
 func TestAFailedColumnReadShowsMoreColumnsNotFewer(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifMtu", catModule: "IF-MIB", catObject: "ifMtu",
 			catKind: "gauge", catDescription: "MTU", catIndexLabels: "ifindex"},
 	}
@@ -348,7 +348,7 @@ func TestAFailedColumnReadShowsMoreColumnsNotFewer(t *testing.T) {
 
 // TestAColumnWithAnUnreadableRowIsNotSummarizedAsUniform: a NaN row keeps the column in the table.
 func TestAColumnWithAnUnreadableRowIsNotSummarizedAsUniform(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifMtu", catModule: "IF-MIB", catObject: "ifMtu",
 			catKind: "gauge", catDescription: "MTU", catIndexLabels: "ifindex"},
 	}
@@ -381,7 +381,7 @@ func TestAColumnWithAnUnreadableRowIsNotSummarizedAsUniform(t *testing.T) {
 
 // TestTheEndpointTheBrowserRendersFromCarriesTables checks /api/devices/{id}/dashboard, which app.js uses, carries tables.
 func TestTheEndpointTheBrowserRendersFromCarriesTables(t *testing.T) {
-	catalog := []map[string]interface{}{
+	catalog := []map[string]any{
 		{catMetric: "snmp_ifMtu", catModule: "IF-MIB", catObject: "ifMtu",
 			catKind: "gauge", catDescription: "MTU", catIndexLabels: "ifindex"},
 		{catMetric: "snmp_ifSpeed", catModule: "IF-MIB", catObject: "ifSpeed",
@@ -416,7 +416,7 @@ func TestTheEndpointTheBrowserRendersFromCarriesTables(t *testing.T) {
 	// Decoded as the browser sees it -- a raw map, so an absent key is
 	// distinguishable from an empty array. Decoding into Dashboard would give
 	// a nil slice for both, and "the field is missing" is exactly the failure.
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decoding: %v", err)
 	}
@@ -430,7 +430,7 @@ func TestTheEndpointTheBrowserRendersFromCarriesTables(t *testing.T) {
 		t.Fatalf("the response has no \"tables\" key at all; the browser renders "+
 			"from this endpoint and would draw no table. keys = %v", present)
 	}
-	tables, _ := raw.([]interface{})
+	tables, _ := raw.([]any)
 	if len(tables) == 0 {
 		t.Fatal("the response carries an empty tables array; the indexed metrics " +
 			"of this device share an index and should group into one")

@@ -1,10 +1,19 @@
 package metrics
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gosnmp/gosnmp"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
 	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
+	"github.com/jeremyhahn/go-netmon/internal/snmp"
 )
 
 // newCacheWithOIDs builds a TableIndexCache backed by a temporary store holding
@@ -24,6 +33,144 @@ func newCacheWithOIDs(t *testing.T, oids ...*mib.OIDMetadata) *TableIndexCache {
 		}
 	}
 	return NewTableIndexCache(store)
+}
+
+// parseAddressObject parses a MIB whose one table is indexed by an address of
+// the given syntax and then by a port, and returns its objects by name.
+func parseAddressObject(t *testing.T, syntax string) map[string]*mib.OIDMetadata {
+	t.Helper()
+
+	const module = "TEST-ADDRESS-MIB"
+	typeName, _, _ := strings.Cut(syntax, " ")
+	source := fmt.Sprintf(`%s DEFINITIONS ::= BEGIN
+IMPORTS
+    OBJECT-TYPE, Integer32, enterprises FROM SNMPv2-SMI
+    %s FROM INET-ADDRESS-MIB;
+
+peerTable OBJECT-TYPE
+    SYNTAX SEQUENCE OF PeerEntry
+    MAX-ACCESS not-accessible
+    STATUS current
+    DESCRIPTION "Peers."
+    ::= { enterprises 65535 1 }
+
+peerEntry OBJECT-TYPE
+    SYNTAX PeerEntry
+    MAX-ACCESS not-accessible
+    STATUS current
+    DESCRIPTION "A peer."
+    INDEX { peerAddr, peerPort }
+    ::= { peerTable 1 }
+
+PeerEntry ::= SEQUENCE { peerAddr %s, peerPort Integer32, peerValue Integer32 }
+
+peerAddr OBJECT-TYPE
+    SYNTAX %s
+    MAX-ACCESS read-only
+    STATUS current
+    DESCRIPTION "The address."
+    ::= { peerEntry 1 }
+
+peerPort OBJECT-TYPE
+    SYNTAX Integer32
+    MAX-ACCESS read-only
+    STATUS current
+    DESCRIPTION "The port."
+    ::= { peerEntry 2 }
+
+peerValue OBJECT-TYPE
+    SYNTAX Integer32
+    MAX-ACCESS read-only
+    STATUS current
+    DESCRIPTION "A reading."
+    ::= { peerEntry 3 }
+
+END
+`, module, typeName, typeName, syntax)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, module+".mib"), []byte(source), 0o600); err != nil {
+		t.Fatalf("write %s: %v", module, err)
+	}
+
+	p := parser.New(dir, filepath.Join("..", "..", "mibs", "standard"))
+	if err := p.Init(); err != nil {
+		t.Fatalf("start the parser: %v", err)
+	}
+	defer p.Close()
+
+	oids, err := p.ParseModule(module)
+	if err != nil {
+		t.Fatalf("parse %s: %v", module, err)
+	}
+
+	objects := make(map[string]*mib.OIDMetadata, len(oids))
+	for _, oid := range oids {
+		objects[oid.Name] = oid
+	}
+	for _, name := range []string{"peerEntry", "peerAddr", "peerPort"} {
+		if objects[name] == nil {
+			t.Fatalf("%s has no object %s", module, name)
+		}
+	}
+	return objects
+}
+
+// TestParsedAddressIndex decodes an index of each address syntax as the MIB
+// parser describes it. An address of a fixed SIZE has no length prefix.
+func TestParsedAddressIndex(t *testing.T) {
+	const (
+		ipv6     = "254.128.0.0.0.0.0.0.0.0.0.0.0.0.0.1"
+		wantIPv6 = "fe80:0:0:0:0:0:0:1"
+	)
+
+	tests := []struct {
+		syntax   string
+		index    string
+		wantAddr string
+	}{
+		{"InetAddress (SIZE(4))", "10.0.0.1", "10.0.0.1"},
+		{"InetAddress (SIZE(4))", "4.1.2.3", "4.1.2.3"},
+		{"InetAddress (SIZE(4))", "1.4.100.7", "1.4.100.7"},
+		{"InetAddress (SIZE(16))", ipv6, wantIPv6},
+		{"InetAddress (SIZE(16))", "16.4.0.0.0.0.0.0.0.0.0.0.0.0.0.9", "1004:0:0:0:0:0:0:9"},
+		{"InetAddress", "4.10.0.0.1", "10.0.0.1"},
+		{"InetAddress", "16." + ipv6, wantIPv6},
+		{"InetAddress (SIZE(4|16))", "4.10.0.0.1", "10.0.0.1"},
+		{"InetAddressIPv4", "10.0.0.1", "10.0.0.1"},
+		{"InetAddressIPv6", ipv6, wantIPv6},
+		{"InetAddressIPv4z", "169.254.0.1.0.0.1.2", "169.254.0.1%258"},
+		{"InetAddressIPv4z", "169.254.0.1.255.255.255.255", "169.254.0.1%4294967295"},
+		{"InetAddressIPv6z", ipv6 + ".0.0.0.3", wantIPv6 + "%3"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.syntax+"/"+tt.index, func(t *testing.T) {
+			entry := parseAddressObject(t, tt.syntax)["peerEntry"]
+
+			// The MIB parser records the index columns; a learned table has
+			// only their types, and so no SIZE.
+			tables := map[string]*TableIndexInfo{
+				"index columns": {IndexNames: entry.Index, IndexColumns: entry.IndexColumns},
+			}
+			if !strings.Contains(tt.syntax, "SIZE") {
+				tables["index types"] = &TableIndexInfo{
+					IndexNames: entry.Index,
+					IndexTypes: []string{entry.IndexColumns[0].Type, entry.IndexColumns[1].Type},
+				}
+			}
+
+			for source, table := range tables {
+				labels := buildIndexLabels(table, strings.Split(tt.index+".179", "."))
+				if got := labels["peeraddr"]; got != tt.wantAddr {
+					t.Errorf("%s: peeraddr = %q, want %q (column %+v)", source, got, tt.wantAddr, entry.IndexColumns[0])
+				}
+				if got := labels["peerport"]; got != "179" {
+					t.Errorf("%s: peerport = %q, want %q", source, got, "179")
+				}
+			}
+		})
+	}
 }
 
 // TestExtractIndexLabelsImpliedStringIndex checks an IMPLIED string index (snmpTargetAddrName) decodes without a length prefix.
@@ -140,6 +287,140 @@ func TestExtractIndexLabelsFallsBackWithoutIndexColumns(t *testing.T) {
 
 	if got := labels["ifindex"]; got != "5" {
 		t.Errorf("ifindex = %q, want %q", got, "5")
+	}
+}
+
+// TestConvertFixedLengthAddressIndex converts a reading of a table indexed by
+// InetAddressIPv4 or InetAddressIPv6. Both have a fixed SIZE, so the index is
+// the bare octets, whatever type or length the first one looks like.
+func TestConvertFixedLengthAddressIndex(t *testing.T) {
+	const entryOID = "1.3.6.1.4.1.99999.1.1"
+
+	families := []struct {
+		indexType string
+		length    int
+		rest      string // the octets after the first one
+		wantAfter map[string]string
+	}{
+		{
+			indexType: "InetAddressIPv4",
+			length:    4,
+			rest:      ".4.100.7",
+			wantAfter: map[string]string{"1": "1.4.100.7", "2": "2.4.100.7", "4": "4.4.100.7", "16": "16.4.100.7"},
+		},
+		{
+			indexType: "InetAddressIPv6",
+			length:    16,
+			rest:      ".16.0.0.0.0.0.0.0.0.0.0.0.0.0.9",
+			wantAfter: map[string]string{
+				"1": "110:0:0:0:0:0:0:9", "2": "210:0:0:0:0:0:0:9",
+				"4": "410:0:0:0:0:0:0:9", "16": "1010:0:0:0:0:0:0:9",
+			},
+		},
+	}
+
+	for _, family := range families {
+		address := mib.IndexColumn{Name: "peerAddr", Type: family.indexType, BaseType: "OctetString", FixedLength: family.length}
+		port := mib.IndexColumn{Name: "peerPort", Type: "Integer32", BaseType: "Integer32"}
+
+		// The MIB parser records the index columns; a learned table has only
+		// their types.
+		withColumns := &TableIndexInfo{
+			EntryOID:     entryOID,
+			IndexNames:   []string{address.Name, port.Name},
+			IndexTypes:   []string{address.Type, port.Type},
+			IndexColumns: []mib.IndexColumn{address, port},
+		}
+		typesOnly := &TableIndexInfo{
+			EntryOID:   entryOID,
+			IndexNames: withColumns.IndexNames,
+			IndexTypes: withColumns.IndexTypes,
+		}
+
+		for source, table := range map[string]*TableIndexInfo{"index columns": withColumns, "index types": typesOnly} {
+			for first, want := range family.wantAfter {
+				for _, wantPort := range []string{"", "179"} {
+					suffix := first + family.rest
+					if wantPort != "" {
+						suffix += "." + wantPort
+					}
+					t.Run(strings.Join([]string{family.indexType, source, suffix}, "/"), func(t *testing.T) {
+						info := *table
+						cache := newTestCache([]*TableIndexInfo{&info}, nil)
+
+						samples := ConvertSNMPResultsWithTableIndexes("router1", []*snmp.Result{{
+							OID:       entryOID + ".3." + suffix,
+							Type:      gosnmp.Counter32,
+							Value:     uint(7),
+							Timestamp: time.Now(),
+						}}, nil, cache, nil)
+						if len(samples) != 1 {
+							t.Fatalf("got %d samples, want 1", len(samples))
+						}
+						if got := samples[0].Labels["peeraddr"]; got != want {
+							t.Errorf("peeraddr = %q, want %q", got, want)
+						}
+						if got := samples[0].Labels["peerport"]; got != wantPort {
+							t.Errorf("peerport = %q, want %q", got, wantPort)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestParseIndexValueShortFixedLengthAddress pins what an index with fewer
+// values than its address type has decodes to.
+func TestParseIndexValueShortFixedLengthAddress(t *testing.T) {
+	tests := []struct {
+		name         string
+		indexType    string
+		parts        []string
+		wantValue    string
+		wantConsumed int
+	}{
+		{name: "one IPv4 value", indexType: "InetAddressIPv4", parts: []string{"10"}, wantValue: "", wantConsumed: 1},
+		{name: "IPv4 that looks like a length", indexType: "InetAddressIPv4", parts: []string{"4", "0", "0"}, wantValue: "", wantConsumed: 3},
+		{name: "IPv4 without a format", indexType: "InetAddressIPv4", parts: []string{"10", "0", "0"}, wantValue: "10", wantConsumed: 1},
+		{name: "IPv6 that looks like a length", indexType: "InetAddressIPv6", parts: []string{"16", "0", "0"}, wantValue: "", wantConsumed: 3},
+		{name: "IPv6 without a format", indexType: "InetAddressIPv6", parts: []string{"32", "1", "13"}, wantValue: "32", wantConsumed: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			value, consumed := parseIndexValue(tt.parts, tt.indexType)
+			if value != tt.wantValue || consumed != tt.wantConsumed {
+				t.Errorf("parseIndexValue(%v) = %q, %d, want %q, %d", tt.parts, value, consumed, tt.wantValue, tt.wantConsumed)
+			}
+		})
+	}
+}
+
+// TestDecodeIndexColumnBadAddress covers an address with too few values and a
+// zone index that is not made of octets.
+func TestDecodeIndexColumnBadAddress(t *testing.T) {
+	tests := []struct {
+		name         string
+		column       mib.IndexColumn
+		index        string
+		wantValue    string
+		wantConsumed int
+	}{
+		{"short fixed address", mib.IndexColumn{Type: "InetAddress", FixedLength: 4}, "4.1.2", "", 3},
+		{"zoned IPv4 without its zone", mib.IndexColumn{Type: "InetAddressIPv4z", FixedLength: 8}, "10.0.0.1", "", 4},
+		{"zoned IPv6 without its zone", mib.IndexColumn{Type: "InetAddressIPv6z", FixedLength: 20}, "32.1.13.184", "", 4},
+		{"zone above an octet", mib.IndexColumn{Type: "InetAddressIPv4z", FixedLength: 8}, "10.0.0.1.0.0.0.256.7", "10.0.0.1.0.0.0.256", 8},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.column.BaseType = "OctetString"
+			value, consumed := decodeIndexColumn(strings.Split(tt.index, "."), tt.column)
+			if value != tt.wantValue || consumed != tt.wantConsumed {
+				t.Errorf("decodeIndexColumn(%s) = %q, %d, want %q, %d", tt.index, value, consumed, tt.wantValue, tt.wantConsumed)
+			}
+		})
 	}
 }
 

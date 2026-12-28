@@ -17,12 +17,12 @@ import (
 type catalogFixture struct {
 	// Retained and RetainedEnums are the wide window: current rows plus
 	// anything superseded within the lookback.
-	Retained      []map[string]interface{}
-	RetainedEnums []map[string]interface{}
+	Retained      []map[string]any
+	RetainedEnums []map[string]any
 
 	// Current and CurrentEnums are what the emitter is writing now.
-	Current      []map[string]interface{}
-	CurrentEnums []map[string]interface{}
+	Current      []map[string]any
+	CurrentEnums []map[string]any
 
 	// Device is what the device reports, for the "which panels?" question.
 	Device []string
@@ -64,20 +64,20 @@ func serveCatalog(t *testing.T, f catalogFixture) *Server {
 func catalogClient(t *testing.T, f catalogFixture) *PrometheusClient {
 	t.Helper()
 
-	write := func(w http.ResponseWriter, rows []map[string]interface{}) {
-		result := make([]map[string]interface{}, 0, len(rows))
+	write := func(w http.ResponseWriter, rows []map[string]any) {
+		result := make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
-			result = append(result, map[string]interface{}{
+			result = append(result, map[string]any{
 				"metric": r,
 				// Every row carries the query's evaluation time, which is what
 				// Prometheus actually returns for these reads and why nothing
 				// here can be decided by comparing timestamps.
-				"value": []interface{}{1756607200.0, "1"},
+				"value": []any{1756607200.0, "1"},
 			})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status": "success",
-			"data":   map[string]interface{}{"resultType": "vector", "result": result},
+			"data":   map[string]any{"resultType": "vector", "result": result},
 		})
 	}
 
@@ -113,59 +113,59 @@ func catalogClient(t *testing.T, f catalogFixture) *PrometheusClient {
 			// which is exactly how the poller's own instrumentation came to be
 			// drawn as SNMP panels on the live fleet.
 			prefixOnly := strings.Contains(q, promname.NameLabel+`=~"`+promname.Prefix)
-			rows := make([]map[string]interface{}, 0, len(f.Device))
+			rows := make([]map[string]any, 0, len(f.Device))
 			for _, m := range f.Device {
 				if prefixOnly && !strings.HasPrefix(m, promname.Prefix) {
 					continue
 				}
-				rows = append(rows, map[string]interface{}{"__name__": m})
+				rows = append(rows, map[string]any{"__name__": m})
 			}
 			write(w, rows)
 		case strings.Contains(q, promname.NameLabel+`=~"`):
 			// The column-value read: one query carrying every column of a
 			// table as a __name__ alternation, answered with one series per
 			// row per metric. Values, not names, so this cannot reuse write().
-			result := []map[string]interface{}{}
+			result := []map[string]any{}
 			for _, metric := range f.Device {
 				if !strings.Contains(q, metric) {
 					continue
 				}
 				for row, value := range f.Values[metric] {
-					result = append(result, map[string]interface{}{
-						"metric": map[string]interface{}{
+					result = append(result, map[string]any{
+						"metric": map[string]any{
 							"__name__": metric,
 							"ifindex":  strconv.Itoa(row + 1),
 						},
-						"value": []interface{}{1756607200.0, strconv.FormatFloat(value, 'g', -1, 64)},
+						"value": []any{1756607200.0, strconv.FormatFloat(value, 'g', -1, 64)},
 					})
 				}
 				// Rows Prometheus returns with no usable value. Stamped after
 				// the readable ones so their row indices do not collide.
 				for n := 0; n < f.Unreadable[metric]; n++ {
-					result = append(result, map[string]interface{}{
-						"metric": map[string]interface{}{
+					result = append(result, map[string]any{
+						"metric": map[string]any{
 							"__name__": metric,
 							"ifindex":  strconv.Itoa(len(f.Values[metric]) + n + 1),
 						},
-						"value": []interface{}{1756607200.0, "NaN"},
+						"value": []any{1756607200.0, "NaN"},
 					})
 				}
 				// Info rows: the sample is 1 on every one of them, as
 				// Prometheus publishes them, and the reading is in the label.
 				for row, text := range f.Labels[metric] {
-					result = append(result, map[string]interface{}{
-						"metric": map[string]interface{}{
+					result = append(result, map[string]any{
+						"metric": map[string]any{
 							"__name__": metric,
 							"ifindex":  strconv.Itoa(row + 1),
 							"value":    text,
 						},
-						"value": []interface{}{1756607200.0, "1"},
+						"value": []any{1756607200.0, "1"},
 					})
 				}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status": "success",
-				"data":   map[string]interface{}{"resultType": "vector", "result": result},
+				"data":   map[string]any{"resultType": "vector", "result": result},
 			})
 		default:
 			write(w, nil)
@@ -184,7 +184,7 @@ func namedDevice(name string) *webuistorage.Device {
 
 // catalogStub is the healthy emitter: everything it has published is also
 // what it is publishing now, so both reads return the same rows.
-func catalogStub(t *testing.T, catalog, enums []map[string]interface{}, deviceMetrics ...string) *Server {
+func catalogStub(t *testing.T, catalog, enums []map[string]any, deviceMetrics ...string) *Server {
 	t.Helper()
 
 	return serveCatalog(t, catalogFixture{
@@ -196,7 +196,7 @@ func catalogStub(t *testing.T, catalog, enums []map[string]interface{}, deviceMe
 
 // TestCatalogReachesTheUnitNamedFamilies checks unit-named families such as entity_sensor_dbm are described.
 func TestCatalogReachesTheUnitNamedFamilies(t *testing.T) {
-	s := catalogStub(t, []map[string]interface{}{
+	s := catalogStub(t, []map[string]any{
 		{catMetric: "snmp_entity_sensor_dbm", catModule: "CISCO-ENTITY-SENSOR-MIB",
 			catUnit: "dBm", catKind: "gauge", catIdentity: "entphysicalname"},
 	}, nil)
@@ -223,25 +223,25 @@ func TestCatalogReachesTheUnitNamedFamilies(t *testing.T) {
 // TestTheRowStillBeingWrittenWinsAfterAReload checks the current row beats a superseded one with the same timestamp.
 func TestTheRowStillBeingWrittenWinsAfterAReload(t *testing.T) {
 	// The superseded row sorts first, so order alone would pick it.
-	old := map[string]interface{}{catMetric: "snmp_ifInOctets",
+	old := map[string]any{catMetric: "snmp_ifInOctets",
 		catUnit: "bytes", catDescription: "counted in bytes"}
-	current := map[string]interface{}{catMetric: "snmp_ifInOctets",
+	current := map[string]any{catMetric: "snmp_ifInOctets",
 		catUnit: "octets", catDescription: "octets received"}
 
 	for _, order := range []struct {
 		name     string
-		retained []map[string]interface{}
+		retained []map[string]any
 	}{
 		// Reversed in the second case, because a read that simply takes the
 		// last row it sees passes the first by luck.
-		{"superseded row first", []map[string]interface{}{old, current}},
-		{"superseded row last", []map[string]interface{}{current, old}},
+		{"superseded row first", []map[string]any{old, current}},
+		{"superseded row last", []map[string]any{current, old}},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			s := serveCatalog(t, catalogFixture{
 				Retained: order.retained,
 				// Only one of them is still being written.
-				Current: []map[string]interface{}{current},
+				Current: []map[string]any{current},
 			})
 
 			entry := s.metricCatalog(context.Background()).entries["snmp_ifInOctets"]
@@ -257,10 +257,10 @@ func TestTheRowStillBeingWrittenWinsAfterAReload(t *testing.T) {
 // TestTheWideWindowStillCarriesTheCatalogWhenNothingIsBeingWritten checks the retained read covers a stopped emitter.
 func TestTheWideWindowStillCarriesTheCatalogWhenNothingIsBeingWritten(t *testing.T) {
 	s := serveCatalog(t, catalogFixture{
-		Retained: []map[string]interface{}{
+		Retained: []map[string]any{
 			{catMetric: "snmp_ifInOctets", catUnit: "bytes", catKind: "counter"},
 		},
-		RetainedEnums: []map[string]interface{}{
+		RetainedEnums: []map[string]any{
 			{catMetric: "snmp_ifInOctets", catEnumValue: "1", catEnumLabel: "up"},
 		},
 		// The emitter is publishing nothing at this instant.
@@ -283,8 +283,8 @@ func TestTheWideWindowStillCarriesTheCatalogWhenNothingIsBeingWritten(t *testing
 // show "up" instead of 1 without knowing what ifOperStatus is.
 func TestEnumerationsAreFoldedIntoTheirMetric(t *testing.T) {
 	s := catalogStub(t,
-		[]map[string]interface{}{{catMetric: "snmp_ifOperStatus", catKind: "enum"}},
-		[]map[string]interface{}{
+		[]map[string]any{{catMetric: "snmp_ifOperStatus", catKind: "enum"}},
+		[]map[string]any{
 			{catMetric: "snmp_ifOperStatus", catEnumValue: "1", catEnumLabel: "up"},
 			{catMetric: "snmp_ifOperStatus", catEnumValue: "2", catEnumLabel: "down"},
 			// An enum row for a metric with no catalog entry must not create one.
@@ -341,7 +341,7 @@ func TestAnAbsentCatalogDegradesRatherThanFails(t *testing.T) {
 // TestAMIBFilterDoesNotDropTheDerivedFamilies checks families without a module label stay on the device's dashboard.
 func TestAMIBFilterDoesNotDropTheDerivedFamilies(t *testing.T) {
 	s := catalogStub(t,
-		[]map[string]interface{}{
+		[]map[string]any{
 			{catMetric: "snmp_ifInOctets", catModule: "IF-MIB", catKind: "counter"},
 			{catMetric: "snmp_entPhysicalClass", catModule: "ENTITY-MIB", catKind: "enum"},
 			// No module: the poller derives this one, so no MIB object backs it.
@@ -375,7 +375,7 @@ func TestAMIBFilterDoesNotDropTheDerivedFamilies(t *testing.T) {
 // TestOneModuleIsAskedAboutOneModule checks a module tab does not carry unattributable families.
 func TestOneModuleIsAskedAboutOneModule(t *testing.T) {
 	s := catalogStub(t,
-		[]map[string]interface{}{
+		[]map[string]any{
 			{catMetric: "snmp_ifInOctets", catModule: "IF-MIB", catKind: "counter",
 				catDescription: "octets in"},
 			{catMetric: "snmp_entity_sensor_dbm", catUnit: "dBm", catKind: "gauge",
@@ -401,26 +401,26 @@ func TestOneModuleIsAskedAboutOneModule(t *testing.T) {
 // TestTheEnumLabelStillBeingWrittenWinsAfterAReload checks the current enumeration label beats a superseded one.
 func TestTheEnumLabelStillBeingWrittenWinsAfterAReload(t *testing.T) {
 	// The superseded label sorts first, so ordering alone answers with it.
-	renamed := map[string]interface{}{catMetric: "snmp_ifOperStatus",
+	renamed := map[string]any{catMetric: "snmp_ifOperStatus",
 		catEnumValue: "1", catEnumLabel: "up"}
-	superseded := map[string]interface{}{catMetric: "snmp_ifOperStatus",
+	superseded := map[string]any{catMetric: "snmp_ifOperStatus",
 		catEnumValue: "1", catEnumLabel: "active"}
 
 	for _, order := range []struct {
 		name     string
-		retained []map[string]interface{}
+		retained []map[string]any
 	}{
-		{"superseded label first", []map[string]interface{}{superseded, renamed}},
-		{"superseded label last", []map[string]interface{}{renamed, superseded}},
+		{"superseded label first", []map[string]any{superseded, renamed}},
+		{"superseded label last", []map[string]any{renamed, superseded}},
 	} {
 		t.Run(order.name, func(t *testing.T) {
-			catalog := []map[string]interface{}{
+			catalog := []map[string]any{
 				{catMetric: "snmp_ifOperStatus", catKind: "enum"},
 			}
 			s := serveCatalog(t, catalogFixture{
 				Retained: catalog, Current: catalog,
 				RetainedEnums: order.retained,
-				CurrentEnums:  []map[string]interface{}{renamed},
+				CurrentEnums:  []map[string]any{renamed},
 			})
 
 			if got := s.metricCatalog(context.Background()).entries["snmp_ifOperStatus"].Enum["1"]; got != "up" {
@@ -433,15 +433,15 @@ func TestTheEnumLabelStillBeingWrittenWinsAfterAReload(t *testing.T) {
 
 // TestASupersededLabelDoesNotEvictItsNeighbours checks only the touched enumeration value is replaced.
 func TestASupersededLabelDoesNotEvictItsNeighbours(t *testing.T) {
-	catalog := []map[string]interface{}{{catMetric: "snmp_ifOperStatus", catKind: "enum"}}
+	catalog := []map[string]any{{catMetric: "snmp_ifOperStatus", catKind: "enum"}}
 	s := serveCatalog(t, catalogFixture{
 		Retained: catalog, Current: catalog,
-		RetainedEnums: []map[string]interface{}{
+		RetainedEnums: []map[string]any{
 			{catMetric: "snmp_ifOperStatus", catEnumValue: "1", catEnumLabel: "up"},
 			{catMetric: "snmp_ifOperStatus", catEnumValue: "2", catEnumLabel: "down"},
 			{catMetric: "snmp_ifOperStatus", catEnumValue: "3", catEnumLabel: "testing"},
 		},
-		CurrentEnums: []map[string]interface{}{
+		CurrentEnums: []map[string]any{
 			{catMetric: "snmp_ifOperStatus", catEnumValue: "1", catEnumLabel: "active"},
 		},
 	})
@@ -455,7 +455,7 @@ func TestASupersededLabelDoesNotEvictItsNeighbours(t *testing.T) {
 // TestATextPanelIsToldWhereItsReadingIs checks an info metric names its "value" label.
 func TestATextPanelIsToldWhereItsReadingIs(t *testing.T) {
 	s := catalogStub(t,
-		[]map[string]interface{}{
+		[]map[string]any{
 			{catMetric: "snmp_ifname_info", catModule: "IF-MIB", catObject: "ifName",
 				catKind: "string"},
 			{catMetric: "snmp_ifInOctets", catModule: "IF-MIB", catKind: "counter"},
@@ -486,13 +486,13 @@ func TestATextPanelIsToldWhereItsReadingIs(t *testing.T) {
 
 // TestTheOverlapAfterAReloadIsStableRatherThanArbitrary checks overlapping rows resolve independent of arrival order.
 func TestTheOverlapAfterAReloadIsStableRatherThanArbitrary(t *testing.T) {
-	cisco := map[string]interface{}{catMetric: "snmp_chassisType", catKind: "enum",
+	cisco := map[string]any{catMetric: "snmp_chassisType", catKind: "enum",
 		catModule: "OLD-CISCO-CHASSIS-MIB", catObject: "chassisType"}
-	idrac := map[string]interface{}{catMetric: "snmp_chassisType", catKind: "enum",
+	idrac := map[string]any{catMetric: "snmp_chassisType", catKind: "enum",
 		catModule: "IDRAC-MIB-SMIv2", catObject: "chassisType"}
 
 	answers := map[string]bool{}
-	for _, rows := range [][]map[string]interface{}{{cisco, idrac}, {idrac, cisco}} {
+	for _, rows := range [][]map[string]any{{cisco, idrac}, {idrac, cisco}} {
 		s := serveCatalog(t, catalogFixture{Retained: rows, Current: rows})
 		answers[s.metricCatalog(context.Background()).entries["snmp_chassisType"].Module] = true
 	}
@@ -505,15 +505,15 @@ func TestTheOverlapAfterAReloadIsStableRatherThanArbitrary(t *testing.T) {
 
 // TestOverlapStabilityCoversEveryLabelAndNotJustProvenance checks the ordering uses every label.
 func TestOverlapStabilityCoversEveryLabelAndNotJustProvenance(t *testing.T) {
-	octets := map[string]interface{}{catMetric: "snmp_ifInOctets",
+	octets := map[string]any{catMetric: "snmp_ifInOctets",
 		catModule: "IF-MIB", catObject: "ifInOctets", catKind: "counter",
 		catDescription: "octets received", catUnit: "octets"}
-	bytes := map[string]interface{}{catMetric: "snmp_ifInOctets",
+	bytes := map[string]any{catMetric: "snmp_ifInOctets",
 		catModule: "IF-MIB", catObject: "ifInOctets", catKind: "counter",
 		catDescription: "octets received", catUnit: "bytes"}
 
 	answers := map[string]bool{}
-	for _, rows := range [][]map[string]interface{}{{octets, bytes}, {bytes, octets}} {
+	for _, rows := range [][]map[string]any{{octets, bytes}, {bytes, octets}} {
 		s := serveCatalog(t, catalogFixture{Retained: rows, Current: rows})
 		answers[s.metricCatalog(context.Background()).entries["snmp_ifInOctets"].Unit] = true
 	}
@@ -526,14 +526,14 @@ func TestOverlapStabilityCoversEveryLabelAndNotJustProvenance(t *testing.T) {
 
 // TestAnEnumLabelInOverlapIsStableRatherThanArbitrary checks overlapping enumeration labels resolve stably.
 func TestAnEnumLabelInOverlapIsStableRatherThanArbitrary(t *testing.T) {
-	catalog := []map[string]interface{}{{catMetric: "snmp_ifOperStatus", catKind: "enum"}}
-	both := []map[string]interface{}{
+	catalog := []map[string]any{{catMetric: "snmp_ifOperStatus", catKind: "enum"}}
+	both := []map[string]any{
 		{catMetric: "snmp_ifOperStatus", catEnumValue: "1", catEnumLabel: "up"},
 		{catMetric: "snmp_ifOperStatus", catEnumValue: "1", catEnumLabel: "active"},
 	}
 
 	answers := map[string]bool{}
-	for _, rows := range [][]map[string]interface{}{both, {both[1], both[0]}} {
+	for _, rows := range [][]map[string]any{both, {both[1], both[0]}} {
 		s := serveCatalog(t, catalogFixture{
 			Retained: catalog, Current: catalog,
 			RetainedEnums: rows, CurrentEnums: rows,
@@ -549,11 +549,11 @@ func TestAnEnumLabelInOverlapIsStableRatherThanArbitrary(t *testing.T) {
 
 // TestThePanelsSurviveEachReadFailingOnItsOwn checks each failed read degrades the dashboard, never breaks it.
 func TestThePanelsSurviveEachReadFailingOnItsOwn(t *testing.T) {
-	rows := []map[string]interface{}{
+	rows := []map[string]any{
 		{catMetric: "snmp_ifOperStatus", catKind: "enum", catUnit: "state",
 			catDescription: "operational state"},
 	}
-	enums := []map[string]interface{}{
+	enums := []map[string]any{
 		{catMetric: "snmp_ifOperStatus", catEnumValue: "1", catEnumLabel: "up"},
 	}
 

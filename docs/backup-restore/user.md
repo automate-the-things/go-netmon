@@ -1,6 +1,6 @@
 # Backup and restore
 
-> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-netmon · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `netmon-backup` backs up a go-netmon Docker Compose stack, verifies an archive
@@ -23,7 +23,12 @@ An archive holds SNMP credentials in clear text, and its files are world
 readable. Restrict the directory that holds it.
 
 **A backup stops the stack** for as long as the copy takes, and starts the
-services that were running again.
+services it stopped again. A service that was paused runs afterwards, and a
+service that was already in a restart loop is named in a warning. If services are down afterwards, the command
+exits with status 1 and names them; the backup is complete. Start them by hand:
+`docker compose -p go-netmon -f docker-compose.yml up -d`. If the error says that
+their state is not verified, look first:
+`docker compose -p go-netmon -f docker-compose.yml ps`.
 
 ## What is backed up
 
@@ -48,10 +53,11 @@ not restorable.
 ### The production compose file
 
 `docker-compose.prod.yml` defines only the `prometheus-data` and `grafana-data`
-volumes, so a full backup of that stack is refused. Leave the other two out:
+volumes, so a full backup of that stack is refused. Leave the other two out. The
+compose file does not load without `NETMON_VERSION`, the release the stack runs:
 
 ```
-netmon-backup backup --compose-file docker-compose.prod.yml --skip webui,poller
+NETMON_VERSION=<version> netmon-backup backup --compose-file docker-compose.prod.yml --skip webui,poller
 ```
 
 ### The MIB source tree
@@ -66,17 +72,21 @@ The host directory is read from the compose bind mount whose target is
 - An empty tree is an error. Pass `--skip mibs`.
 - `--mib-tree DIR` names the directory explicitly. The path must be absolute.
 
+To restore an archive that holds `mibs` with a compose file that mounts no MIB
+tree, pass `--mib-tree DIR` or `--skip mibs`.
+
 Restoring `mibs` empties the destination and then extracts into it. If the
 destination holds anything, also only links or empty directories, the restore
-needs `--allow-tree-overwrite` as well as `--apply`, and refuses before it stops anything otherwise. Both backup and
-restore refuse destinations such as `/`, `/usr`, `$HOME` and the repository
-root.
+needs `--allow-tree-overwrite` as well as `--apply`. Without it, the restore
+refuses before it stops anything. Both backup and restore refuse directories
+such as `/`, `/usr`, `$HOME` and the repository root.
 
 ### Logical export
 
 Before it stops the stack, a backup reads the web UI's REST API into `logical/`,
-for at most 2 minutes. The manifest records `ok`, `unavailable` (the
-export failed, for example because the web UI did not answer) or `skipped` (`--no-logical`). The backup continues in every case.
+for at most 2 minutes. The manifest records `ok`, `unavailable` (the export
+failed, for example because the web UI did not answer) or `skipped`
+(`--no-logical`). The backup continues in every case.
 
 ## Restore
 
@@ -97,7 +107,7 @@ nothing.
 6. **MIB tree gate.** See above.
 7. **Safety backup.** The components about to be replaced are backed up as
    `pre-restore-<UTC timestamp>`. This stops the stack and starts it again. If it
-   fails, the restore stops.
+   fails, the restore stops. It leaves out a component that is empty or missing.
    `--no-safety-backup` skips it.
 
 It then stops the stack, empties and refills each volume, and starts every

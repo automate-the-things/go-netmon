@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -297,14 +296,9 @@ func (s *Server) mibStore() (*mibstorage.Storage, error) {
 		return nil, &MIBStorageError{Reason: "MIB loader not available"}
 	}
 
-	storageInterface := s.mibLoader.GetStorage()
-	if storageInterface == nil {
+	store := s.mibLoader.GetStorage()
+	if store == nil {
 		return nil, &MIBStorageError{Reason: "MIB storage not available"}
-	}
-
-	store, ok := storageInterface.(*mibstorage.Storage)
-	if !ok {
-		return nil, &MIBStorageError{Reason: "unexpected MIB storage type"}
 	}
 	return store, nil
 }
@@ -320,14 +314,14 @@ func (s *Server) learnedTables(ctx context.Context) map[string]*metrics.LearnedT
 	url := fmt.Sprintf("%s/api/oid-learner/tables", s.goNetmonBaseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		log.Printf("WARNING: Failed to create learned tables request: %v", err)
+		s.log().WarnContext(ctx, "Failed to create learned tables request", "error", err)
 		return nil
 	}
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("WARNING: Failed to fetch learned tables: %v", err)
+		s.log().WarnContext(ctx, "Failed to fetch learned tables", "error", err)
 		return nil
 	}
 	// Closing the body only returns the connection to the pool; the call's
@@ -335,7 +329,7 @@ func (s *Server) learnedTables(ctx context.Context) map[string]*metrics.LearnedT
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("WARNING: go-netmon service returned status %d for learned tables", resp.StatusCode)
+		s.log().WarnContext(ctx, "The poller refused the learned tables request", "status", resp.StatusCode)
 		return nil
 	}
 
@@ -343,7 +337,7 @@ func (s *Server) learnedTables(ctx context.Context) map[string]*metrics.LearnedT
 		Tables map[string]*metrics.LearnedTableInfo `json:"tables"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&learnedResp); err != nil {
-		log.Printf("WARNING: Failed to decode learned tables response: %v", err)
+		s.log().WarnContext(ctx, "Failed to decode learned tables response", "error", err)
 		return nil
 	}
 
