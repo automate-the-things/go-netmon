@@ -489,7 +489,7 @@ func (s *Storage) GetModule(name string) (*mib.ModuleInfo, error) {
 	data, closer, err := s.db.Get(key)
 	if err != nil {
 		if err == pebble.ErrNotFound {
-			return nil, fmt.Errorf("module %s not found", name)
+			return nil, &ModuleNotFoundError{Module: name}
 		}
 		return nil, fmt.Errorf("failed to get module: %w", err)
 	}

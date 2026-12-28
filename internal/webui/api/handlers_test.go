@@ -202,13 +202,13 @@ func TestDeviceHandlersRejectBadInput(t *testing.T) {
 		{"update with no name", http.MethodPut, "/api/devices/" + itoa(device), `{"address":"192.0.2.4","snmp_version":"` + pollableVersionV + `"}`, http.StatusBadRequest},
 		{"update with no address", http.MethodPut, "/api/devices/" + itoa(device), `{"name":"x","snmp_version":"` + pollableVersionV + `"}`, http.StatusBadRequest},
 		{"update with no SNMP version", http.MethodPut, "/api/devices/" + itoa(device), `{"name":"x","address":"192.0.2.4"}`, http.StatusBadRequest},
-		{"update an unknown ID", http.MethodPut, "/api/devices/4242", `{"name":"x","address":"192.0.2.4","snmp_version":"` + pollableVersionV + `"}`, http.StatusInternalServerError},
-		{"delete an unknown ID", http.MethodDelete, "/api/devices/4242", "", http.StatusInternalServerError},
+		{"update an unknown ID", http.MethodPut, "/api/devices/4242", `{"name":"x","address":"192.0.2.4","snmp_version":"` + pollableVersionV + `"}`, http.StatusNotFound},
+		{"delete an unknown ID", http.MethodDelete, "/api/devices/4242", "", http.StatusNotFound},
 		{"assign a MIB with a malformed body", http.MethodPost, "/api/devices/" + itoa(device) + "/mibs", "{", http.StatusBadRequest},
 		{"assign a MIB with no mib_id", http.MethodPost, "/api/devices/" + itoa(device) + "/mibs", `{}`, http.StatusBadRequest},
-		{"assign an unknown MIB", http.MethodPost, "/api/devices/" + itoa(device) + "/mibs", `{"mib_id":4242}`, http.StatusInternalServerError},
-		{"remove a MIB that is not assigned", http.MethodDelete, "/api/devices/" + itoa(device) + "/mibs/4242", "", http.StatusInternalServerError},
-		{"assign an unknown profile", http.MethodPost, "/api/devices/" + itoa(device) + "/profiles/4242", "", http.StatusInternalServerError},
+		{"assign an unknown MIB", http.MethodPost, "/api/devices/" + itoa(device) + "/mibs", `{"mib_id":4242}`, http.StatusNotFound},
+		{"remove a MIB that is not assigned", http.MethodDelete, "/api/devices/" + itoa(device) + "/mibs/4242", "", http.StatusNotFound},
+		{"assign an unknown profile", http.MethodPost, "/api/devices/" + itoa(device) + "/profiles/4242", "", http.StatusNotFound},
 	}
 
 	for _, tt := range tests {
@@ -418,12 +418,12 @@ func TestProfileHandlersRejectBadInput(t *testing.T) {
 		{"get an unknown ID", http.MethodGet, "/api/profiles/4242", "", http.StatusNotFound},
 		{"update with a malformed body", http.MethodPut, "/api/profiles/" + itoa(profile.ID), "{", http.StatusBadRequest},
 		{"update with no name", http.MethodPut, "/api/profiles/" + itoa(profile.ID), `{"description":"x"}`, http.StatusBadRequest},
-		{"update an unknown ID", http.MethodPut, "/api/profiles/4242", `{"name":"ghosts"}`, http.StatusInternalServerError},
-		{"delete an unknown ID", http.MethodDelete, "/api/profiles/4242", "", http.StatusInternalServerError},
+		{"update an unknown ID", http.MethodPut, "/api/profiles/4242", `{"name":"ghosts"}`, http.StatusNotFound},
+		{"delete an unknown ID", http.MethodDelete, "/api/profiles/4242", "", http.StatusNotFound},
 		{"assign a MIB with a malformed body", http.MethodPost, "/api/profiles/" + itoa(profile.ID) + "/mibs", "{", http.StatusBadRequest},
 		{"assign a MIB with no mib_id", http.MethodPost, "/api/profiles/" + itoa(profile.ID) + "/mibs", `{}`, http.StatusBadRequest},
-		{"assign an unknown MIB", http.MethodPost, "/api/profiles/" + itoa(profile.ID) + "/mibs", `{"mib_id":4242}`, http.StatusInternalServerError},
-		{"remove a MIB that is not assigned", http.MethodDelete, "/api/profiles/" + itoa(profile.ID) + "/mibs/4242", "", http.StatusInternalServerError},
+		{"assign an unknown MIB", http.MethodPost, "/api/profiles/" + itoa(profile.ID) + "/mibs", `{"mib_id":4242}`, http.StatusNotFound},
+		{"remove a MIB that is not assigned", http.MethodDelete, "/api/profiles/" + itoa(profile.ID) + "/mibs/4242", "", http.StatusNotFound},
 	}
 
 	for _, tt := range tests {

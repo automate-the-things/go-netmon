@@ -52,7 +52,7 @@ func TestProfileChangesReachThePoller(t *testing.T) {
 			request: func(profile, _, _ string) (string, string, string) {
 				return http.MethodPost, "/api/profiles/" + profile + "/mibs", `{"mib_id":4242}`
 			},
-			status: http.StatusInternalServerError,
+			status: http.StatusNotFound,
 		},
 	}
 

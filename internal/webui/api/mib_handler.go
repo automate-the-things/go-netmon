@@ -86,7 +86,7 @@ func (s *Server) handleGetStoredMIB(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 	// Show the module's current file, not the path recorded at import.
@@ -135,7 +135,7 @@ func (s *Server) handleDeleteStoredMIB(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.storage.DeleteMIB(r.Context(), id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -163,7 +163,7 @@ func (s *Server) handleGetMIBTables(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -297,7 +297,7 @@ func (s *Server) handleGetMIBDashboard(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, "MIB not found", http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -310,7 +310,7 @@ func (s *Server) handleGetMIBDashboard(w http.ResponseWriter, r *http.Request) {
 
 	device, err := s.storage.GetDeviceByName(r.Context(), name)
 	if err != nil {
-		http.Error(w, "device not found", http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
