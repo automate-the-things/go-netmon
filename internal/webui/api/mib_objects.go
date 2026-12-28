@@ -197,13 +197,19 @@ func (s *Server) deviceMIBObjectPlan(
 	query planQuery,
 ) (*MIBObjectPlan, error) {
 	device, err := s.storage.GetDevice(ctx, deviceID)
-	if err != nil {
+	if errors.Is(err, storage.ErrDeviceNotFound) {
 		return nil, &ResourceNotFoundError{Kind: "device", ID: deviceID}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	storedMIB, err := s.storage.GetMIB(ctx, mibID)
-	if err != nil {
+	if errors.Is(err, storage.ErrMIBNotFound) {
 		return nil, &ResourceNotFoundError{Kind: "MIB", ID: mibID}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	deviceMIBs, err := s.storage.GetDeviceMIBs(ctx, deviceID)

@@ -90,11 +90,7 @@ func (s *Server) handleWalkDevice(w http.ResponseWriter, r *http.Request) {
 
 	device, err := s.storage.GetDevice(r.Context(), id)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			http.Error(w, "device not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 

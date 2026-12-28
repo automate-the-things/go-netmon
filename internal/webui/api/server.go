@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -703,7 +704,12 @@ func (s *Server) handleGetMIB(w http.ResponseWriter, r *http.Request) {
 
 	detail, err := s.mibProvider.GetMIB(name)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		status := http.StatusInternalServerError
+		var notFound *mibstorage.ModuleNotFoundError
+		if errors.As(err, &notFound) {
+			status = http.StatusNotFound
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 
