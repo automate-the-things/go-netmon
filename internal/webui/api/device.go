@@ -131,6 +131,10 @@ func (s *Server) lockDevice(ctx context.Context, id int64, newName string) (*sto
 		// The device may have been renamed or deleted before its name was locked.
 		device, err := s.storage.GetDevice(ctx, id)
 		if err == nil && device.Name == seen.Name {
+			// A record from before the version was checked may spell it in a way the poller refuses.
+			if version, versionErr := storage.ParseSNMPVersion(device.SNMPVersion); versionErr == nil {
+				device.SNMPVersion = version
+			}
 			return device, names, nil
 		}
 		s.deviceNames.unlock(names...)
