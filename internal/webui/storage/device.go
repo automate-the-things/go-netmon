@@ -99,15 +99,10 @@ func (s *Storage) CreateDevice(ctx context.Context, d *Device) error {
 	d.ID = id
 	d.CreatedAt = time.Now()
 
-	// Store device
+	// Store device and name index
 	key := []byte(PrefixDevice + formatID(id))
-	if err := s.storeJSON(key, d); err != nil {
+	if err := s.storeNamed(key, d, id, nameKey); err != nil {
 		return fmt.Errorf("failed to store device: %w", err)
-	}
-
-	// Store name index
-	if err := s.db.Set(nameKey, []byte(formatID(id)), pebble.Sync); err != nil {
-		return fmt.Errorf("failed to store device name index: %w", err)
 	}
 
 	return nil
@@ -223,10 +218,10 @@ func (s *Storage) UpdateDevice(ctx context.Context, d *Device) error {
 		return recordError(err, ErrDeviceNotFound, "failed to get device")
 	}
 
-	// If name changed, update name index
-	if existing.Name != d.Name {
-		// Check if new name already exists
-		nameKey := []byte(PrefixNameIndex + "device:" + d.Name)
+	// If name changed, check if new name already exists
+	renamed := existing.Name != d.Name
+	nameKey := []byte(PrefixNameIndex + "device:" + d.Name)
+	if renamed {
 		exists, err := s.keyExists(nameKey)
 		if err != nil {
 			return fmt.Errorf("failed to check device name: %w", err)
@@ -234,24 +229,20 @@ func (s *Storage) UpdateDevice(ctx context.Context, d *Device) error {
 		if exists {
 			return fmt.Errorf("device with name %s already exists", d.Name)
 		}
-
-		// Delete old name index
-		oldNameKey := []byte(PrefixNameIndex + "device:" + existing.Name)
-		if err := s.deleteKey(oldNameKey); err != nil {
-			return fmt.Errorf("failed to delete old name index: %w", err)
-		}
-
-		// Store new name index
-		if err := s.db.Set(nameKey, []byte(formatID(d.ID)), pebble.Sync); err != nil {
-			return fmt.Errorf("failed to store new name index: %w", err)
-		}
 	}
 
 	// Keep original creation time
 	d.CreatedAt = existing.CreatedAt
 
-	// Update device
-	if err := s.storeJSON(key, d); err != nil {
+	// Update device, and name index if name changed
+	var err error
+	if renamed {
+		oldNameKey := []byte(PrefixNameIndex + "device:" + existing.Name)
+		err = s.storeNamed(key, d, d.ID, nameKey, oldNameKey)
+	} else {
+		err = s.storeJSON(key, d)
+	}
+	if err != nil {
 		return fmt.Errorf("failed to update device: %w", err)
 	}
 
