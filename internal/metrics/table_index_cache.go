@@ -83,6 +83,7 @@ type TableIndexInfo struct {
 	IndexNames []string // Names of index columns (e.g., ["ifIndex"])
 	IndexOIDs  []string // OIDs of index columns
 	IndexTypes []string // Types of index columns (Integer32, IpAddress, etc.)
+	IndexSizes []int    // Fixed octet counts of a learned table's InetAddress columns, zero for the others
 
 	// IndexColumns is the MIB-declared description of each index column:
 	// resolved type, base type, IMPLIED flag and fixed width. It is empty
@@ -506,7 +507,11 @@ func buildIndexLabels(tableInfo *TableIndexInfo, indexParts []string) map[string
 			if indexType == "" {
 				indexType = inferTypeFromName(indexName)
 			}
-			value, consumed = parseIndexValue(indexParts[pos:], indexType)
+			if indexType == "InetAddress" && i < len(tableInfo.IndexSizes) && tableInfo.IndexSizes[i] > 0 {
+				value, consumed = renderFixedAddress(indexParts[pos:], tableInfo.IndexSizes[i])
+			} else {
+				value, consumed = parseIndexValue(indexParts[pos:], indexType)
+			}
 		}
 
 		if value != "" {
