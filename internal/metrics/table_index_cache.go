@@ -576,10 +576,26 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 // decodeAddressColumn decodes a column of an address type.
 func decodeAddressColumn(parts []string, column mib.IndexColumn) (string, int) {
 	// A fixed SIZE leaves no prefix to read the format from.
-	if column.Type == "InetAddress" && (column.FixedLength == 4 || column.FixedLength == 16) {
-		return renderAddress(parts, 0, column.FixedLength)
+	if column.Type == "InetAddress" && column.FixedLength > 0 {
+		return renderFixedAddress(parts, column.FixedLength)
 	}
 	return parseIndexValue(parts, column.Type)
+}
+
+// renderFixedAddress renders an InetAddress of a fixed SIZE. INET-ADDRESS-MIB
+// has addresses of 4 and 16 octets, and of 8 and 20 with a zone; the octets of
+// any other size stay as they arrived.
+func renderFixedAddress(parts []string, length int) (string, int) {
+	switch length {
+	case 4, 16:
+		return renderAddress(parts, 0, length)
+	case 8, 20:
+		return renderZonedAddress(parts, length-4)
+	}
+	if len(parts) < length {
+		return "", len(parts)
+	}
+	return strings.Join(parts[:length], "."), length
 }
 
 // subIDLength reads the length prefix of a variable-length index and reports

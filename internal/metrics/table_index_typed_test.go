@@ -134,6 +134,11 @@ func TestParsedAddressIndex(t *testing.T) {
 		{"InetAddress (SIZE(4))", "1.4.100.7", "1.4.100.7"},
 		{"InetAddress (SIZE(16))", ipv6, wantIPv6},
 		{"InetAddress (SIZE(16))", "16.4.0.0.0.0.0.0.0.0.0.0.0.0.0.9", "1004:0:0:0:0:0:0:9"},
+		{"InetAddress (SIZE(8))", "169.254.0.1.0.0.1.2", "169.254.0.1%258"},
+		{"InetAddress (SIZE(8))", "4.1.2.3.0.0.0.5", "4.1.2.3%5"},
+		{"InetAddress (SIZE(20))", ipv6 + ".0.0.0.3", wantIPv6 + "%3"},
+		{"InetAddress (SIZE(5))", "4.10.0.0.1", "4.10.0.0.1"},
+		{"InetAddress (SIZE(6))", "1.4.10.0.0.1", "1.4.10.0.0.1"},
 		{"InetAddress", "4.10.0.0.1", "10.0.0.1"},
 		{"InetAddress", "16." + ipv6, wantIPv6},
 		{"InetAddress (SIZE(4|16))", "4.10.0.0.1", "10.0.0.1"},
@@ -410,6 +415,8 @@ func TestDecodeIndexColumnBadAddress(t *testing.T) {
 		wantConsumed int
 	}{
 		{"short fixed address", mib.IndexColumn{Type: "InetAddress", FixedLength: 4}, "4.1.2", "", 3},
+		{"short fixed address of another size", mib.IndexColumn{Type: "InetAddress", FixedLength: 6}, "4.10.0.0.1", "", 5},
+		{"fixed IPv4 without its zone", mib.IndexColumn{Type: "InetAddress", FixedLength: 8}, "4.10.0.0.1", "", 5},
 		{"zoned IPv4 without its zone", mib.IndexColumn{Type: "InetAddressIPv4z", FixedLength: 8}, "10.0.0.1", "", 4},
 		{"zoned IPv6 without its zone", mib.IndexColumn{Type: "InetAddressIPv6z", FixedLength: 20}, "32.1.13.184", "", 4},
 		{"zone above an octet", mib.IndexColumn{Type: "InetAddressIPv4z", FixedLength: 8}, "10.0.0.1.0.0.0.256.7", "10.0.0.1.0.0.0.256", 8},
