@@ -143,10 +143,16 @@ func (s *Server) buildPollerDeviceConfig(ctx context.Context, device *storage.De
 	tags := make(map[string]string)
 	tags["source"] = "webui"
 
+	// A record from before the version was checked may spell it in a way the poller refuses.
+	version, err := storage.ParseSNMPVersion(device.SNMPVersion)
+	if err != nil {
+		version = device.SNMPVersion
+	}
+
 	return &PollerDeviceConfig{
 		Name:        device.Name,
 		Address:     address,
-		SNMPVersion: device.SNMPVersion,
+		SNMPVersion: version,
 		Community:   device.Community,
 
 		// The poller has read these fields since it was written; nothing ever

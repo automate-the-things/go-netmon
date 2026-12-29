@@ -276,8 +276,7 @@ func (v *configValidator) checkDevice(d ConfigDevice, profiles map[string]struct
 	}
 	if !isSupportedSNMPVersion(d.SNMPVersion) {
 		v.add("device", d.Name, "snmp_version", d.SNMPVersion,
-			"is not a supported SNMP version; use one of "+
-				strings.Join(supportedSNMPVersions, ", "))
+			unsupportedVersionReason())
 	}
 	// The document carries no SNMPv3 settings, so the version is all there is to check.
 	var refused *snmppolicy.RefusedError
@@ -355,6 +354,29 @@ func isSupportedSNMPVersion(version string) bool {
 		}
 	}
 	return false
+}
+
+// unsupportedVersionReason says why a version is refused and names those allowed.
+func unsupportedVersionReason() string {
+	return "is not a supported SNMP version; use one of " + strings.Join(supportedSNMPVersions, ", ")
+}
+
+// UnsupportedSNMPVersionError reports a version no device may be stored with.
+type UnsupportedSNMPVersionError struct {
+	Version string
+}
+
+func (e *UnsupportedSNMPVersionError) Error() string {
+	return "snmp_version " + strconv.Quote(e.Version) + " " + unsupportedVersionReason()
+}
+
+// ParseSNMPVersion returns a version in the form an import stores, or an
+// *UnsupportedSNMPVersionError.
+func ParseSNMPVersion(version string) (string, error) {
+	if !isSupportedSNMPVersion(version) {
+		return "", &UnsupportedSNMPVersionError{Version: version}
+	}
+	return normalizeSNMPVersion(version), nil
 }
 
 // intervalText renders an optional poll interval for an error message.

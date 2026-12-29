@@ -673,28 +673,49 @@ func (s *Server) LoadAndRegisterDevices(ctx context.Context) error {
 	log.Printf("Found %d devices in database, registering with poller...", len(devices))
 
 	successCount := 0
-	for _, device := range devices {
-		// Modules the device polls: direct and profile assignments resolved,
-		// with disabled MIBs left out.
-		modules, err := s.getDeviceModules(ctx, device.ID)
-		if err != nil {
-			log.Printf("Warning: failed to get MIBs for device %s: %v", device.Name, err)
-			continue
+	for i := range devices {
+		if s.registerStoredDevice(ctx, &devices[i]) {
+			successCount++
 		}
-
-		// Register device with poller
-		if err := s.pollerClient.RegisterDevice(ctx, &device, modules.Modules, modules.Filters); err != nil {
-			log.Printf("Warning: failed to register device %s with poller: %v", device.Name, err)
-			continue
-		}
-
-		log.Printf("Registered device %s with %d MIBs (%d filtered)",
-			device.Name, len(modules.Modules), len(modules.Filters))
-		successCount++
 	}
 
 	log.Printf("Successfully registered %d/%d devices with poller", successCount, len(devices))
 	return nil
+}
+
+// registerStoredDevice registers a listed device as it is stored once its name is locked, and reports whether it did.
+// The wait for the name and the push each take PollerSyncBudget at most.
+func (s *Server) registerStoredDevice(ctx context.Context, listed *storage.Device) bool {
+	device, locked, err := s.lockDevice(ctx, listed.ID, "")
+	if errors.Is(err, storage.ErrDeviceNotFound) {
+		return false // deleted since it was listed
+	}
+	if err != nil {
+		log.Printf("Warning: failed to register device %s with poller: %v", listed.Name, err)
+		return false
+	}
+	defer s.deviceNames.unlock(locked...)
+
+	ctx, cancel := context.WithTimeout(ctx, PollerSyncBudget)
+	defer cancel()
+
+	// Modules the device polls: direct and profile assignments resolved,
+	// with disabled MIBs left out.
+	modules, err := s.getDeviceModules(ctx, device.ID)
+	if err != nil {
+		log.Printf("Warning: failed to get MIBs for device %s: %v", device.Name, err)
+		return false
+	}
+
+	// Register device with poller
+	if err := s.pollerClient.RegisterDevice(ctx, device, modules.Modules, modules.Filters); err != nil {
+		log.Printf("Warning: failed to register device %s with poller: %v", device.Name, err)
+		return false
+	}
+
+	log.Printf("Registered device %s with %d MIBs (%d filtered)",
+		device.Name, len(modules.Modules), len(modules.Filters))
+	return true
 }
 
 // handleGetMIB returns detailed MIB information (legacy provider-based)
