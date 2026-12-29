@@ -1,121 +1,54 @@
-// Package template renders dashboard specifications into Grafana dashboard JSON
-// and writes them to a provisioning directory.
+// Package template turns dashboard specifications into Grafana dashboards, checks
+// them and writes them to a provisioning directory.
 package template
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 )
 
-// Engine is the template engine for rendering Grafana dashboards
-type Engine struct {
-	baseTemplate *Dashboard
-}
+// The reasons more than one check gives for refusing a spec or a dashboard.
+var (
+	errModuleRequired       = errors.New("module is required")
+	errVariableNameRequired = errors.New("variable name is required")
+	errDashboardNil         = errors.New("dashboard is nil")
+)
+
+// Engine checks Grafana dashboards before they are written
+type Engine struct{}
 
 // New creates a new template engine
 func New() *Engine {
-	return &Engine{
-		baseTemplate: createBaseTemplate(),
-	}
-}
-
-// createBaseTemplate creates a base dashboard template with sensible defaults
-func createBaseTemplate() *Dashboard {
-	return &Dashboard{
-		Timezone:      "browser",
-		Editable:      true,
-		SchemaVersion: 39,
-		Refresh:       "30s",
-		Time: &TimeRange{
-			From: "now-6h",
-			To:   "now",
-		},
-		Templating: &Templating{
-			List: []Variable{},
-		},
-		Panels: []Panel{},
-	}
-}
-
-// Render generates final dashboard JSON
-func (e *Engine) Render(spec *Spec) ([]byte, error) {
-	if spec == nil {
-		return nil, fmt.Errorf("spec is nil")
-	}
-
-	// Validate spec
-	if err := spec.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid spec: %w", err)
-	}
-
-	// Convert spec to dashboard
-	dashboard, err := spec.ToGrafanaDashboard()
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert spec: %w", err)
-	}
-
-	// Validate dashboard
-	if validateErr := e.Validate(dashboard); validateErr != nil {
-		return nil, fmt.Errorf("invalid dashboard: %w", validateErr)
-	}
-
-	// Marshal to JSON with indentation for readability
-	data, err := json.MarshalIndent(dashboard, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal dashboard: %w", err)
-	}
-
-	return data, nil
-}
-
-// RenderToFile writes dashboard to file
-func (e *Engine) RenderToFile(spec *Spec, filename string) error {
-	if filename == "" {
-		return fmt.Errorf("filename is required")
-	}
-
-	// Render dashboard
-	data, err := e.Render(spec)
-	if err != nil {
-		return fmt.Errorf("failed to render: %w", err)
-	}
-
-	// Write to file
-	if err := os.WriteFile(filename, data, 0o644); err != nil {
-		return fmt.Errorf("failed to write file: %w", err)
-	}
-
-	return nil
+	return &Engine{}
 }
 
 // Validate checks dashboard JSON structure
 func (e *Engine) Validate(dashboard *Dashboard) error {
 	if dashboard == nil {
-		return fmt.Errorf("dashboard is nil")
+		return errDashboardNil
 	}
 
 	if dashboard.UID == "" {
-		return fmt.Errorf("dashboard UID is required")
+		return errors.New("dashboard UID is required")
 	}
 
 	if dashboard.Title == "" {
-		return fmt.Errorf("dashboard title is required")
+		return errors.New("dashboard title is required")
 	}
 
 	if dashboard.SchemaVersion == 0 {
-		return fmt.Errorf("dashboard schema version is required")
+		return errors.New("dashboard schema version is required")
 	}
 
 	if dashboard.Templating == nil {
-		return fmt.Errorf("dashboard templating is required")
+		return errors.New("dashboard templating is required")
 	}
 
 	if dashboard.Time == nil {
-		return fmt.Errorf("dashboard time range is required")
+		return errors.New("dashboard time range is required")
 	}
 
-	// Validate panel IDs are sequential and start from 1
+	// Validate panel IDs are at least 1 and unique
 	panelIDs := make(map[int]bool)
 	for _, panel := range dashboard.Panels {
 		if panel.ID < 1 {
@@ -144,7 +77,7 @@ func (e *Engine) Validate(dashboard *Dashboard) error {
 	varNames := make(map[string]bool)
 	for _, variable := range dashboard.Templating.List {
 		if variable.Name == "" {
-			return fmt.Errorf("variable name is required")
+			return errVariableNameRequired
 		}
 		if varNames[variable.Name] {
 			return fmt.Errorf("duplicate variable name: %s", variable.Name)
@@ -173,34 +106,4 @@ func validateGridPos(pos *GridPos) error {
 		return fmt.Errorf("panel extends beyond grid width: x=%d + w=%d > 24", pos.X, pos.W)
 	}
 	return nil
-}
-
-// RenderMultiple renders multiple dashboard specs
-func (e *Engine) RenderMultiple(specs []*Spec) (map[string][]byte, error) {
-	results := make(map[string][]byte)
-
-	for _, spec := range specs {
-		if spec.Module == nil {
-			continue
-		}
-
-		data, err := e.Render(spec)
-		if err != nil {
-			return nil, fmt.Errorf("failed to render %s: %w", spec.Module.Name, err)
-		}
-
-		results[spec.Module.Name] = data
-	}
-
-	return results, nil
-}
-
-// ValidateJSON validates a dashboard JSON byte array
-func (e *Engine) ValidateJSON(data []byte) error {
-	var dashboard Dashboard
-	if err := json.Unmarshal(data, &dashboard); err != nil {
-		return fmt.Errorf("invalid JSON: %w", err)
-	}
-
-	return e.Validate(&dashboard)
 }

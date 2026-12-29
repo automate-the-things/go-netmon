@@ -14,9 +14,10 @@ import (
 
 // Storage provides persistent storage for MIB metadata using PebbleDB
 type Storage struct {
-	db   *pebble.DB
-	path string
-	mu   sync.RWMutex
+	db    *pebble.DB
+	cache *pebble.Cache // the reference pebble.NewCache returned, released by Close
+	path  string
+	mu    sync.RWMutex
 }
 
 // Key prefixes; the module index prefixes sort outside the "mod:" range that ListModules and Count scan.
@@ -45,17 +46,26 @@ var indexedMarker = []byte{1}
 
 // New creates a new MIB storage instance
 func New(path string) (*Storage, error) {
+	return open(path, pebble.NewCache(64<<20)) // 64MB cache
+}
+
+// open opens the store at path and takes over the caller's reference on cache:
+// Close releases it, or open itself when it fails. Pebble holds and releases
+// a reference of its own.
+func open(path string, cache *pebble.Cache) (*Storage, error) {
 	db, err := pebble.Open(path, &pebble.Options{
-		Cache:        pebble.NewCache(64 << 20), // 64MB cache
+		Cache:        cache,
 		MaxOpenFiles: 500,
 	})
 	if err != nil {
+		cache.Unref()
 		return nil, fmt.Errorf("failed to open pebble db: %w", err)
 	}
 
 	return &Storage{
-		db:   db,
-		path: path,
+		db:    db,
+		cache: cache,
+		path:  path,
 	}, nil
 }
 
@@ -67,6 +77,10 @@ func (s *Storage) Close() error {
 	if s.db != nil {
 		err := s.db.Close()
 		s.db = nil // Set to nil to prevent double-close
+		if s.cache != nil {
+			s.cache.Unref()
+			s.cache = nil
+		}
 		return err
 	}
 	return nil
@@ -213,27 +227,16 @@ func (s *Storage) ListOIDs(oidPrefix string) ([]*mib.OIDMetadata, error) {
 func (s *Storage) listOIDsLocked(oidPrefix string) ([]*mib.OIDMetadata, error) {
 	lower, upper := oidScanBounds(oidPrefix)
 
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: lower,
-		UpperBound: upper,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
 	var oids []*mib.OIDMetadata
-	for iter.First(); iter.Valid(); iter.Next() {
+	err := s.scanLocked(lower, upper, func(value []byte) {
 		var meta mib.OIDMetadata
-		if err := json.Unmarshal(iter.Value(), &meta); err != nil {
-			continue // Skip entries that are not valid OID metadata.
+		if err := json.Unmarshal(value, &meta); err != nil {
+			return // Skip entries that are not valid OID metadata.
 		}
 		oids = append(oids, &meta)
-	}
-
-	if err := iter.Error(); err != nil {
-		return nil, fmt.Errorf("iterator error: %w", err)
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return oids, nil
@@ -294,23 +297,11 @@ func (s *Storage) listModuleOIDsLocked(module string) ([]*mib.OIDMetadata, bool,
 
 // moduleOIDKeysLocked returns the OID keys the index holds for a module.
 func (s *Storage) moduleOIDKeysLocked(module string) ([]string, error) {
-	lower := PrefixModuleOID + module + ":"
-
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: []byte(lower),
-		UpperBound: []byte(prefixSuccessor(lower)),
+	var keys []string
+	err := s.scanPrefixLocked(PrefixModuleOID+module+":", func(value []byte) {
+		keys = append(keys, string(value))
 	})
 	if err != nil {
-		return nil, &IndexError{Module: module, Op: "scan", Cause: err}
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
-	var keys []string
-	for iter.First(); iter.Valid(); iter.Next() {
-		keys = append(keys, string(iter.Value()))
-	}
-	if err := iter.Error(); err != nil {
 		return nil, &IndexError{Module: module, Op: "scan", Cause: err}
 	}
 
@@ -379,6 +370,33 @@ func (s *Storage) backfillModuleIndex(module string) ([]*mib.OIDMetadata, error)
 	}
 
 	return matched, nil
+}
+
+// scanLocked calls visit with each value in the key range [lower, upper), in
+// key order. The value is only valid during the call. An iterator that cannot
+// be created, or that stops early, is an error, and what visit has gathered by
+// then is incomplete. The caller holds s.mu.
+func (s *Storage) scanLocked(lower, upper []byte, visit func(value []byte)) error {
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: lower, UpperBound: upper})
+	if err != nil {
+		return fmt.Errorf("failed to create iterator: %w", err)
+	}
+	// Iteration has finished; a close error cannot change the rows already read.
+	defer func() { _ = iter.Close() }()
+
+	for iter.First(); iter.Valid(); iter.Next() {
+		visit(iter.Value())
+	}
+	if err := iter.Error(); err != nil {
+		return fmt.Errorf("iterator error: %w", err)
+	}
+
+	return nil
+}
+
+// scanPrefixLocked is scanLocked over every key that starts with prefix.
+func (s *Storage) scanPrefixLocked(prefix string, visit func(value []byte)) error {
+	return s.scanLocked([]byte(prefix), []byte(prefixSuccessor(prefix)), visit)
 }
 
 // oidScanBounds returns the key range [P, P+"/") covering an OID subtree, or the whole OID keyspace.
@@ -471,7 +489,7 @@ func (s *Storage) GetModule(name string) (*mib.ModuleInfo, error) {
 	data, closer, err := s.db.Get(key)
 	if err != nil {
 		if err == pebble.ErrNotFound {
-			return nil, fmt.Errorf("module %s not found", name)
+			return nil, &ModuleNotFoundError{Module: name}
 		}
 		return nil, fmt.Errorf("failed to get module: %w", err)
 	}
@@ -492,28 +510,15 @@ func (s *Storage) ListModules() ([]*mib.ModuleInfo, error) {
 	defer s.mu.RUnlock()
 
 	var modules []*mib.ModuleInfo
-
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: []byte(PrefixModule),
-		UpperBound: []byte(prefixSuccessor(PrefixModule)),
+	err := s.scanPrefixLocked(PrefixModule, func(value []byte) {
+		var info mib.ModuleInfo
+		if err := json.Unmarshal(value, &info); err != nil {
+			return // Skip invalid entries
+		}
+		modules = append(modules, &info)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
-	for iter.First(); iter.Valid(); iter.Next() {
-		var info mib.ModuleInfo
-		if err := json.Unmarshal(iter.Value(), &info); err != nil {
-			continue // Skip invalid entries
-		}
-
-		modules = append(modules, &info)
-	}
-
-	if err := iter.Error(); err != nil {
-		return nil, fmt.Errorf("iterator error: %w", err)
+		return nil, err
 	}
 
 	return modules, nil
@@ -580,29 +585,15 @@ func (s *Storage) ListTables(module string) ([]*mib.TableInfo, error) {
 	defer s.mu.RUnlock()
 
 	var tables []*mib.TableInfo
-	keyPrefix := PrefixTable + module + ":"
-
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: []byte(keyPrefix),
-		UpperBound: []byte(prefixSuccessor(keyPrefix)),
+	err := s.scanPrefixLocked(PrefixTable+module+":", func(value []byte) {
+		var table mib.TableInfo
+		if err := json.Unmarshal(value, &table); err != nil {
+			return // Skip invalid entries
+		}
+		tables = append(tables, &table)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
-	}
-	// Iteration has finished; a close error cannot change the rows already read.
-	defer func() { _ = iter.Close() }()
-
-	for iter.First(); iter.Valid(); iter.Next() {
-		var table mib.TableInfo
-		if err := json.Unmarshal(iter.Value(), &table); err != nil {
-			continue // Skip invalid entries
-		}
-
-		tables = append(tables, &table)
-	}
-
-	if err := iter.Error(); err != nil {
-		return nil, fmt.Errorf("iterator error: %w", err)
+		return nil, err
 	}
 
 	return tables, nil
@@ -658,90 +649,10 @@ func (s *Storage) Count() (oids, modules, tables int, err error) {
 
 // countPrefix reports how many keys share a prefix, returning iteration errors; the caller holds s.mu.
 func (s *Storage) countPrefix(prefix string) (int, error) {
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: []byte(prefix),
-		UpperBound: []byte(prefixSuccessor(prefix)),
-	})
-	if err != nil {
-		return 0, fmt.Errorf("failed to create iterator: %w", err)
-	}
-	defer func() {
-		// Iteration has finished; a close error cannot change the rows read.
-		_ = iter.Close()
-	}()
-
 	count := 0
-	for iter.First(); iter.Valid(); iter.Next() {
-		count++
-	}
-
-	if err := iter.Error(); err != nil {
-		return 0, fmt.Errorf("iterator error: %w", err)
+	if err := s.scanPrefixLocked(prefix, func([]byte) { count++ }); err != nil {
+		return 0, err
 	}
 
 	return count, nil
-}
-
-// GetMIBColumns returns all table columns for a MIB module
-func (s *Storage) GetMIBColumns(moduleName string) ([]mib.OIDMetadata, error) {
-	return s.selectModuleOIDs(moduleName, func(oid *mib.OIDMetadata) bool {
-		return oid.IsColumn
-	})
-}
-
-// GetScalars returns only scalar objects (not in tables) for a MIB
-func (s *Storage) GetScalars(moduleName string) ([]mib.OIDMetadata, error) {
-	return s.selectModuleOIDs(moduleName, func(oid *mib.OIDMetadata) bool {
-		return oid.ObjectClass == mib.ObjectClassScalar
-	})
-}
-
-// GetMetricColumns returns chartable columns (Counter/Gauge types)
-func (s *Storage) GetMetricColumns(moduleName string) ([]mib.OIDMetadata, error) {
-	return s.selectModuleOIDs(moduleName, func(oid *mib.OIDMetadata) bool {
-		return oid.ObjectClass == mib.ObjectClassMetricColumn
-	})
-}
-
-// GetStatusColumns returns displayable text/enum columns
-func (s *Storage) GetStatusColumns(moduleName string) ([]mib.OIDMetadata, error) {
-	return s.selectModuleOIDs(moduleName, func(oid *mib.OIDMetadata) bool {
-		return oid.ObjectClass == mib.ObjectClassStatusColumn
-	})
-}
-
-// selectModuleOIDs returns the objects of one module that satisfy a predicate.
-func (s *Storage) selectModuleOIDs(moduleName string, keep func(*mib.OIDMetadata) bool) ([]mib.OIDMetadata, error) {
-	oids, err := s.ListModuleOIDs(moduleName)
-	if err != nil {
-		return nil, err
-	}
-
-	var selected []mib.OIDMetadata
-	for _, oid := range oids {
-		if keep(oid) {
-			selected = append(selected, *oid)
-		}
-	}
-
-	return selected, nil
-}
-
-// GetTableColumns returns all columns for a specific table OID.
-//
-// The table OID does not identify a module, so this reads the whole store.
-func (s *Storage) GetTableColumns(tableOID string) ([]mib.OIDMetadata, error) {
-	allOIDs, err := s.ListOIDs("")
-	if err != nil {
-		return nil, err
-	}
-
-	var columns []mib.OIDMetadata
-	for _, oid := range allOIDs {
-		if oid.TableOID == tableOID {
-			columns = append(columns, *oid)
-		}
-	}
-
-	return columns, nil
 }

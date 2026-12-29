@@ -3,8 +3,9 @@ package api
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -54,15 +55,36 @@ func writeDeviceStatusError(w http.ResponseWriter, err error) {
 		return
 	}
 
-	log.Printf("Warning: failed to get device status from poller: %v", err)
-
 	var notPolled *DeviceNotPolledError
 	if errors.As(err, &notPolled) {
+		slog.Warn("The poller does not know the device", "device", notPolled.Device)
 		http.Error(w, "device not found in poller", http.StatusNotFound)
 		return
 	}
 
+	slog.Error("Failed to get device status from the poller", "error", loggedStatusError(err))
 	http.Error(w, "poller service unavailable", http.StatusServiceUnavailable)
+}
+
+// loggedStatusError is the text of a status failure as a log line shows it. The
+// cause can quote the poller's response body, so only a transport or context
+// error is kept.
+func loggedStatusError(err error) string {
+	var unavailable *PollerUnavailableError
+	if !errors.As(err, &unavailable) {
+		return err.Error()
+	}
+	shown := &PollerUnavailableError{Device: unavailable.Device}
+	var transport *url.Error
+	switch {
+	case errors.As(err, &transport):
+		shown.Err = transport
+	case errors.Is(err, context.DeadlineExceeded):
+		shown.Err = context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		shown.Err = context.Canceled
+	}
+	return shown.Error()
 }
 
 // handleGetDeviceStatus handles GET /api/devices/{id}/status
@@ -81,11 +103,7 @@ func (s *Server) handleGetDeviceStatus(w http.ResponseWriter, r *http.Request) {
 	// Get device from storage to retrieve the name
 	device, err := s.storage.GetDevice(r.Context(), id)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			http.Error(w, "device not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 

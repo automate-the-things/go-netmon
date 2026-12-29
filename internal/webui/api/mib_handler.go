@@ -1,12 +1,16 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -82,7 +86,7 @@ func (s *Server) handleGetStoredMIB(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 	// Show the module's current file, not the path recorded at import.
@@ -121,7 +125,7 @@ func (s *Server) handleGetStoredMIB(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, record)
 }
 
-// handleDeleteStoredMIB deletes a stored MIB
+// handleDeleteStoredMIB deletes a stored MIB. It waits for a running import, so it never removes the record that import is refreshing.
 func (s *Server) handleDeleteStoredMIB(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, err := strconv.ParseInt(vars["id"], 10, 64)
@@ -130,8 +134,14 @@ func (s *Server) handleDeleteStoredMIB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := s.mibImports.lock(r.Context()); err != nil {
+		respondStoreError(w, err)
+		return
+	}
+	defer s.mibImports.unlock()
+
 	if err := s.storage.DeleteMIB(r.Context(), id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -159,7 +169,7 @@ func (s *Server) handleGetMIBTables(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -193,12 +203,13 @@ func moduleObjects(store *mibstorage.Storage, module string) ([]*mib.OIDMetadata
 func wireObjects(oids []*mib.OIDMetadata) []MIBObject {
 	objects := make([]MIBObject, 0, len(oids))
 	for _, oid := range oids {
-		objects = append(objects, newMIBObject(oid))
+		objects = append(objects, NewMIBObject(oid))
 	}
 	return objects
 }
 
 // detectTables identifies a module's SNMP tables from OID patterns, ignoring other modules' objects.
+// Tables and their columns are in OID order.
 func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 	oids := make(map[string]*mib.OIDMetadata, len(allOIDs))
 	for _, oid := range allOIDs {
@@ -219,8 +230,8 @@ func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 		// Check if this looks like a table column (parent ends in .1)
 		if len(parts) >= 2 && parts[len(parts)-2] == "1" {
 			// This is potentially a column
-			entryOID := joinOID(parts[:len(parts)-1])
-			tableOID := joinOID(parts[:len(parts)-2])
+			entryOID := strings.Join(parts[:len(parts)-1], ".")
+			tableOID := strings.Join(parts[:len(parts)-2], ".")
 
 			// Find or create table entry
 			if _, exists := tables[tableOID]; !exists {
@@ -245,7 +256,7 @@ func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 
 			// Add column if it's pollable
 			if oidInfo.Pollable {
-				tables[tableOID].Columns = append(tables[tableOID].Columns, newMIBObject(oidInfo))
+				tables[tableOID].Columns = append(tables[tableOID].Columns, NewMIBObject(oidInfo))
 			}
 
 			// Track index column (usually column 1)
@@ -259,43 +270,26 @@ func detectTables(allOIDs []*mib.OIDMetadata, module string) []TableMetadata {
 	result := make([]TableMetadata, 0, len(tables))
 	for _, table := range tables {
 		if len(table.Columns) > 0 {
+			slices.SortFunc(table.Columns, func(a, b MIBObject) int { return compareOIDs(a.OID, b.OID) })
 			result = append(result, *table)
 		}
 	}
+	slices.SortFunc(result, func(a, b TableMetadata) int { return compareOIDs(a.TableOID, b.TableOID) })
 
 	return result
+}
+
+// compareOIDs orders OIDs as SNMP does, number by number: column 2 comes before
+// column 10.
+func compareOIDs(a, b string) int {
+	return slices.CompareFunc(splitOID(a), splitOID(b), func(x, y string) int {
+		return cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(x, y))
+	})
 }
 
 // splitOID splits an OID string into parts
 func splitOID(oid string) []string {
-	var parts []string
-	current := ""
-	for _, ch := range oid {
-		if ch == '.' {
-			if current != "" {
-				parts = append(parts, current)
-				current = ""
-			}
-		} else {
-			current += string(ch)
-		}
-	}
-	if current != "" {
-		parts = append(parts, current)
-	}
-	return parts
-}
-
-// joinOID joins OID parts with dots
-func joinOID(parts []string) string {
-	result := ""
-	for i, part := range parts {
-		if i > 0 {
-			result += "."
-		}
-		result += part
-	}
-	return result
+	return strings.FieldsFunc(oid, func(r rune) bool { return r == '.' })
 }
 
 // handleGetMIBDashboard generates one MIB's dashboard for one device with the whole-device builder.
@@ -309,7 +303,7 @@ func (s *Server) handleGetMIBDashboard(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.storage.GetMIB(r.Context(), id)
 	if err != nil {
-		http.Error(w, "MIB not found", http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -322,7 +316,7 @@ func (s *Server) handleGetMIBDashboard(w http.ResponseWriter, r *http.Request) {
 
 	device, err := s.storage.GetDeviceByName(r.Context(), name)
 	if err != nil {
-		http.Error(w, "device not found", http.StatusNotFound)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -380,11 +374,11 @@ func (s *Server) prometheusMetricNames(ctx context.Context, matchers map[string]
 	// Always restrict to SNMP families, excluding the poller's own instrumentation.
 	parts := append(matcherParts(matchers),
 		promname.NameLabel+`=~"`+promname.Prefix+`.*"`)
-	selector := "{" + joinStrings(parts, ",") + "}"
+	selector := "{" + strings.Join(parts, ",") + "}"
 
 	values, err := s.promClient.Query(ctx, fmt.Sprintf(
-		"count by (%s) (last_over_time(%s[%s]))",
-		promname.NameLabel, selector, MetricPresenceWindow))
+		"count by (%s) (last_over_time(%s[%dm]))",
+		promname.NameLabel, selector, MetricPresenceWindow/time.Minute))
 	if err != nil {
 		log.Printf("WARNING: could not list the metric names Prometheus holds: %v", err)
 		return nil
@@ -402,7 +396,7 @@ func (s *Server) prometheusMetricNames(ctx context.Context, matchers map[string]
 // MetricPresenceWindow is how far back "is this metric arriving?" looks. It has
 // to outlast the slowest poll interval, or a device polled every five minutes
 // would read as having stopped between polls.
-const MetricPresenceWindow = "30m"
+const MetricPresenceWindow = LabelValueWindow
 
 // matcherParts renders label matchers as PromQL selector terms.
 func matcherParts(matchers map[string]string) []string {

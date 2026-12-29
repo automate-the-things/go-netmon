@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/cockroachdb/pebble"
@@ -65,6 +65,9 @@ func (e *MIBNotFoundError) Error() string {
 	return "storage: MIB not found: " + strconv.Quote(e.Name)
 }
 
+// Unwrap lets errors.Is match ErrMIBNotFound, however the module was looked up.
+func (e *MIBNotFoundError) Unwrap() error { return ErrMIBNotFound }
+
 // MIBStoreError reports a MIB record that could not be read or written.
 type MIBStoreError struct {
 	Op   string
@@ -103,16 +106,11 @@ func (s *Storage) CreateMIB(ctx context.Context, m *MIB) error {
 	m.ID = id
 	m.ImportedAt = time.Now()
 
-	// Store MIB
+	// Store MIB and name index
 	key := []byte(PrefixMIB + formatID(id))
-	if err := s.storeJSON(key, m); err != nil {
-		return fmt.Errorf("failed to store MIB: %w", err)
-	}
-
-	// Store name index
 	nameKey := []byte(PrefixNameIndex + "mib:" + m.Name)
-	if err := s.db.Set(nameKey, []byte(formatID(id)), pebble.Sync); err != nil {
-		return fmt.Errorf("failed to store MIB name index: %w", err)
+	if err := s.storeNamed(key, m, id, nameKey); err != nil {
+		return fmt.Errorf("failed to store MIB: %w", err)
 	}
 
 	return nil
@@ -126,10 +124,7 @@ func (s *Storage) GetMIB(ctx context.Context, id int64) (*MIB, error) {
 	key := []byte(PrefixMIB + formatID(id))
 	var m MIB
 	if err := s.getJSON(key, &m); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return nil, fmt.Errorf("MIB not found")
-		}
-		return nil, fmt.Errorf("failed to get MIB: %w", err)
+		return nil, recordError(err, ErrMIBNotFound, "failed to get MIB")
 	}
 
 	return &m, nil
@@ -189,13 +184,16 @@ func (s *Storage) ListMIBs(ctx context.Context) ([]MIB, error) {
 	// Iteration has finished; a close error cannot change the rows already read.
 	defer func() { _ = iter.Close() }()
 
+	var unreadable []string
 	for iter.First(); iter.Valid(); iter.Next() {
 		var m MIB
 		if err := json.Unmarshal(iter.Value(), &m); err != nil {
-			continue // Skip invalid entries
+			unreadable = append(unreadable, string(iter.Key()))
+			continue
 		}
 		mibs = append(mibs, m)
 	}
+	warnUnreadable("MIB", unreadable)
 
 	if err := iter.Error(); err != nil {
 		return nil, fmt.Errorf("iterator error: %w", err)
@@ -203,53 +201,6 @@ func (s *Storage) ListMIBs(ctx context.Context) ([]MIB, error) {
 
 	sortByName(mibs, mibName)
 	return mibs, nil
-}
-
-// UpdateMIB updates an existing MIB
-func (s *Storage) UpdateMIB(ctx context.Context, m *MIB) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Check if MIB exists
-	key := []byte(PrefixMIB + formatID(m.ID))
-	var existing MIB
-	if err := s.getJSON(key, &existing); err != nil {
-		return fmt.Errorf("MIB not found")
-	}
-
-	// If name changed, update name index
-	if existing.Name != m.Name {
-		// Check if new name already exists
-		nameKey := []byte(PrefixNameIndex + "mib:" + m.Name)
-		exists, err := s.keyExists(nameKey)
-		if err != nil {
-			return fmt.Errorf("failed to check MIB name: %w", err)
-		}
-		if exists {
-			return fmt.Errorf("MIB with name %s already exists", m.Name)
-		}
-
-		// Delete old name index
-		oldNameKey := []byte(PrefixNameIndex + "mib:" + existing.Name)
-		if err := s.deleteKey(oldNameKey); err != nil {
-			return fmt.Errorf("failed to delete old name index: %w", err)
-		}
-
-		// Store new name index
-		if err := s.db.Set(nameKey, []byte(formatID(m.ID)), pebble.Sync); err != nil {
-			return fmt.Errorf("failed to store new name index: %w", err)
-		}
-	}
-
-	// Keep original import time
-	m.ImportedAt = existing.ImportedAt
-
-	// Update MIB
-	if err := s.storeJSON(key, m); err != nil {
-		return fmt.Errorf("failed to update MIB: %w", err)
-	}
-
-	return nil
 }
 
 // ReplaceMIBContent refreshes a stored module's parsed metadata in place and
@@ -275,9 +226,12 @@ func (s *Storage) ReplaceMIBContent(ctx context.Context, name string, content MI
 	key := []byte(PrefixMIB + formatID(id))
 	var m MIB
 	if err := s.getJSON(key, &m); err != nil {
-		// The name index pointed at a record that is not there. Report it as the
-		// missing module it is rather than as a read failure.
-		return nil, &MIBNotFoundError{Name: name}
+		// The name index can point at a record that is not there. Report it as
+		// the missing module it is rather than as a read failure.
+		if errors.Is(err, errKeyNotFound) {
+			return nil, &MIBNotFoundError{Name: name}
+		}
+		return nil, &MIBStoreError{Op: "read", Name: name, Err: err}
 	}
 
 	refreshed := time.Now()
@@ -302,74 +256,24 @@ func (s *Storage) DeleteMIB(ctx context.Context, id int64) error {
 	key := []byte(PrefixMIB + formatID(id))
 	var m MIB
 	if err := s.getJSON(key, &m); err != nil {
-		return fmt.Errorf("MIB not found")
+		return recordError(err, ErrMIBNotFound, "failed to get MIB")
 	}
 
-	// Delete MIB
-	if err := s.deleteKey(key); err != nil {
+	// Find every assignment before deleting anything, so that a failed read
+	// leaves the MIB in place and the delete can be repeated.
+	devMIBKeys, err := s.joinKeysTo(PrefixDevMIB, id)
+	if err != nil {
+		return fmt.Errorf("failed to find device-MIB associations: %w", err)
+	}
+	profMIBKeys, err := s.joinKeysTo(PrefixProfMIB, id)
+	if err != nil {
+		return fmt.Errorf("failed to find profile-MIB associations: %w", err)
+	}
+
+	keys := slices.Concat([]string{string(key), PrefixNameIndex + "mib:" + m.Name}, devMIBKeys, profMIBKeys)
+	if err := s.deleteKeys(keys); err != nil {
 		return fmt.Errorf("failed to delete MIB: %w", err)
 	}
-
-	// Delete name index
-	nameKey := []byte(PrefixNameIndex + "mib:" + m.Name)
-	if err := s.deleteKey(nameKey); err != nil {
-		return fmt.Errorf("failed to delete name index: %w", err)
-	}
-
-	// Delete all device-MIB associations
-	// Note: We need to iterate through all device-MIB associations to find ones with this MIB
-	devMIBPrefix := []byte(PrefixDevMIB)
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devMIBPrefix,
-		UpperBound: []byte(PrefixDevMIB + "~"),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create iterator: %w", err)
-	}
-
-	var keysToDelete []string
-	suffix := ":" + formatID(id)
-	for iter.First(); iter.Valid(); iter.Next() {
-		keyStr := string(iter.Key())
-		if strings.HasSuffix(keyStr, suffix) {
-			keysToDelete = append(keysToDelete, keyStr)
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Delete all device-MIB associations
-	for _, k := range keysToDelete {
-		if deleteErr := s.deleteKey([]byte(k)); deleteErr != nil {
-			return fmt.Errorf("failed to delete device-MIB association: %w", deleteErr)
-		}
-	}
-
-	// Delete all profile-MIB associations
-	profMIBPrefix := []byte(PrefixProfMIB)
-	iter, err = s.db.NewIter(&pebble.IterOptions{
-		LowerBound: profMIBPrefix,
-		UpperBound: []byte(PrefixProfMIB + "~"),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create iterator: %w", err)
-	}
-
-	keysToDelete = nil
-	for iter.First(); iter.Valid(); iter.Next() {
-		keyStr := string(iter.Key())
-		if strings.HasSuffix(keyStr, suffix) {
-			keysToDelete = append(keysToDelete, keyStr)
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Delete all profile-MIB associations
-	for _, k := range keysToDelete {
-		if err := s.deleteKey([]byte(k)); err != nil {
-			return fmt.Errorf("failed to delete profile-MIB association: %w", err)
-		}
-	}
-
 	return nil
 }
 
@@ -382,7 +286,7 @@ func (s *Storage) UpdateMIBTags(ctx context.Context, id int64, tags []string) er
 	key := []byte(PrefixMIB + formatID(id))
 	var m MIB
 	if err := s.getJSON(key, &m); err != nil {
-		return fmt.Errorf("MIB not found")
+		return recordError(err, ErrMIBNotFound, "failed to get MIB")
 	}
 
 	// Update tags

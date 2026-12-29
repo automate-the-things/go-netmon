@@ -150,6 +150,43 @@ func TestHandleGetMIBTables_ScopedToModule(t *testing.T) {
 	}
 }
 
+// TestDetectTables_StableOrder verifies tables and their columns come back in
+// numeric OID order on every call. A caller that shows only the first of them
+// must show the same ones each time.
+func TestDetectTables_StableOrder(t *testing.T) {
+	tables := []string{"1.3.6.1.2.1.2.2", "1.3.6.1.2.1.2.10", "1.3.6.1.2.1.31.1.1", "1.3.6.1.4.1.9.9.109.1"}
+	columns := []string{"1", "2", "3", "10", "20"}
+
+	oids := make([]*mib.OIDMetadata, 0, len(tables)*len(columns))
+	for _, table := range tables {
+		for _, column := range columns {
+			oids = append(oids, &mib.OIDMetadata{
+				OID: table + ".1." + column, Name: "c" + column, Module: "TEST-MIB", IsColumn: true, Pollable: true,
+			})
+		}
+	}
+
+	for range 20 {
+		got := detectTables(oids, "TEST-MIB")
+		if len(got) != len(tables) {
+			t.Fatalf("got %d tables, want %d", len(got), len(tables))
+		}
+		for i, table := range got {
+			if table.TableOID != tables[i] {
+				t.Fatalf("table %d is %s, want %s", i, table.TableOID, tables[i])
+			}
+			if len(table.Columns) != len(columns) {
+				t.Fatalf("%s has %d columns, want %d", table.TableOID, len(table.Columns), len(columns))
+			}
+			for j, column := range table.Columns {
+				if want := tables[i] + ".1." + columns[j]; column.OID != want {
+					t.Fatalf("column %d of %s is %s, want %s", j, table.TableOID, column.OID, want)
+				}
+			}
+		}
+	}
+}
+
 // TestHandleGetMIBTables_NoMIBLoader verifies the endpoint reports a missing MIB
 // loader rather than panicking on a nil store.
 func TestHandleGetMIBTables_NoMIBLoader(t *testing.T) {

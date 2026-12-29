@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -133,11 +134,11 @@ func newDeviceShowCommand(env *Env) *cobra.Command {
 				profiles, profErr := api.DeviceProfiles(ctx, id)
 
 				if env.Opts.JSON {
-					return writeJSON(out, map[string]any{
+					return writeJSON(out, lookupErrors(map[string]any{
 						"device":   device,
 						"mibs":     mibs,
 						"profiles": profiles,
-					})
+					}, map[string]error{"mibs": mibErr, "profiles": profErr}))
 				}
 				return renderDeviceDetail(out, device, mibs, mibErr, profiles, profErr)
 			})
@@ -157,7 +158,9 @@ func renderDeviceDetail(
 		[2]string{"Address", device.Address},
 		[2]string{"Port", fmt.Sprint(device.Port)},
 		[2]string{"SNMP version", device.SNMPVersion},
-		[2]string{"Community", dash(device.Community)},
+		[2]string{"Community", setOrNot(device.CommunitySet)},
+		[2]string{"Auth password", setOrNot(device.AuthPasswordSet)},
+		[2]string{"Privacy password", setOrNot(device.PrivPasswordSet)},
 		[2]string{"Poll interval", describePollInterval(*device)},
 		[2]string{"Added", device.CreatedAt.Format("2006-01-02 15:04:05")},
 	)
@@ -191,6 +194,14 @@ func renderDeviceDetail(
 		return renderDeviceMIBTable(out, wholeList(mibs.AllMIBs, "MIBs"), mibs.DirectMIBs, "  ")
 	}
 	return nil
+}
+
+// setOrNot words a credential the server states only the presence of.
+func setOrNot(set bool) string {
+	if set {
+		return "set"
+	}
+	return "not set"
 }
 
 // renderDeviceMIBTable lists a device's MIBs with source and polling state.
@@ -245,10 +256,10 @@ func newDeviceAddCommand(env *Env) *cobra.Command {
 			"      --version 2c --community public --poll-interval 60",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
-			readV3Passwords(cmd, &device)
+			readV3Passwords(cmd, &device.AuthPassword, &device.PrivPassword)
 			applyPollInterval(cmd, &device, pollInterval)
 
 			api, err := env.Client()
@@ -288,12 +299,14 @@ func newDeviceUpdateCommand(env *Env) *cobra.Command {
 		Short: "Update a device's configuration",
 		Long: "Change a device's settings. Only the flags you pass are changed;\n" +
 			"everything else keeps its current value.\n\n" +
+			"A change of --address or --port must also pass every credential the\n" +
+			"device uses: the community string, or the SNMPv3 passphrases.\n\n" +
 			"--poll-interval 0 clears a device's own schedule so that it follows\n" +
 			"the server's global default again.",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(deviceNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -311,7 +324,10 @@ func newDeviceUpdateCommand(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			readV3Passwords(cmd, &device)
+			// A credential is sent only when the user names it: the server keeps
+			// the one an update omits.
+			current.Community, current.AuthPassword, current.PrivPassword = "", "", ""
+			readV3Passwords(cmd, &device.AuthPassword, &device.PrivPassword)
 			applyDeviceFlagOverrides(cmd, current, device)
 			applyPollInterval(cmd, current, pollInterval)
 
@@ -360,15 +376,15 @@ func bindDeviceFlags(cmd *cobra.Command, device *client.Device, pollInterval *in
 }
 
 // readV3Passwords fills unset v3 passphrases from the environment, keeping them out of history and ps.
-func readV3Passwords(cmd *cobra.Command, device *client.Device) {
+func readV3Passwords(cmd *cobra.Command, authPassword, privPassword *string) {
 	if !cmd.Flags().Changed("auth-password") {
 		if value := os.Getenv("NETMON_AUTH_PASSWORD"); value != "" {
-			device.AuthPassword = value
+			*authPassword = value
 		}
 	}
 	if !cmd.Flags().Changed("priv-password") {
 		if value := os.Getenv("NETMON_PRIV_PASSWORD"); value != "" {
-			device.PrivPassword = value
+			*privPassword = value
 		}
 	}
 }
@@ -452,7 +468,7 @@ func newDeviceDeleteCommand(env *Env) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: env.completeNames(deviceNames),
 		RunE: func(_ *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), env.Opts.Timeout)
+			ctx, cancel := withTimeout(context.Background(), env.Opts.Timeout)
 			defer cancel()
 
 			api, err := env.Client()
@@ -516,22 +532,19 @@ func newDeviceTestCommand(env *Env) *cobra.Command {
 			"or use --address to probe an address that is not yet configured.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: env.completeNames(deviceNames),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 && address == "" {
-				return fmt.Errorf("specify a configured device or --address")
+				return errors.New("specify a configured device or --address")
 			}
+			if len(args) == 1 && cmd.Flags().Changed("snmp-timeout") {
+				return fmt.Errorf("--snmp-timeout applies only to --address, not to a configured device")
+			}
+			readV3Passwords(cmd, &authPassword, &privPassword)
 
 			return env.runWithRefresh(func(ctx context.Context, out io.Writer) error {
 				api, err := env.Client()
 				if err != nil {
 					return err
-				}
-
-				if authPassword == "" {
-					authPassword = os.Getenv("NETMON_AUTH_PASSWORD")
-				}
-				if privPassword == "" {
-					privPassword = os.Getenv("NETMON_PRIV_PASSWORD")
 				}
 
 				var result *client.SNMPTestResponse
@@ -572,7 +585,8 @@ func newDeviceTestCommand(env *Env) *cobra.Command {
 	f.StringVar(&version, "version", "2c", "SNMP version for --address (1, 2c or 3)")
 	f.StringVar(&community, "community", "public", "community string for --address")
 	f.IntVar(&port, "port", 161, "SNMP port for --address")
-	f.IntVar(&timeout, "snmp-timeout", 10, "SNMP timeout in seconds")
+	f.IntVar(&timeout, "snmp-timeout", 10,
+		"time limit in seconds for the whole test of --address (the server allows at most 8)")
 
 	// Testing an address is how v3 credentials get checked before they are
 	// stored on a device, so the same five settings are available here.

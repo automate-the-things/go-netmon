@@ -30,6 +30,13 @@ func TimedOut(err error) bool {
 		return false
 	}
 
+	// A credential that could not be opened failed on this side, and its text
+	// carries the device's name, which may say anything.
+	var credential *CredentialError
+	if errors.As(err, &credential) {
+		return false
+	}
+
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return true
 	}
@@ -51,11 +58,13 @@ func TimedOut(err error) bool {
 // selective. An agent that replied is reachable, whatever the reply said:
 //
 //   - a non-zero error status is the agent refusing a request it received;
-//   - tooBig is the agent describing its own response limit;
+//   - tooBig is the agent describing its own response limit, also when a
+//     smaller request sent after it failed;
 //   - a walk that delivered rows before failing had a conversation.
 //
-// Only silence — every attempt timed out, or the host actively refused the
-// port so nothing is listening on it — counts.
+// Only these count: every attempt timed out, the host actively refused the port
+// so nothing is listening on it, or the network could not reach the host at all.
+// A credential that could not be opened says nothing about the device.
 func Unanswered(err error) bool {
 	if err == nil {
 		return false
@@ -65,10 +74,13 @@ func Unanswered(err error) bool {
 	var (
 		response *ResponseError
 		tooBig   *TooBigError
+		get      *GetError
 		walk     *WalkError
 	)
 	switch {
 	case errors.As(err, &response), errors.As(err, &tooBig):
+		return false
+	case errors.As(err, &get) && get.Answered:
 		return false
 	case errors.As(err, &walk) && walk.Received > 0:
 		return false
@@ -76,6 +88,18 @@ func Unanswered(err error) bool {
 
 	// ICMP port-unreachable: nothing serves SNMP on the host.
 	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+
+	// A failure to open the credentials happened on this side, whatever caused it.
+	var credential *CredentialError
+	if errors.As(err, &credential) {
+		return false
+	}
+
+	// No route to the host or its network, or a host that is down.
+	if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTDOWN) {
 		return true
 	}
 

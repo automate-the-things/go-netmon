@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -22,6 +24,8 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/logging"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
+	mibstorage "github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/promname"
 	"github.com/jeremyhahn/go-netmon/internal/webui/alarm"
 	"github.com/jeremyhahn/go-netmon/internal/webui/client"
@@ -49,11 +53,15 @@ type Server struct {
 	mibLoader       MIBLoader
 	storage         *storage.Storage
 	mibStoragePath  string
+	mibImports      importLock
 	dbPath          string
 	configBackups   string
 	pollerClient    PollerClient
 	promClient      *PrometheusClient
 	goNetmonBaseURL string
+
+	// deviceNames serializes the writes of a device name and their poller sync.
+	deviceNames nameLocks
 
 	// pollingConfig is the poller's global timing. It is what lets a device
 	// that inherits the default report the interval it is really polled at.
@@ -81,7 +89,23 @@ type Server struct {
 	// bulk of a cold start and runs with nothing listening, so it is the one
 	// stretch where a service has to be able to say it is still working.
 	startupProgress mib.LoadProgress
+
+	// shutdownTimeout bounds how long Serve takes to end; zero means
+	// defaultShutdownTimeout.
+	shutdownTimeout time.Duration
+
+	// refreshes counts the running RefreshCatalog calls. A MIB import leaves
+	// one behind its response, so Serve cancels refreshCtx and waits for them.
+	// refreshMu guards the other two; refreshCtx is nil until first used.
+	refreshMu     sync.Mutex
+	refreshCtx    context.Context
+	stopRefreshes context.CancelFunc
+	refreshes     sync.WaitGroup
 }
+
+// defaultShutdownTimeout is how long the running requests and the background
+// work get to end once the server stops.
+const defaultShutdownTimeout = 5 * time.Second
 
 // MIBLoader provides MIB loading capabilities
 type MIBLoader interface {
@@ -95,8 +119,11 @@ type MIBLoader interface {
 	// what has changed and nothing else.
 	EnsureModuleCurrent(moduleName string) error
 
-	GetParser() interface{}  // Returns *parser.Parser (actual concrete type)
-	GetStorage() interface{} // Returns *storage.Storage (actual concrete type)
+	// GetParser returns the parser modules are read with.
+	GetParser() *parser.Parser
+
+	// GetStorage returns the MIB metadata store.
+	GetStorage() *mibstorage.Storage
 }
 
 // MIBProvider provides MIB information
@@ -156,8 +183,8 @@ type MIBObject struct {
 	Index []string `json:"index,omitempty"`
 }
 
-// newMIBObject converts stored OID metadata to its wire representation.
-func newMIBObject(oid *mib.OIDMetadata) MIBObject {
+// NewMIBObject converts stored OID metadata to its wire representation.
+func NewMIBObject(oid *mib.OIDMetadata) MIBObject {
 	return MIBObject{
 		OID:         oid.OID,
 		Name:        oid.Name,
@@ -279,11 +306,44 @@ func (s *Server) Alarms() *alarm.Evaluator { return s.alarms }
 //
 // Called when something has changed what it can describe -- a MIB imported,
 // reimported or deleted -- so the next dashboard describes the metrics that
-// module produces instead of waiting out the refresh interval.
+// module produces instead of waiting out the refresh interval. It does nothing
+// once Serve has begun to end.
 func (s *Server) RefreshCatalog(ctx context.Context) {
-	if s.catalog != nil {
-		s.catalog.Refresh(ctx)
+	if s.catalog == nil {
+		return
 	}
+
+	s.refreshMu.Lock()
+	stopping := s.refreshLifetime()
+	if stopping.Err() != nil {
+		s.refreshMu.Unlock()
+		return
+	}
+	s.refreshes.Add(1)
+	s.refreshMu.Unlock()
+	defer s.refreshes.Done()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(stopping, cancel)()
+	s.catalog.Refresh(ctx)
+}
+
+// refreshLifetime is the context that ends every catalog refresh. The caller
+// holds refreshMu.
+func (s *Server) refreshLifetime() context.Context {
+	if s.refreshCtx == nil {
+		s.refreshCtx, s.stopRefreshes = context.WithCancel(context.Background())
+	}
+	return s.refreshCtx
+}
+
+// endRefreshes cancels the running catalog refreshes and refuses new ones.
+func (s *Server) endRefreshes() {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	s.refreshLifetime()
+	s.stopRefreshes()
 }
 
 // RunCatalogRefresh keeps the held metric catalog warm until ctx is done.
@@ -393,14 +453,14 @@ func (s *Server) routes() {
 
 	// MIB endpoints: specific routes must be registered before general ones.
 	api.HandleFunc("/mibs/import", s.handleImportMIB).Methods("POST")
-	api.HandleFunc("/mibs", s.handleListStoredMIBs).Methods("GET") // Database-based
+	api.HandleFunc("/mibs", s.handleListStoredMIBs).Methods("GET")
 
 	// ID-based routes (numeric) MUST come before name-based routes
 	api.HandleFunc("/mibs/{id:[0-9]+}", s.handleGetStoredMIB).Methods("GET")
 	api.HandleFunc("/mibs/{id:[0-9]+}", s.handleDeleteStoredMIB).Methods("DELETE")
 	api.HandleFunc("/mibs/{id:[0-9]+}/tags", s.handleUpdateMIBTags).Methods("PUT")
-	api.HandleFunc("/mibs/{id:[0-9]+}/tables", s.handleGetMIBTables).Methods("GET")       // Table metadata
-	api.HandleFunc("/mibs/{id:[0-9]+}/dashboard", s.handleGetMIBDashboard).Methods("GET") // Dashboard generation
+	api.HandleFunc("/mibs/{id:[0-9]+}/tables", s.handleGetMIBTables).Methods("GET")
+	api.HandleFunc("/mibs/{id:[0-9]+}/dashboard", s.handleGetMIBDashboard).Methods("GET")
 
 	// Name-based route (will match any string) - MUST be last
 	api.HandleFunc("/mibs/{name}", s.handleGetMIB).Methods("GET") // Legacy provider-based
@@ -410,9 +470,9 @@ func (s *Server) routes() {
 	api.HandleFunc("/devices/{id:[0-9]+}/dashboard", s.handleGenerateDeviceDashboard).Methods("GET")
 
 	// Metrics query endpoints
-	api.HandleFunc("/metrics/query", s.handleMetricsQuery).Methods("POST")        // Time-range query
-	api.HandleFunc("/metrics/instant", s.handleQueryMetrics).Methods("POST")      // Instant query (legacy)
-	api.HandleFunc("/metrics/system-info", s.handleGetSystemInfo).Methods("POST") // System info query
+	api.HandleFunc("/metrics/query", s.handleMetricsQuery).Methods("POST")   // Time-range query
+	api.HandleFunc("/metrics/instant", s.handleQueryMetrics).Methods("POST") // Instant query (legacy)
+	api.HandleFunc("/metrics/system-info", s.handleGetSystemInfo).Methods("POST")
 
 	// OID Learner endpoint - proxies to go-netmon service
 	api.HandleFunc("/learned-tables", s.handleGetLearnedTables).Methods("GET")
@@ -449,28 +509,73 @@ func (s *Server) Listen(ctx context.Context, addr string) (net.Listener, error) 
 
 // Serve serves the API on an already-bound listener until ctx is canceled.
 //
+// It returns only after the shutdown has: the requests running at that moment
+// are answered and the WebSocket hub and the catalog refreshes have ended, or
+// the shutdown deadline has passed, which the log then says. A caller may
+// therefore close the storage and the log file as soon as Serve returns. A
+// listener that fails ends the server the same way.
+//
 // The shutdown below closes the listener, so a caller that hands one over must
 // not close it itself.
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
+	timeout := s.shutdownTimeout
+	if timeout <= 0 {
+		timeout = defaultShutdownTimeout
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+
 	// Start the WebSocket hub
-	go s.hub.Run(ctx)
+	hubEnded := make(chan struct{})
+	go func() {
+		defer close(hubEnded)
+		s.hub.Run(ctx)
+	}()
 
 	server := newHTTPServer(listener.Addr().String(), s.router)
 
 	log.Printf("Web UI server serving on %s", listener.Addr())
 
+	drained := make(chan struct{})
 	// #nosec G118 -- the shutdown deadline must not inherit ctx: this goroutine
 	// only wakes once ctx is already canceled.
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			log.Printf("Web UI server shutdown: %v", err)
 		}
 	}()
 
-	return server.Serve(listener)
+	err := server.Serve(listener)
+
+	// Serve returns as soon as Shutdown is called, not when it is done, or
+	// because the listener failed. Everything below shares one deadline.
+	stop()
+	s.endRefreshes()
+	expired := time.After(timeout)
+
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		<-hubEnded
+		s.refreshes.Wait()
+	}()
+
+	<-drained
+	select {
+	case <-ended:
+		return err
+	default:
+	}
+	select {
+	case <-ended:
+	case <-expired:
+		log.Printf("Web UI server shutdown: background work still running after %s", timeout)
+	}
+	return err
 }
 
 // Start binds addr and serves on it: Listen followed by Serve, for a caller
@@ -599,7 +704,12 @@ func (s *Server) handleGetMIB(w http.ResponseWriter, r *http.Request) {
 
 	detail, err := s.mibProvider.GetMIB(name)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		status := http.StatusInternalServerError
+		var notFound *mibstorage.ModuleNotFoundError
+		if errors.As(err, &notFound) {
+			status = http.StatusNotFound
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 
@@ -769,9 +879,9 @@ func (s *Server) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Order metrics by instance identifier so the picker's default selection is stable.
-		result := make([]map[string]interface{}, 0, len(instanceMap))
+		result := make([]map[string]any, 0, len(instanceMap))
 		for _, instance := range slices.SortedFunc(maps.Keys(instanceMap), compareInstance) {
-			result = append(result, map[string]interface{}{
+			result = append(result, map[string]any{
 				"metric": instanceMap[instance],
 			})
 		}
@@ -780,7 +890,7 @@ func (s *Server) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 			"scanned", len(metrics), "with_label", metricsWithLabel,
 			"label", labelValues.LabelName, "instances", len(result))
 
-		respondJSON(w, http.StatusOK, map[string]interface{}{
+		respondJSON(w, http.StatusOK, map[string]any{
 			"metrics": result,
 		})
 		return
@@ -793,7 +903,7 @@ func (s *Server) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, http.StatusOK, map[string]any{
 		"metrics": metrics,
 	})
 }
@@ -802,9 +912,9 @@ func (s *Server) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetLearnedTables(w http.ResponseWriter, r *http.Request) {
 	// If no go-netmon base URL configured, return empty response
 	if s.goNetmonBaseURL == "" {
-		respondJSON(w, http.StatusOK, map[string]interface{}{
-			"tables": map[string]interface{}{},
-			"stats": map[string]interface{}{
+		respondJSON(w, http.StatusOK, map[string]any{
+			"tables": map[string]any{},
+			"stats": map[string]any{
 				"message": "OID learner not available - go-netmon base URL not configured",
 			},
 		})

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -54,6 +55,37 @@ func TestParseLevelRejectsUnknown(t *testing.T) {
 		if levelErr.Level != in {
 			t.Errorf("LevelError.Level = %q, want %q", levelErr.Level, in)
 		}
+	}
+}
+
+// TestSetDefaultKeepsUnconvertedLinesAtLevelWarn writes through the standard
+// log package, as a package that is not converted does: the failure it may
+// report has to pass level warn, in the configured format.
+func TestSetDefaultKeepsUnconvertedLinesAtLevelWarn(t *testing.T) {
+	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		slog.SetLogLoggerLevel(slog.LevelInfo)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+
+	var sink bytes.Buffer
+	logger, err := NewWithWriter(levelConfig("warn"), &sink)
+	if err != nil {
+		t.Fatalf("NewWithWriter: %v", err)
+	}
+	SetDefault(logger)
+
+	slog.Info("progress")
+	log.Print("the store is gone")
+
+	var record struct{ Level, Msg string }
+	if err := json.Unmarshal(sink.Bytes(), &record); err != nil {
+		t.Fatalf("the output is not one JSON record: %v\n%s", err, sink.String())
+	}
+	if record.Level != "WARN" || record.Msg != "the store is gone" {
+		t.Errorf("record = %+v, want the unconverted line at WARN", record)
 	}
 }
 
@@ -255,6 +287,48 @@ func TestNewStdoutClosesCleanly(t *testing.T) {
 	}
 	if _, err := os.Stdout.Stat(); err != nil {
 		t.Fatalf("os.Stdout was closed: %v", err)
+	}
+}
+
+// TestNewWritesToStandardOutput shows a record reaching standard output, in
+// each format, and a record below the level staying off it.
+func TestNewWritesToStandardOutput(t *testing.T) {
+	for _, format := range []string{"json", "text"} {
+		t.Run(format, func(t *testing.T) {
+			sink, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			t.Cleanup(func() { _ = sink.Close() })
+			stdout := os.Stdout
+			os.Stdout = sink
+			t.Cleanup(func() { os.Stdout = stdout })
+
+			logger, closer, err := New(config.LoggingConfig{Level: "info", Format: format, Output: "stdout"})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			logger.Info("reached stdout", "device", "bastion")
+			logger.Debug("below the level")
+			if closeErr := closer.Close(); closeErr != nil {
+				t.Fatalf("Close: %v", closeErr)
+			}
+
+			content, err := os.ReadFile(sink.Name())
+			if err != nil {
+				t.Fatalf("ReadFile: %v", err)
+			}
+			out := string(content)
+			if !strings.Contains(out, "reached stdout") || !strings.Contains(out, "bastion") {
+				t.Errorf("standard output = %q, want the record", out)
+			}
+			if strings.Contains(out, "below the level") {
+				t.Errorf("standard output = %q, want no debug record at info", out)
+			}
+			if isJSON := json.Valid(bytes.TrimSpace(content)); isJSON != (format == "json") {
+				t.Errorf("standard output %q is JSON = %v at format %q", out, isJSON, format)
+			}
+		})
 	}
 }
 

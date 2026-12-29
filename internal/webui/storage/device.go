@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/cockroachdb/pebble"
+
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 )
 
 // Device represents a monitored device
@@ -53,19 +56,12 @@ type Device struct {
 	//
 	// They are as sensitive as Community and are held the same way, which is
 	// to say in clear text in this store. See
-	// docs/operations/security-posture.md.
+	// docs/deployment/architecture.md.
 	Username     string `json:"username,omitempty"`
 	AuthProtocol string `json:"auth_protocol,omitempty"`
 	AuthPassword string `json:"auth_password,omitempty"`
 	PrivProtocol string `json:"priv_protocol,omitempty"`
 	PrivPassword string `json:"priv_password,omitempty"`
-}
-
-// DeviceWithMIBs represents a device with its associated MIBs
-type DeviceWithMIBs struct {
-	Device
-	MIBs     []MIB   `json:"mibs"`
-	Profiles []int64 `json:"profiles"`
 }
 
 // CreateDevice creates a new device
@@ -78,6 +74,9 @@ func (s *Storage) CreateDevice(ctx context.Context, d *Device) error {
 	}
 
 	if err := ValidatePollInterval(d.Name, d.PollInterval); err != nil {
+		return err
+	}
+	if err := snmppolicy.Check(d.SNMPVersion, d.AuthProtocol, d.PrivProtocol); err != nil {
 		return err
 	}
 
@@ -100,15 +99,10 @@ func (s *Storage) CreateDevice(ctx context.Context, d *Device) error {
 	d.ID = id
 	d.CreatedAt = time.Now()
 
-	// Store device
+	// Store device and name index
 	key := []byte(PrefixDevice + formatID(id))
-	if err := s.storeJSON(key, d); err != nil {
+	if err := s.storeNamed(key, d, id, nameKey); err != nil {
 		return fmt.Errorf("failed to store device: %w", err)
-	}
-
-	// Store name index
-	if err := s.db.Set(nameKey, []byte(formatID(id)), pebble.Sync); err != nil {
-		return fmt.Errorf("failed to store device name index: %w", err)
 	}
 
 	return nil
@@ -122,10 +116,7 @@ func (s *Storage) GetDevice(ctx context.Context, id int64) (*Device, error) {
 	key := []byte(PrefixDevice + formatID(id))
 	var d Device
 	if err := s.getJSON(key, &d); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return nil, fmt.Errorf("device not found")
-		}
-		return nil, fmt.Errorf("failed to get device: %w", err)
+		return nil, recordError(err, ErrDeviceNotFound, "failed to get device")
 	}
 
 	return &d, nil
@@ -140,7 +131,7 @@ func (s *Storage) GetDeviceByName(ctx context.Context, name string) (*Device, er
 	nameKey := []byte(PrefixNameIndex + "device:" + name)
 	idData, closer, err := s.db.Get(nameKey)
 	if err == pebble.ErrNotFound {
-		return nil, fmt.Errorf("device not found")
+		return nil, ErrDeviceNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get device name index: %w", err)
@@ -179,13 +170,16 @@ func (s *Storage) ListDevices(ctx context.Context) ([]Device, error) {
 	// Iteration has finished; a close error cannot change the rows already read.
 	defer func() { _ = iter.Close() }()
 
+	var unreadable []string
 	for iter.First(); iter.Valid(); iter.Next() {
 		var d Device
 		if err := json.Unmarshal(iter.Value(), &d); err != nil {
-			continue // Skip invalid entries
+			unreadable = append(unreadable, string(iter.Key()))
+			continue
 		}
 		devices = append(devices, d)
 	}
+	warnUnreadable("device", unreadable)
 
 	if err := iter.Error(); err != nil {
 		return nil, fmt.Errorf("iterator error: %w", err)
@@ -193,6 +187,16 @@ func (s *Storage) ListDevices(ctx context.Context) ([]Device, error) {
 
 	sortByName(devices, deviceName)
 	return devices, nil
+}
+
+// warnUnreadable logs the keys of the records a list left out because they do
+// not decode. The decode error stays out of the log: it can quote the record,
+// and a device record holds credentials.
+func warnUnreadable(kind string, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	slog.Warn("Left out records that cannot be decoded", "kind", kind, "count", len(keys), "keys", keys)
 }
 
 // UpdateDevice updates an existing device
@@ -203,18 +207,21 @@ func (s *Storage) UpdateDevice(ctx context.Context, d *Device) error {
 	if err := ValidatePollInterval(d.Name, d.PollInterval); err != nil {
 		return err
 	}
+	if err := snmppolicy.Check(d.SNMPVersion, d.AuthProtocol, d.PrivProtocol); err != nil {
+		return err
+	}
 
 	// Check if device exists
 	key := []byte(PrefixDevice + formatID(d.ID))
 	var existing Device
 	if err := s.getJSON(key, &existing); err != nil {
-		return fmt.Errorf("device not found")
+		return recordError(err, ErrDeviceNotFound, "failed to get device")
 	}
 
-	// If name changed, update name index
-	if existing.Name != d.Name {
-		// Check if new name already exists
-		nameKey := []byte(PrefixNameIndex + "device:" + d.Name)
+	// If name changed, check if new name already exists
+	renamed := existing.Name != d.Name
+	nameKey := []byte(PrefixNameIndex + "device:" + d.Name)
+	if renamed {
 		exists, err := s.keyExists(nameKey)
 		if err != nil {
 			return fmt.Errorf("failed to check device name: %w", err)
@@ -222,24 +229,20 @@ func (s *Storage) UpdateDevice(ctx context.Context, d *Device) error {
 		if exists {
 			return fmt.Errorf("device with name %s already exists", d.Name)
 		}
-
-		// Delete old name index
-		oldNameKey := []byte(PrefixNameIndex + "device:" + existing.Name)
-		if err := s.deleteKey(oldNameKey); err != nil {
-			return fmt.Errorf("failed to delete old name index: %w", err)
-		}
-
-		// Store new name index
-		if err := s.db.Set(nameKey, []byte(formatID(d.ID)), pebble.Sync); err != nil {
-			return fmt.Errorf("failed to store new name index: %w", err)
-		}
 	}
 
 	// Keep original creation time
 	d.CreatedAt = existing.CreatedAt
 
-	// Update device
-	if err := s.storeJSON(key, d); err != nil {
+	// Update device, and name index if name changed
+	var err error
+	if renamed {
+		oldNameKey := []byte(PrefixNameIndex + "device:" + existing.Name)
+		err = s.storeNamed(key, d, d.ID, nameKey, oldNameKey)
+	} else {
+		err = s.storeJSON(key, d)
+	}
+	if err != nil {
 		return fmt.Errorf("failed to update device: %w", err)
 	}
 
@@ -255,32 +258,23 @@ func (s *Storage) DeleteDevice(ctx context.Context, id int64) error {
 	key := []byte(PrefixDevice + formatID(id))
 	var d Device
 	if err := s.getJSON(key, &d); err != nil {
-		return fmt.Errorf("device not found")
+		return recordError(err, ErrDeviceNotFound, "failed to get device")
 	}
 
-	// Delete device
-	if err := s.deleteKey(key); err != nil {
+	// Find every assignment before deleting anything, so that a failed read
+	// leaves the device in place and the delete can be repeated.
+	keys := []string{string(key), PrefixNameIndex + "device:" + d.Name}
+	collect := func(key string) { keys = append(keys, key) }
+	if err := s.scanKeys(PrefixDevMIB+formatID(id)+":", collect); err != nil {
+		return fmt.Errorf("failed to find device-MIB associations: %w", err)
+	}
+	if err := s.scanKeys(PrefixDevProf+formatID(id)+":", collect); err != nil {
+		return fmt.Errorf("failed to find device-profile associations: %w", err)
+	}
+
+	if err := s.deleteKeys(keys); err != nil {
 		return fmt.Errorf("failed to delete device: %w", err)
 	}
-
-	// Delete name index
-	nameKey := []byte(PrefixNameIndex + "device:" + d.Name)
-	if err := s.deleteKey(nameKey); err != nil {
-		return fmt.Errorf("failed to delete name index: %w", err)
-	}
-
-	// Delete all device-MIB associations
-	devMIBPrefix := PrefixDevMIB + formatID(id) + ":"
-	if err := s.deletePrefix(devMIBPrefix); err != nil {
-		return fmt.Errorf("failed to delete device-MIB associations: %w", err)
-	}
-
-	// Delete all device-profile associations
-	devProfPrefix := PrefixDevProf + formatID(id) + ":"
-	if err := s.deletePrefix(devProfPrefix); err != nil {
-		return fmt.Errorf("failed to delete device-profile associations: %w", err)
-	}
-
 	return nil
 }
 
@@ -289,90 +283,11 @@ func (s *Storage) GetDeviceMIBs(ctx context.Context, deviceID int64) ([]MIB, err
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	mibIDs := make(map[int64]bool)
-
-	// Get direct MIB assignments
-	devMIBPrefix := []byte(PrefixDevMIB + formatID(deviceID) + ":")
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devMIBPrefix,
-		UpperBound: []byte(PrefixDevMIB + formatID(deviceID) + ":~"),
-	})
+	_, all, err := s.deviceMIBIDs(deviceID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
+		return nil, err
 	}
-
-	for iter.First(); iter.Valid(); iter.Next() {
-		// Key format: dev-mib:DEVICEID:MIBID
-		parts := strings.Split(string(iter.Key()), ":")
-		if len(parts) == 3 {
-			mibID, parseErr := parseID(parts[2])
-			if parseErr == nil {
-				mibIDs[mibID] = true
-			}
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Get MIBs from assigned profiles
-	devProfPrefix := []byte(PrefixDevProf + formatID(deviceID) + ":")
-	iter, err = s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devProfPrefix,
-		UpperBound: []byte(PrefixDevProf + formatID(deviceID) + ":~"),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create iterator: %w", err)
-	}
-
-	var profileIDs []int64
-	for iter.First(); iter.Valid(); iter.Next() {
-		// Key format: dev-prof:DEVICEID:PROFILEID
-		parts := strings.Split(string(iter.Key()), ":")
-		if len(parts) == 3 {
-			profileID, err := parseID(parts[2])
-			if err == nil {
-				profileIDs = append(profileIDs, profileID)
-			}
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// For each profile, get its MIBs
-	for _, profileID := range profileIDs {
-		profMIBPrefix := []byte(PrefixProfMIB + formatID(profileID) + ":")
-		iter, err := s.db.NewIter(&pebble.IterOptions{
-			LowerBound: profMIBPrefix,
-			UpperBound: []byte(PrefixProfMIB + formatID(profileID) + ":~"),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to create iterator: %w", err)
-		}
-
-		for iter.First(); iter.Valid(); iter.Next() {
-			// Key format: prof-mib:PROFILEID:MIBID
-			parts := strings.Split(string(iter.Key()), ":")
-			if len(parts) == 3 {
-				mibID, err := parseID(parts[2])
-				if err == nil {
-					mibIDs[mibID] = true
-				}
-			}
-		}
-		_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-	}
-
-	// Retrieve all unique MIBs. The IDs come out of a map, so the result is
-	// ordered by name rather than by however the runtime walked it.
-	var mibs []MIB
-	for mibID := range mibIDs {
-		var m MIB
-		key := []byte(PrefixMIB + formatID(mibID))
-		if err := s.getJSON(key, &m); err == nil {
-			mibs = append(mibs, m)
-		}
-	}
-
-	sortByName(mibs, mibName)
-	return mibs, nil
+	return s.mibsByID(all), nil
 }
 
 // GetDeviceMIBsSeparated returns direct MIBs and all MIBs (including from profiles) separately
@@ -380,101 +295,59 @@ func (s *Storage) GetDeviceMIBsSeparated(ctx context.Context, deviceID int64) (d
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	directMIBIDs := make(map[int64]bool)
-	allMIBIDs := make(map[int64]bool)
+	direct, all, err := s.deviceMIBIDs(deviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.mibsByID(direct), s.mibsByID(all), nil
+}
 
-	// Get direct MIB assignments
-	devMIBPrefix := []byte(PrefixDevMIB + formatID(deviceID) + ":")
-	iter, iterErr := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devMIBPrefix,
-		UpperBound: []byte(PrefixDevMIB + formatID(deviceID) + ":~"),
-	})
-	if iterErr != nil {
-		return nil, nil, fmt.Errorf("failed to create iterator: %w", iterErr)
+// deviceMIBIDs returns the IDs of the MIBs assigned to a device itself, and of
+// those together with the ones its profiles carry. The caller holds s.mu.
+func (s *Storage) deviceMIBIDs(deviceID int64) (direct, all map[int64]bool, err error) {
+	direct = make(map[int64]bool)
+	all = make(map[int64]bool)
+
+	directIDs, err := s.joinedIDs(PrefixDevMIB, deviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, mibID := range directIDs {
+		direct[mibID] = true
+		all[mibID] = true
 	}
 
-	for iter.First(); iter.Valid(); iter.Next() {
-		// Key format: dev-mib:DEVICEID:MIBID
-		parts := strings.Split(string(iter.Key()), ":")
-		if len(parts) == 3 {
-			mibID, parseErr := parseID(parts[2])
-			if parseErr == nil {
-				directMIBIDs[mibID] = true
-				allMIBIDs[mibID] = true
-			}
-		}
+	profileIDs, err := s.joinedIDs(PrefixDevProf, deviceID)
+	if err != nil {
+		return nil, nil, err
 	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// Get MIBs from assigned profiles
-	devProfPrefix := []byte(PrefixDevProf + formatID(deviceID) + ":")
-	iter, iterErr = s.db.NewIter(&pebble.IterOptions{
-		LowerBound: devProfPrefix,
-		UpperBound: []byte(PrefixDevProf + formatID(deviceID) + ":~"),
-	})
-	if iterErr != nil {
-		return nil, nil, fmt.Errorf("failed to create iterator: %w", iterErr)
-	}
-
-	var profileIDs []int64
-	for iter.First(); iter.Valid(); iter.Next() {
-		// Key format: dev-prof:DEVICEID:PROFILEID
-		parts := strings.Split(string(iter.Key()), ":")
-		if len(parts) == 3 {
-			profileID, parseErr := parseID(parts[2])
-			if parseErr == nil {
-				profileIDs = append(profileIDs, profileID)
-			}
-		}
-	}
-	_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
-
-	// For each profile, get its MIBs
 	for _, profileID := range profileIDs {
-		profMIBPrefix := []byte(PrefixProfMIB + formatID(profileID) + ":")
-		iter, iterErr := s.db.NewIter(&pebble.IterOptions{
-			LowerBound: profMIBPrefix,
-			UpperBound: []byte(PrefixProfMIB + formatID(profileID) + ":~"),
-		})
-		if iterErr != nil {
-			return nil, nil, fmt.Errorf("failed to create iterator: %w", iterErr)
+		inherited, err := s.joinedIDs(PrefixProfMIB, profileID)
+		if err != nil {
+			return nil, nil, err
 		}
-
-		for iter.First(); iter.Valid(); iter.Next() {
-			// Key format: prof-mib:PROFILEID:MIBID
-			parts := strings.Split(string(iter.Key()), ":")
-			if len(parts) == 3 {
-				mibID, parseErr := parseID(parts[2])
-				if parseErr == nil {
-					allMIBIDs[mibID] = true
-				}
-			}
+		for _, mibID := range inherited {
+			all[mibID] = true
 		}
-		_ = iter.Close() // Iteration has finished; a close error cannot change the rows already read.
 	}
 
-	// Retrieve direct MIBs
-	for mibID := range directMIBIDs {
+	return direct, all, nil
+}
+
+// mibsByID loads the MIBs with the given IDs. The IDs come out of a map, so the
+// result is ordered by name rather than by however the runtime walked it. The
+// caller holds s.mu.
+func (s *Storage) mibsByID(ids map[int64]bool) []MIB {
+	var mibs []MIB
+	for mibID := range ids {
 		var m MIB
-		key := []byte(PrefixMIB + formatID(mibID))
-		if getErr := s.getJSON(key, &m); getErr == nil {
-			directMIBs = append(directMIBs, m)
+		if err := s.getJSON([]byte(PrefixMIB+formatID(mibID)), &m); err == nil {
+			mibs = append(mibs, m)
 		}
 	}
 
-	// Retrieve all unique MIBs
-	for mibID := range allMIBIDs {
-		var m MIB
-		key := []byte(PrefixMIB + formatID(mibID))
-		if getErr := s.getJSON(key, &m); getErr == nil {
-			allMIBs = append(allMIBs, m)
-		}
-	}
-
-	// Both lists are assembled through a map, so both are ordered here.
-	sortByName(directMIBs, mibName)
-	sortByName(allMIBs, mibName)
-	return directMIBs, allMIBs, nil
+	sortByName(mibs, mibName)
+	return mibs
 }
 
 // AssignMIBToDevice assigns a MIB directly to a device
@@ -489,7 +362,7 @@ func (s *Storage) AssignMIBToDevice(ctx context.Context, deviceID, mibID int64) 
 		return fmt.Errorf("failed to check device: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("device not found")
+		return ErrDeviceNotFound
 	}
 
 	// Check if MIB exists
@@ -499,7 +372,7 @@ func (s *Storage) AssignMIBToDevice(ctx context.Context, deviceID, mibID int64) 
 		return fmt.Errorf("failed to check MIB: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("MIB not found")
+		return ErrMIBNotFound
 	}
 
 	// Create the association, leaving an existing row and its filters untouched.
@@ -526,7 +399,7 @@ func (s *Storage) RemoveMIBFromDevice(ctx context.Context, deviceID, mibID int64
 		return fmt.Errorf("failed to check association: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("MIB not assigned to device")
+		return ErrMIBNotAssignedToDevice
 	}
 
 	return s.deleteKey(key)
@@ -544,7 +417,7 @@ func (s *Storage) AssignProfileToDevice(ctx context.Context, deviceID, profileID
 		return fmt.Errorf("failed to check device: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("device not found")
+		return ErrDeviceNotFound
 	}
 
 	// Check if profile exists
@@ -554,7 +427,7 @@ func (s *Storage) AssignProfileToDevice(ctx context.Context, deviceID, profileID
 		return fmt.Errorf("failed to check profile: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("profile not found")
+		return ErrProfileNotFound
 	}
 
 	// Create association
@@ -573,7 +446,7 @@ func (s *Storage) RemoveProfileFromDevice(ctx context.Context, deviceID, profile
 		return fmt.Errorf("failed to check association: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("profile not assigned to device")
+		return ErrProfileNotAssignedToDevice
 	}
 
 	return s.deleteKey(key)

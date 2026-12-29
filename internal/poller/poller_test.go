@@ -43,20 +43,8 @@ func getTestConfig(t testing.TB) *config.Config {
 			ListenAddress: "0.0.0.0:9090",
 		},
 		Devices: []config.Device{
-			{
-				Name:        "device1",
-				Address:     unreachableSNMPAddress(t),
-				SNMPVersion: "2c",
-				Community:   "public",
-				Enabled:     true,
-			},
-			{
-				Name:        "device2",
-				Address:     unreachableSNMPAddress(t),
-				SNMPVersion: "2c",
-				Community:   "public",
-				Enabled:     true,
-			},
+			*pollableDevice("device1", unreachableSNMPAddress(t)),
+			*pollableDevice("device2", unreachableSNMPAddress(t)),
 		},
 		Logging: config.LoggingConfig{
 			Level:  "info",
@@ -66,14 +54,14 @@ func getTestConfig(t testing.TB) *config.Config {
 	}
 }
 
-// pollingAgent starts an in-process SNMPv2c agent that answers the poller's
+// pollingAgent starts an in-process SNMP agent that answers the poller's
 // fallback system OIDs, naming itself sysName so a result can be traced back to
 // the device it came from. The agent is shared with internal/snmp through
 // testsupport rather than reimplemented here.
 func pollingAgent(t testing.TB, sysName string) *testsupport.SNMPAgent {
 	t.Helper()
 
-	agent, err := testsupport.NewSNMPAgent(
+	agent, err := testsupport.NewPollableAgent(
 		testsupport.OctetString(sysDescrOID, "go-netmon in-process test agent"),
 		testsupport.TimeTicks(sysUpTimeOID, 4242),
 		testsupport.OctetString(sysNameOID, sysName),
@@ -89,14 +77,9 @@ func pollingAgent(t testing.TB, sysName string) *testsupport.SNMPAgent {
 // agentDevice describes a device that polls agent once a second, the shortest
 // interval a device configuration can express.
 func agentDevice(name string, agent *testsupport.SNMPAgent) config.Device {
-	return config.Device{
-		Name:         name,
-		Address:      agent.Addr(),
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 1,
-		Enabled:      true,
-	}
+	device := pollableDevice(name, agent.Addr())
+	device.PollInterval = 1
+	return *device
 }
 
 // sysNameFrom returns the sysName the device reported in result, which
@@ -182,7 +165,7 @@ func TestNew(t *testing.T) {
 // TestPoller_Start_NoEnabledDevices verifies that starting with no enabled
 // devices succeeds rather than erroring: devices can be registered later
 // via the poller control API or WebUI config sync (see AddDevice and
-// docs/CONFIG_SYNC.md), so Start must accept an empty/fully-disabled
+// docs/startup-sync/engineering.md), so Start must accept an empty/fully-disabled
 // device list and simply wait for devices to be added.
 func TestPoller_Start_NoEnabledDevices(t *testing.T) {
 	cfg := getTestConfig(t)
@@ -338,21 +321,15 @@ func TestPoller_GetWorkerStatus_ReturnsDeviceDetails(t *testing.T) {
 
 	// Add a device with all fields populated
 	address := unreachableSNMPAddress(t)
-	testDevice := &config.Device{
-		Name:         "test-device-01",
-		Address:      address,
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 30,
-		Enabled:      true,
-		Profile:      "default",
-		Tags: map[string]string{
-			"site":     "datacenter-1",
-			"rack":     "A1",
-			"function": "core-router",
-		},
-		Modules: []string{"IF-MIB", "SNMPv2-MIB"},
+	testDevice := pollableDevice("test-device-01", address)
+	testDevice.PollInterval = 30
+	testDevice.Profile = "default"
+	testDevice.Tags = map[string]string{
+		"site":     "datacenter-1",
+		"rack":     "A1",
+		"function": "core-router",
 	}
+	testDevice.Modules = []string{"IF-MIB", "SNMPv2-MIB"}
 
 	// Add device to poller
 	err := poller.AddDevice(ctx, testDevice)
@@ -394,8 +371,8 @@ func TestPoller_GetWorkerStatus_ReturnsDeviceDetails(t *testing.T) {
 		t.Errorf("Expected Device.Address '%s', got '%s'", address, status.Device.Address)
 	}
 
-	if status.Device.SNMPVersion != "2c" {
-		t.Errorf("Expected Device.SNMPVersion '2c', got '%s'", status.Device.SNMPVersion)
+	if status.Device.SNMPVersion != testDevice.SNMPVersion {
+		t.Errorf("Expected Device.SNMPVersion '%s', got '%s'", testDevice.SNMPVersion, status.Device.SNMPVersion)
 	}
 
 	if status.Device.PollInterval != 30 {
@@ -440,27 +417,23 @@ func TestPoller_AddDevice_PreservesAllFields(t *testing.T) {
 	defer poller.Stop()
 	ctx := context.Background()
 
+	router := pollableDevice("router-01", unreachableSNMPAddress(t))
+	router.PollInterval = 60
+	router.Profile = "cisco"
+	router.Tags = map[string]string{
+		"type":     "router",
+		"location": "building-a",
+	}
+	router.Modules = []string{"CISCO-PROCESS-MIB"}
+
 	// Test cases with various device configurations
 	testCases := []struct {
 		name   string
 		device *config.Device
 	}{
 		{
-			name: "SNMPv2c device with all fields",
-			device: &config.Device{
-				Name:         "router-01",
-				Address:      unreachableSNMPAddress(t),
-				SNMPVersion:  "2c",
-				Community:    "private",
-				PollInterval: 60,
-				Enabled:      true,
-				Profile:      "cisco",
-				Tags: map[string]string{
-					"type":     "router",
-					"location": "building-a",
-				},
-				Modules: []string{"CISCO-PROCESS-MIB"},
-			},
+			name:   "device with all fields",
+			device: router,
 		},
 		{
 			name: "SNMPv3 device",
@@ -469,7 +442,7 @@ func TestPoller_AddDevice_PreservesAllFields(t *testing.T) {
 				Address:      unreachableSNMPAddress(t),
 				SNMPVersion:  "3",
 				Username:     "admin",
-				AuthProtocol: "SHA",
+				AuthProtocol: "SHA256",
 				AuthPassword: "authpass",
 				PrivProtocol: "AES",
 				PrivPassword: "privpass",
@@ -480,14 +453,8 @@ func TestPoller_AddDevice_PreservesAllFields(t *testing.T) {
 		},
 		{
 			name: "Device with zero poll interval (uses default)",
-			device: &config.Device{
-				Name:         "server-01",
-				Address:      unreachableSNMPAddress(t),
-				SNMPVersion:  "2c",
-				Community:    "public",
-				PollInterval: 0, // Should use default from config
-				Enabled:      true,
-			},
+			// PollInterval is left at zero, so the default from the configuration applies.
+			device: pollableDevice("server-01", unreachableSNMPAddress(t)),
 		},
 	}
 
@@ -531,11 +498,11 @@ func TestPoller_AddDevice_PreservesAllFields(t *testing.T) {
 	}
 }
 
-func TestPoller_GetPoolSize(t *testing.T) {
+func TestPoller_NewPoolIsEmpty(t *testing.T) {
 	cfg := getTestConfig(t)
 	poller := New(cfg, nil)
 
-	size := poller.GetPoolSize()
+	size := poller.pool.Size()
 	if size != 0 {
 		t.Errorf("Expected pool size 0, got %d", size)
 	}
@@ -551,13 +518,7 @@ func TestPoller_AddDevice_WhenStopped(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	device := &config.Device{
-		Name:        "new-device",
-		Address:     unreachableSNMPAddress(t),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+	device := pollableDevice("new-device", unreachableSNMPAddress(t))
 
 	err := poller.AddDevice(ctx, device)
 	if err == nil {
@@ -593,13 +554,7 @@ func TestPoller_AddDevice_Duplicate(t *testing.T) {
 	defer poller.Stop()
 	ctx := context.Background()
 
-	device := &config.Device{
-		Name:        "duplicate-device",
-		Address:     unreachableSNMPAddress(t),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+	device := pollableDevice("duplicate-device", unreachableSNMPAddress(t))
 
 	// Add device first time
 	err := poller.AddDevice(ctx, device)
@@ -632,13 +587,7 @@ func TestPoller_RemoveDevice_Success(t *testing.T) {
 	defer poller.Stop()
 	ctx := context.Background()
 
-	device := &config.Device{
-		Name:        "remove-test",
-		Address:     unreachableSNMPAddress(t),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+	device := pollableDevice("remove-test", unreachableSNMPAddress(t))
 
 	// Add device
 	err := poller.AddDevice(ctx, device)
@@ -665,16 +614,6 @@ func TestPoller_RemoveDevice_Success(t *testing.T) {
 	}
 }
 
-func TestPoller_HealthCheck_Empty(t *testing.T) {
-	cfg := getTestConfig(t)
-	poller := New(cfg, nil)
-
-	results := poller.HealthCheck()
-	if len(results) != 0 {
-		t.Errorf("Expected 0 health check results, got %d", len(results))
-	}
-}
-
 func TestPollResult(t *testing.T) {
 	result := &PollResult{
 		DeviceName: "test-device",
@@ -693,13 +632,8 @@ func TestPollResult(t *testing.T) {
 }
 
 func TestWorkerStatus(t *testing.T) {
-	testDevice := &config.Device{
-		Name:         "test-device",
-		Address:      "203.0.113.1",
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 60,
-	}
+	testDevice := pollableDevice("test-device", "203.0.113.1")
+	testDevice.PollInterval = 60
 
 	status := WorkerStatus{
 		DeviceName: "test-device",
@@ -766,7 +700,7 @@ func TestPoller_ConcurrentPolling(t *testing.T) {
 		}
 	}
 
-	if size := p.GetPoolSize(); size != len(names) {
+	if size := p.pool.Size(); size != len(names) {
 		t.Errorf("pool size = %d, want one client per device (%d)", size, len(names))
 	}
 
@@ -800,21 +734,8 @@ func TestPoller_ContextCancellation(t *testing.T) {
 
 	cancel()
 
-	// Let any poll that was already in flight finish before the counters are
-	// read, so a request that started before the cancellation is not mistaken
-	// for one that started after it.
-	time.Sleep(500 * time.Millisecond)
-	firstAfterCancel, secondAfterCancel := first.Requests(), second.Requests()
-
-	// Two poll intervals is long enough for a surviving worker to speak again.
-	time.Sleep(2500 * time.Millisecond)
-
-	if got := first.Requests(); got != firstAfterCancel {
-		t.Errorf("device1 sent %d more requests after its context was canceled", got-firstAfterCancel)
-	}
-	if got := second.Requests(); got != secondAfterCancel {
-		t.Errorf("device2 sent %d more requests after its context was canceled", got-secondAfterCancel)
-	}
+	// Once every worker has returned, nothing is left that could poll.
+	awaitWorkers(t, p, "a worker kept running after its context was canceled")
 
 	// Stop must still be safe, and must not block: its workers have already
 	// returned, so there is nothing left to wait for.
@@ -825,7 +746,7 @@ func TestPoller_ContextCancellation(t *testing.T) {
 		if err != nil {
 			t.Errorf("Stop after context cancellation: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(eventLimit):
 		t.Fatal("Stop blocked after the context was canceled: a worker never returned")
 	}
 }

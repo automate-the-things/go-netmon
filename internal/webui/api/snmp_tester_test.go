@@ -28,13 +28,39 @@ import (
 func silentAgent(t *testing.T) string {
 	t.Helper()
 
+	return listenAgent(t).LocalAddr().String()
+}
+
+// listenAgent binds the loopback UDP socket of a fake device.
+func listenAgent(t *testing.T) net.PacketConn {
+	t.Helper()
+
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("bind silent agent: %v", err)
+		t.Fatalf("bind agent: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
 
-	return conn.LocalAddr().String()
+// receivedRequests counts the datagrams waiting at a silent agent. It sends a marker of its own and reads up to it.
+func receivedRequests(t *testing.T, agent net.PacketConn) int {
+	t.Helper()
+
+	const marker = "end of requests"
+	if _, err := agent.WriteTo([]byte(marker), agent.LocalAddr()); err != nil {
+		t.Fatalf("send marker: %v", err)
+	}
+	buf := make([]byte, 2048)
+	for count := 0; ; count++ {
+		n, _, err := agent.ReadFrom(buf)
+		if err != nil {
+			t.Fatalf("read request: %v", err)
+		}
+		if string(buf[:n]) == marker {
+			return count
+		}
+	}
 }
 
 // newTestServer builds a Server backed by a temporary store.
@@ -56,12 +82,7 @@ func newTestServer(t testing.TB) *Server {
 func storeDevice(t *testing.T, s *Server, name, address string) int64 {
 	t.Helper()
 
-	device := &storage.Device{
-		Name:        name,
-		Address:     address,
-		SNMPVersion: "v2c",
-		Community:   "public",
-	}
+	device := pollableDevice(name, address)
 	if err := s.storage.CreateDevice(context.Background(), device); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
@@ -69,27 +90,22 @@ func storeDevice(t *testing.T, s *Server, name, address string) int64 {
 }
 
 // TestUnreachableDeviceAnswersWithinTheWriteTimeout is the regression for the
-// reported "EOF": the probe must finish, and the handler must answer, well
-// before the connection's write deadline expires.
+// reported "EOF": the probe must stop after its attempts and the handler must
+// answer. TestTimeoutBudgetOrdering keeps those attempts within the write
+// deadline, so no clock is read here: a loaded machine would fail it.
 func TestUnreachableDeviceAnswersWithinTheWriteTimeout(t *testing.T) {
 	t.Parallel()
 
 	s := newTestServer(t)
-	id := storeDevice(t, s, "bastion", silentAgent(t))
+	agent := listenAgent(t)
+	id := storeDevice(t, s, "bastion", agent.LocalAddr().String())
 
 	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+itoa(id)+"/test-snmp", http.NoBody)
 	rec := httptest.NewRecorder()
-
-	start := time.Now()
 	s.router.ServeHTTP(rec, req)
-	elapsed := time.Since(start)
 
-	if elapsed >= ServerWriteTimeout {
-		t.Fatalf("probe took %v, which exceeds ServerWriteTimeout (%v): the connection would be closed unanswered",
-			elapsed, ServerWriteTimeout)
-	}
-	if elapsed > SNMPProbeBudget+time.Second {
-		t.Errorf("probe took %v, which overruns SNMPProbeBudget (%v)", elapsed, SNMPProbeBudget)
+	if got := receivedRequests(t, agent); got < 1 || got > SNMPProbeAttempts {
+		t.Errorf("the device received %d requests, want 1 to %d", got, SNMPProbeAttempts)
 	}
 
 	if rec.Code != http.StatusGatewayTimeout {
@@ -282,27 +298,49 @@ func TestProbeHonoursCallerCancellation(t *testing.T) {
 	t.Parallel()
 
 	s := newTestServer(t)
+	agent := listenAgent(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		buf := make([]byte, 2048)
+		_, from, err := agent.ReadFrom(buf)
+		if err != nil {
+			return
+		}
 		cancel()
+		// Not an SNMP message: it ends the attempt that is waiting, and only the cancellation keeps the probe from the next one.
+		_, _ = agent.WriteTo([]byte("x"), from)
 	}()
 
-	start := time.Now()
-	resp := s.performSNMPTest(ctx, snmpProbe{
-		Device: "bastion", Address: silentAgent(t), SNMPVersion: "2c", Community: "public",
-	})
-	elapsed := time.Since(start)
+	resp := s.performSNMPTest(ctx, probeForDevice(pollableDevice("bastion", agent.LocalAddr().String())))
 
-	if elapsed >= SNMPProbeBudget {
-		t.Fatalf("probe ran %v after its caller gave up", elapsed)
-	}
 	if resp.Success {
 		t.Error("a canceled probe reported success")
 	}
 	if !resp.TimedOut {
 		t.Error("a canceled probe was not classified as a timeout")
+	}
+	if !strings.Contains(resp.Error, context.Canceled.Error()) {
+		t.Errorf("Error = %q, want the cancellation to have ended the probe", resp.Error)
+	}
+}
+
+// TestProbeCanceledBeforeItConnectsIsATimeout: a cancellation is classified the same whether it arrives before the connect or after it.
+func TestProbeCanceledBeforeItConnectsIsATimeout(t *testing.T) {
+	t.Parallel()
+
+	s := newTestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	resp := s.performSNMPTest(ctx, probeForDevice(pollableDevice("bastion", silentAgent(t))))
+
+	if !resp.TimedOut {
+		t.Errorf("a probe canceled before it connected was not classified as a timeout: %q", resp.Error)
+	}
+	if got := statusForProbe(resp); got != http.StatusGatewayTimeout {
+		t.Errorf("status = %d, want %d", got, http.StatusGatewayTimeout)
 	}
 }
 

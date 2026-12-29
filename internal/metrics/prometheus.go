@@ -3,10 +3,14 @@ package metrics
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -196,15 +200,17 @@ type PrometheusExporter struct {
 	bufferLock    sync.Mutex
 	maxBufferSize int
 
-	// queue holds batches waiting to be written, oldest first, and is drained
-	// by one sender goroutine. Everything about ordering depends on there
+	// queue holds telemetry batches, Flush barriers and at most one catalog,
+	// oldest first, and is drained by one sender goroutine. Everything about ordering depends on there
 	// being exactly one writer to the endpoint -- see sender.
 	queueMu sync.Mutex
 	queue   []*pending
 	queued  int
 	// inFlight is the size of the batch being written; it may over-report the backlog briefly, never under-report.
 	inFlight int
-	wake     chan struct{}
+	// catalogInFlight is set while the sender writes a catalog; queueMu guards it.
+	catalogInFlight bool
+	wake            chan struct{}
 
 	// maxSampleAge is how far behind the present a sample's own timestamp may
 	// be before it is dropped as unlandable rather than retried forever. It is
@@ -235,6 +241,9 @@ type PrometheusExporter struct {
 	// can run beside it.
 	sentMu   sync.Mutex
 	lastSent map[string]sentPoint
+	// catalogSent is lastSent for the catalog's series, kept apart so that a
+	// large catalog does not fill the bound telemetry is checked within.
+	catalogSent map[string]sentPoint
 
 	// published is the set of metric names this exporter has sent, which is
 	// what the catalog describes. It carries no device dimension, so it is
@@ -251,8 +260,8 @@ type PrometheusExporter struct {
 	wg       sync.WaitGroup
 	closed   atomic.Bool
 
-	// Health tracking in unix nanoseconds (0 = never): last Export with samples, last successful flush.
-	lastAppendUnixNano  atomic.Int64
+	// Health tracking in unix nanoseconds (0 = never): first Export with samples, last successful flush.
+	firstAppendUnixNano atomic.Int64
 	lastSuccessUnixNano atomic.Int64
 	consecutiveFailures atomic.Int64
 	stalled             atomic.Bool
@@ -316,6 +325,7 @@ func NewPrometheusExporter(remoteWriteURL string, batchSize int, flushInterval t
 		cancelSend:      cancelSend,
 		wake:            make(chan struct{}, 1),
 		lastSent:        make(map[string]sentPoint),
+		catalogSent:     make(map[string]sentPoint),
 		maxSampleAge:    sampleAgeHorizon(flushInterval),
 		now:             time.Now,
 	}
@@ -364,16 +374,14 @@ func (e *PrometheusExporter) Export(_ context.Context, samples []*Sample) error 
 		return &ClosedError{Samples: len(samples)}
 	}
 
-	e.lastAppendUnixNano.Store(time.Now().UnixNano())
+	e.firstAppendUnixNano.CompareAndSwap(0, time.Now().UnixNano())
 
-	// The buffer cap is enforced by Flush on retried batches, not on arriving samples.
+	// Nothing is dropped here: boundQueueLocked caps what is held, once a batch is queued.
 	e.buffer = append(e.buffer, samples...)
 
 	// Detach and queue under one hold of bufferLock so batches reach the sender in order.
 	if len(e.buffer) >= e.batchSize {
-		batch := e.buffer
-		e.buffer = nil
-		e.enqueue(&pending{samples: batch})
+		e.enqueue(e.detachLocked())
 	}
 	e.bufferLock.Unlock()
 
@@ -402,10 +410,8 @@ func (e *PrometheusExporter) Flush(ctx context.Context) error {
 	done := make(chan error, 1)
 	barrier := &pending{done: done}
 
-	if len(e.buffer) > 0 {
-		batch := e.buffer
-		e.buffer = nil
-		e.enqueueAll(&pending{samples: batch}, barrier)
+	if batch := e.detachLocked(); batch != nil {
+		e.enqueueAll(batch, barrier)
 	} else {
 		e.enqueueAll(barrier)
 	}
@@ -493,7 +499,7 @@ func (e *PrometheusExporter) post(ctx context.Context, writeRequest *prompb.Writ
 	return nil
 }
 
-// recordSuccessLocked updates health signals after a successful flush and logs recovery from a failure or stall.
+// recordSuccess updates health signals after a successful flush and logs recovery from a failure or stall.
 func (e *PrometheusExporter) recordSuccess(sampleCount int) {
 	now := time.Now()
 	e.lastSuccessUnixNano.Store(now.UnixNano())
@@ -508,24 +514,48 @@ func (e *PrometheusExporter) recordSuccess(sampleCount int) {
 	e.counts.exports.WithLabelValues(exportSuccess).Inc()
 
 	if failures > 0 || wasStalled {
-		log.Printf("[metrics] flush recovered: successfully flushed %d samples to %s after %d consecutive failure(s)",
-			sampleCount, e.remoteWriteURL, failures)
+		slog.Info("Metrics flush recovered",
+			"samples", sampleCount, "url", redactedURL(e.remoteWriteURL), "failures", failures)
 		return
 	}
 
-	log.Printf("[metrics] flushed %d samples to %s", sampleCount, e.remoteWriteURL)
+	slog.Debug("Flushed metrics", "samples", sampleCount, "url", redactedURL(e.remoteWriteURL))
 }
 
-// recordFailureLocked updates health signals after a failed flush and logs it; the buffer is kept for retry.
-func (e *PrometheusExporter) recordFailure(sampleCount int, cause error) error {
+// recordFailure updates health signals after a failed flush and logs it; the caller decides whether the batch is retried.
+func (e *PrometheusExporter) recordFailure(sampleCount int, cause error) {
 	failures := e.consecutiveFailures.Add(1)
 	exportConsecutiveFailures.Set(float64(failures))
 	e.counts.exports.WithLabelValues(exportError).Inc()
 
-	log.Printf("[metrics] ERROR: flush failed (%d consecutive failure(s), %d samples buffered for retry): %v",
-		failures, sampleCount, cause)
+	slog.Warn("Metrics flush failed", "failures", failures, "samples", sampleCount, "error", loggedError(cause))
+}
 
-	return cause
+// redactedURL is raw as a log line shows it: without a password.
+func redactedURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(invalid URL)"
+	}
+	return u.Redacted()
+}
+
+// loggedError is the text of a write error as a log line shows it: without the
+// endpoint's response body and without a password in the URL.
+func loggedError(err error) string {
+	var refused *RemoteWriteError
+	if errors.As(err, &refused) {
+		return fmt.Sprintf("metrics: remote write to %s failed with status %d", redactedURL(refused.URL), refused.StatusCode)
+	}
+	var unsent *SendError
+	if errors.As(err, &unsent) {
+		return (&SendError{URL: redactedURL(unsent.URL), Cause: unsent.Cause}).Error()
+	}
+	var invalid *RequestError
+	if errors.As(err, &invalid) {
+		return "metrics: failed to create remote write request to " + redactedURL(invalid.URL)
+	}
+	return err.Error()
 }
 
 // counters are the counters one exporter increments; tests may hold their own set.
@@ -548,15 +578,13 @@ func sharedCounters() *counters {
 
 // samplesToTimeSeries converts samples to Prometheus TimeSeries
 func (e *PrometheusExporter) samplesToTimeSeries(samples []*Sample) []prompb.TimeSeries {
-	// Group samples by metric name and label set
-	type key struct {
-		name   string
-		labels string // serialized labels for uniqueness
-	}
-
-	grouped := make(map[key]*prompb.TimeSeries)
+	// Group samples by series
+	grouped := make(map[string]*prompb.TimeSeries)
 
 	for _, sample := range samples {
+		// Lexicographical order is required by the Prometheus remote write spec.
+		labelNames := sortedLabelNames(sample)
+
 		// Create label set with __name__ first
 		labels := make([]prompb.Label, 0, len(sample.Labels)+1)
 		labels = append(labels, prompb.Label{
@@ -564,29 +592,21 @@ func (e *PrometheusExporter) samplesToTimeSeries(samples []*Sample) []prompb.Tim
 			Value: sample.Name,
 		})
 
-		// Sort label names to ensure lexicographical order (required by Prometheus remote write spec)
-		labelNames := make([]string, 0, len(sample.Labels))
-		for k := range sample.Labels {
-			labelNames = append(labelNames, k)
-		}
-		sort.Strings(labelNames)
-
 		for _, k := range labelNames {
 			labels = append(labels, prompb.Label{
 				Name:  k,
 				Value: sample.Labels[k],
 			})
 		}
-		labelKey := seriesKey(sample)
 
 		// Create or get TimeSeries
-		k := key{name: sample.Name, labels: labelKey}
-		ts, exists := grouped[k]
+		key := seriesKeyOf(sample, labelNames)
+		ts, exists := grouped[key]
 		if !exists {
 			ts = &prompb.TimeSeries{
 				Labels: labels,
 			}
-			grouped[k] = ts
+			grouped[key] = ts
 		}
 
 		// Add sample
@@ -619,12 +639,21 @@ func sameValue(a, b float64) bool {
 
 // seriesKey identifies a series by name and labels, length-prefixed because label values are device-supplied.
 func seriesKey(sample *Sample) string {
+	return seriesKeyOf(sample, sortedLabelNames(sample))
+}
+
+// sortedLabelNames returns the names of a sample's labels in ascending order.
+func sortedLabelNames(sample *Sample) []string {
 	names := make([]string, 0, len(sample.Labels))
 	for name := range sample.Labels {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	return names
+}
 
+// seriesKeyOf is seriesKey for a caller that already holds the sample's sorted label names.
+func seriesKeyOf(sample *Sample, names []string) string {
 	var key strings.Builder
 	key.WriteString(strconv.Itoa(len(sample.Name)))
 	key.WriteByte(':')
@@ -684,16 +713,17 @@ func (e *PrometheusExporter) backgroundFlusher() {
 	}
 }
 
-// checkStall logs a repeating warning while samples arrive but no flush has succeeded within stallThreshold.
+// checkStall logs a repeating warning when no flush has succeeded within stallThreshold,
+// measured from the last success, or from the first sample until there is one.
 func (e *PrometheusExporter) checkStall() {
-	lastAppend := e.lastAppendUnixNano.Load()
-	if lastAppend == 0 {
+	firstAppend := e.firstAppendUnixNano.Load()
+	if firstAppend == 0 {
 		// Nothing has ever been submitted for export; nothing to stall.
 		return
 	}
 
 	lastSuccess := e.lastSuccessUnixNano.Load()
-	since := time.Since(time.Unix(0, lastAppend))
+	since := time.Since(time.Unix(0, firstAppend))
 	if lastSuccess != 0 {
 		since = time.Since(time.Unix(0, lastSuccess))
 	}
@@ -711,8 +741,9 @@ func (e *PrometheusExporter) checkStall() {
 	bufferedNow := len(e.buffer)
 	e.bufferLock.Unlock()
 
-	log.Printf("[metrics] ERROR: metrics export appears STALLED -- no successful flush to %s in %s (buffered samples: %d, consecutive failures: %d). Samples are still being submitted for export; investigate the exporter and remote-write endpoint.",
-		e.remoteWriteURL, since.Round(time.Second), bufferedNow, e.consecutiveFailures.Load())
+	slog.Error("Metrics export appears STALLED: samples are submitted but no flush succeeds",
+		"url", redactedURL(e.remoteWriteURL), "since", since.Round(time.Second),
+		"buffered", bufferedNow, "failures", e.consecutiveFailures.Load())
 }
 
 // Close closes the exporter and releases resources
@@ -745,8 +776,8 @@ func (e *PrometheusExporter) Close() error {
 	select {
 	case <-stopped:
 	case <-time.After(shutdownBudget):
-		log.Printf("[metrics] shutdown budget of %s expired with a remote write to %s still in flight; canceling it",
-			shutdownBudget, e.remoteWriteURL)
+		slog.Warn("Shutdown budget expired with a remote write in flight; canceling it",
+			"budget", shutdownBudget, "url", redactedURL(e.remoteWriteURL))
 		e.cancelSend()
 		<-stopped
 	}
@@ -760,18 +791,8 @@ func (e *PrometheusExporter) Close() error {
 	return nil
 }
 
-// LastSuccessfulFlush returns the time of the most recent successful flush
-// to the remote write endpoint, and false if no flush has ever succeeded.
-func (e *PrometheusExporter) LastSuccessfulFlush() (time.Time, bool) {
-	nanos := e.lastSuccessUnixNano.Load()
-	if nanos == 0 {
-		return time.Time{}, false
-	}
-	return time.Unix(0, nanos), true
-}
-
 // BufferedSamples returns the number of samples currently buffered and
-// awaiting flush.
+// awaiting flush. Only tests call it, some of them from other packages.
 // Both halves are counted: samples still accumulating towards a batch, and
 // batches already handed to the sender and awaiting a write. A caller asking
 // how much is undelivered means both, and counting only the first would report
@@ -797,12 +818,6 @@ func (e *PrometheusExporter) backlog() int {
 // publishBacklog is the only writer of gonetmon_export_buffered_samples.
 func (e *PrometheusExporter) publishBacklog() {
 	exportBufferedSamples.Set(float64(e.backlog()))
-}
-
-// Stalled reports whether the exporter has received samples but has not
-// completed a successful flush within its stall threshold.
-func (e *PrometheusExporter) Stalled() bool {
-	return e.stalled.Load()
 }
 
 // GetOIDLearner returns the OID learner for accessing learned table information
@@ -832,16 +847,41 @@ func (e *PrometheusExporter) ForgetDevice(deviceName string) {
 
 // SendCatalog delivers the metric catalog without touching the sample buffer.
 //
-// The catalog never shares a batch with device telemetry, so a rejected catalog
-// write can never delay or discard measurements, and it stays out of the
-// buffer's size accounting.
+// The sender writes it in its turn, in requests of its own, so it never shares
+// a request with device telemetry and a refused catalog discards no
+// measurements. It stays out of the buffer's size accounting.
 //
-// Delivery is synchronous and the error is the delivery's: the caller learns
-// whether Prometheus took it, not whether it was queued. Chunks are sent in
+// Delivery is synchronous and the error is the delivery's: nil means the
+// endpoint took every row, not that they were queued. Requests are sent in
 // order and the first failure stops the rest, because a half-written catalog
-// is worse than one that is a refresh behind. send bounds each request by
-// series count and encoded size.
+// is worse than one that is a refresh behind. Nothing is retried. One catalog
+// is accepted at a time; a second is refused with CatalogBusyError.
 func (e *PrometheusExporter) SendCatalog(ctx context.Context, samples []*Sample) error {
-	_, err := e.send(ctx, samples)
-	return err
+	if len(samples) == 0 {
+		return nil
+	}
+
+	// Copied, because the sender can still be reading it after ctx ends this call.
+	done := make(chan error, 1)
+	entry := &pending{catalog: slices.Clone(samples), done: done}
+
+	// Checked and queued under bufferLock, which Close uses as a barrier.
+	e.bufferLock.Lock()
+	if e.closed.Load() {
+		e.bufferLock.Unlock()
+		return &ClosedError{Samples: len(samples)}
+	}
+	err := e.enqueueCatalog(entry)
+	e.bufferLock.Unlock()
+	if err != nil {
+		return err
+	}
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		e.abandon(entry)
+		return ctx.Err()
+	}
 }

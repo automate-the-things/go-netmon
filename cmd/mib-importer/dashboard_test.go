@@ -1,11 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-netmon/internal/grafana/template"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 )
@@ -273,6 +277,141 @@ func TestDashboardGenerateAll(t *testing.T) {
 	}
 }
 
+// seedStore creates a store of modules with one pollable scalar each, and returns its path.
+func seedStore(t *testing.T, modules ...string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "storage")
+	store, err := storage.New(path)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	for i, name := range modules {
+		if err := store.StoreModule(&mib.ModuleInfo{Name: name, OIDCount: 1}); err != nil {
+			t.Fatalf("store module %s: %v", name, err)
+		}
+		if err := store.StoreOID(&mib.OIDMetadata{
+			OID: fmt.Sprintf("1.3.6.1.4.1.%d", i+1), Name: fmt.Sprintf("object%d", i+1), Module: name,
+			Type: "Integer32", Access: "read-only", Status: "current", IsScalar: true, Pollable: true,
+		}); err != nil {
+			t.Fatalf("store the object of %s: %v", name, err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close the store: %v", err)
+	}
+	return path
+}
+
+// TestDashboardGenerateAll_WriteFailure checks the command fails when a dashboard cannot be written.
+func TestDashboardGenerateAll_WriteFailure(t *testing.T) {
+	err := dashboardGenerateAll([]string{
+		"--storage-path", seedStore(t, "A-MIB", "B-MIB"),
+		"--output-dir", filepath.Join(notADirectory(t), "dashboards"),
+	})
+	if err == nil {
+		t.Fatal("dashboardGenerateAll() = nil, want an error: no dashboard could be written")
+	}
+	if want := "failed to write 2 of 2 dashboards"; err.Error() != want {
+		t.Errorf("dashboardGenerateAll() error = %q, want %q", err, want)
+	}
+}
+
+// TestDashboardGenerateAll_ModuleFailure checks a module that fails makes the
+// command fail, one with nothing to show does not, and the rest are written.
+func TestDashboardGenerateAll_ModuleFailure(t *testing.T) {
+	tests := []struct {
+		name    string
+		modules []string
+		wantErr string
+	}{
+		{"nothing to show", []string{"A-MIB"}, ""},
+		// A record without a name fails the dashboard's own validation.
+		{"failed module", []string{"A-MIB", ""}, "failed to generate 1 dashboards"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := seedStore(t, tt.modules...)
+			store, err := storage.New(path)
+			if err != nil {
+				t.Fatalf("open the store: %v", err)
+			}
+			if err := store.StoreModule(&mib.ModuleInfo{Name: "EMPTY-MIB"}); err != nil {
+				t.Fatalf("store the empty module: %v", err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatalf("close the store: %v", err)
+			}
+
+			outputDir := t.TempDir()
+			got := ""
+			if err := dashboardGenerateAll([]string{"--storage-path", path, "--output-dir", outputDir}); err != nil {
+				got = err.Error()
+			}
+			if got != tt.wantErr {
+				t.Errorf("dashboardGenerateAll() error = %q, want %q", got, tt.wantErr)
+			}
+			if _, err := os.Stat(filepath.Join(outputDir, "A-MIB.json")); err != nil {
+				t.Errorf("the dashboard that worked was not written: %v", err)
+			}
+		})
+	}
+}
+
+// TestDashboardGenerateAll_Index checks the index lists the dashboards that
+// were written or already exist, and no other.
+func TestDashboardGenerateAll_Index(t *testing.T) {
+	tests := []struct {
+		name    string
+		seed    func(path string) error
+		args    []string
+		wantErr bool
+		want    []string
+	}{
+		{
+			name:    "a file that cannot be written",
+			seed:    func(path string) error { return os.Mkdir(path, 0o755) },
+			args:    []string{"--overwrite"},
+			wantErr: true,
+			want:    []string{"a-mib"},
+		},
+		{
+			name: "a file that already exists",
+			seed: func(path string) error { return os.WriteFile(path, []byte("{}"), 0o600) },
+			want: []string{"a-mib", "b-mib"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outputDir := t.TempDir()
+			if err := tt.seed(filepath.Join(outputDir, "B-MIB.json")); err != nil {
+				t.Fatalf("seed the output directory: %v", err)
+			}
+
+			args := append([]string{
+				"--storage-path", seedStore(t, "A-MIB", "B-MIB"), "--output-dir", outputDir,
+			}, tt.args...)
+			if err := dashboardGenerateAll(args); (err != nil) != tt.wantErr {
+				t.Errorf("dashboardGenerateAll() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			index, err := template.NewWriter(outputDir).LoadIndex()
+			if err != nil {
+				t.Fatalf("load the index: %v", err)
+			}
+			got := make([]string, 0, len(index.Dashboards))
+			for _, entry := range index.Dashboards {
+				got = append(got, entry.UID)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("the index lists %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestDashboardList(t *testing.T) {
 	// Create temporary storage
 	tmpDir := t.TempDir()
@@ -427,8 +566,39 @@ func TestDashboardClean(t *testing.T) {
 }
 
 func TestPrintDashboardUsage(t *testing.T) {
-	// Should not panic
+	out, err := os.Create(filepath.Join(t.TempDir(), "output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+
+	saved := os.Stdout
+	t.Cleanup(func() { os.Stdout = saved })
+	os.Stdout = out
 	printDashboardUsage()
+	os.Stdout = saved
+
+	help, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Every command that queries Prometheus names the flag; clean does not take it.
+	for heading, takesFlag := range map[string]bool{
+		"Generate Options:": true,
+		"List Options:":     true,
+		"Clean Options:":    false,
+	} {
+		_, rest, found := strings.Cut(string(help), heading+"\n")
+		if !found {
+			t.Errorf("the help text has no section %q", heading)
+			continue
+		}
+		section, _, _ := strings.Cut(rest, "\n\n")
+		if got := strings.Contains(section, "--"+prometheusFlag+" "); got != takesFlag {
+			t.Errorf("%q names --%s: %v, want %v\n%s", heading, prometheusFlag, got, takesFlag, section)
+		}
+	}
 }
 
 // notADirectory returns the path of a regular file, for use where a test needs

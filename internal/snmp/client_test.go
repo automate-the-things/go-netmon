@@ -1,6 +1,7 @@
 package snmp
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -8,45 +9,6 @@ import (
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
 )
-
-func TestNewClient_ValidSNMPv2c(t *testing.T) {
-	device := &config.Device{
-		Name:        "test-device",
-		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
-
-	client, err := NewClient(device, 10*time.Second, 3)
-	if err != nil {
-		t.Fatalf("Expected no error, got: %v", err)
-	}
-
-	if client == nil {
-		t.Fatal("Expected client to be created")
-	}
-
-	if client.device == device || client.device.Name != device.Name {
-		t.Error("Client should keep its own copy of the input device")
-	}
-
-	if client.conn.Version != gosnmp.Version2c {
-		t.Errorf("Expected Version2c, got %v", client.conn.Version)
-	}
-
-	// The community is sealed: it is on neither the connection nor the
-	// client's device between requests, and the caller's device is untouched.
-	if client.conn.Community != "" || client.device.Community != "" {
-		t.Error("community held in the clear by the client")
-	}
-	if !client.creds.hasCommunity() {
-		t.Error("community was not sealed")
-	}
-	if device.Community != "public" {
-		t.Errorf("caller's device was modified: community %q", device.Community)
-	}
-}
 
 func TestNewClient_ValidSNMPv3(t *testing.T) {
 	device := &config.Device{
@@ -93,9 +55,11 @@ func TestNewClient_ValidSNMPv3(t *testing.T) {
 }
 
 func TestNewClient_NilDevice(t *testing.T) {
-	_, err := NewClient(nil, 10*time.Second, 3)
-	if err == nil {
-		t.Error("Expected error for nil device")
+	if _, err := NewClient(nil, 10*time.Second, 3); !errors.Is(err, ErrNilDevice) {
+		t.Errorf("NewClient(nil) = %v, want ErrNilDevice", err)
+	}
+	if _, err := NewClientWithCredentials(nil, nil, 10*time.Second, 3); !errors.Is(err, ErrNilDevice) {
+		t.Errorf("NewClientWithCredentials(nil) = %v, want ErrNilDevice", err)
 	}
 }
 
@@ -163,37 +127,25 @@ func TestNewClient_UnsupportedPrivProtocol(t *testing.T) {
 	}
 }
 
-func TestClient_GetDevice(t *testing.T) {
-	device := &config.Device{
-		Name:        "test-device",
-		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+func TestNewClient_DeviceRecordHasNoCredential(t *testing.T) {
+	device := pollableDevice("test-device", "203.0.113.1")
 
 	client, err := NewClient(device, 10*time.Second, 3)
 	if err != nil {
 		t.Fatalf("Failed to create client: %v", err)
 	}
 
-	got := client.GetDevice()
+	got := client.device
 	if got.Name != device.Name || got.Address != device.Address || got.SNMPVersion != device.SNMPVersion {
-		t.Errorf("GetDevice() returned wrong device: %+v", got)
+		t.Errorf("the client records the wrong device: %+v", got)
 	}
-	if got.Community != "" {
-		t.Error("GetDevice() exposes the community")
+	if got.Community != "" || got.AuthPassword != "" || got.PrivPassword != "" {
+		t.Error("the client's device record holds a credential")
 	}
 }
 
 func TestClient_IsConnected(t *testing.T) {
-	device := &config.Device{
-		Name:        "test-device",
-		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-	}
+	device := pollableDevice("test-device", "203.0.113.1")
 
 	client, err := NewClient(device, 10*time.Second, 3)
 	if err != nil {

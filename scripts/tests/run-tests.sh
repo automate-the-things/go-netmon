@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: run-tests.sh [test-name-substring] -- tests backup.sh and restore.sh against a stub Docker CLI in $TMPDIR.
+# Usage: run-tests.sh [test-name-substring] -- tests backup.sh, restore.sh and verify-stack.sh against stub Docker and curl commands in $TMPDIR.
 
 set -euo pipefail
 
@@ -8,6 +8,7 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 BACKUP="$SCRIPTS_DIR/backup.sh"
 RESTORE="$SCRIPTS_DIR/restore.sh"
+VERIFY_STACK="$SCRIPTS_DIR/verify-stack.sh"
 LINT_PIPES="$SCRIPTS_DIR/lint-early-exit-pipes.sh"
 FAKE_DOCKER="$SCRIPT_DIR/fake-docker"
 
@@ -234,7 +235,231 @@ make_backup() {
     "$BACKUP" --name "$1" "${@:2}" >/dev/null 2>&1
 }
 
+# use_fake_curl puts a curl stub first on PATH, for one test. It answers a URL
+# from the file "$FAKE_CURL_ROOT/<url path>.json" with status 200, or the one
+# "answer" was given. A path with no file answers 500. Like curl, it fails on an
+# HTTP error only with -f, and prints the status for -w '\n%{http_code}'.
+use_fake_curl() {
+    export FAKE_CURL_ROOT="$TEST_TMP/curl"
+    mkdir -p "$TEST_TMP/bin" "$FAKE_CURL_ROOT"
+    cat >"$TEST_TMP/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+path="" fail_on_error=0 write_out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+    http://*) path="${1#http://*/}" ;;
+    -w)
+        [ "$2" = '\n%{http_code}' ] || {
+            printf 'fake curl: unknown -w format: %s\n' "$2" >&2
+            exit 2
+        }
+        write_out=1
+        shift
+        ;;
+    --*) ;;
+    -*f*) fail_on_error=1 ;;
+    esac
+    shift
+done
+[ -n "$path" ] || {
+    printf 'fake curl: no URL given\n' >&2
+    exit 2
+}
+printf '%s\n' "$path" >>"$FAKE_CURL_ROOT/log"
+file="$FAKE_CURL_ROOT/$path.json" status=500
+[ -f "$file" ] && status="$(cat "$file.status")"
+rc=0
+if [ "$status" -ge 400 ] && [ "$fail_on_error" -eq 1 ]; then
+    printf 'curl: (22) The requested URL returned error: %s\n' "$status" >&2
+    rc=22
+elif [ -f "$file" ]; then
+    cat "$file"
+fi
+[ -z "$write_out" ] || printf '\n%s' "$status"
+exit "$rc"
+EOF
+    chmod +x "$TEST_TMP/bin/curl"
+    export PATH="$TEST_TMP/bin:$PATH"
+}
+
+# answer URL_PATH BODY [STATUS] sets what the curl stub returns for one path.
+answer() {
+    local file="${FAKE_CURL_ROOT:?}/$1.json"
+    mkdir -p "$(dirname "$file")"
+    printf '%s' "$2" >"$file"
+    printf '%s' "${3:-200}" >"$file.status"
+}
+
+# serve_stack makes the curl stub answer as a stack with one device, one
+# profile and one directly assigned MIB.
+serve_stack() {
+    use_fake_curl
+    export NETMON_PROM_URL="http://127.0.0.1:2"
+    answer api/devices '{"devices":[{"id":1,"name":"r1","address":"192.0.2.1","snmp_version":"2c","port":161,"effective_poll_interval":30}]}'
+    answer api/profiles '{"profiles":[{"id":5,"name":"core"}]}'
+    answer api/mibs '{"mibs":[{"id":7,"name":"IF-MIB"}]}'
+    answer api/poller/config '{}'
+    answer api/devices/1/mibs '{"all_mibs":[{"id":7}],"direct_mibs":[{"id":7}]}'
+    answer api/devices/1/profiles '{"profiles":[{"name":"core"}]}'
+    answer api/devices/1/mibs/7/assignment '{"enabled":true}'
+    answer api/profiles/5/mibs '{"mibs":[{"id":7}]}'
+    answer api/profiles/5/mibs/7/assignment '{"enabled":true}'
+    answer api/v1/label/__name__/values '{"data":["up"]}'
+    answer api/v1/status/tsdb '{"data":{"headStats":{"numSeries":1}}}'
+    answer api/v1/query_range '{"data":{"result":[{"values":[[1700000000,"1"]]}]}}'
+    answer api/v1/query '{"data":{"result":[{"value":[1700000000,"10"]}]}}'
+}
+
+# write_capture FILE CAPTURED_AT_UNIX OLDEST_UNIX writes a stack capture.
+write_capture() {
+    jq -n --argjson at "$2" --argjson oldest "$3" \
+        '{captured_at: ($at | todate),
+          config: {devices: [], profiles: [], mib_count: 0, mib_names: [], device_state: []},
+          metrics: {distinct_metric_names: 1, head_series: 1,
+                    oldest_up_sample_unix: $oldest, up_samples_in_window: 1}}' >"$1"
+}
+
+# --- tests: verify-stack --------------------------------------------------
+
+test_verify_stack_capture_matches_itself() {
+    serve_stack
+    local out
+    out="$("$VERIFY_STACK" capture "$TEST_TMP/a.json" 2>&1)" || fail "capture failed: $out" || return 1
+    assert_eq "assignment captured" \
+        "$(jq -c '.config.device_state[0]' "$TEST_TMP/a.json")" \
+        '{"name":"r1","address":"192.0.2.1","poll_interval":30,"all_mib_ids":[7],"direct_mib_ids":[7],"profiles":["core"],"direct_assignments":[{"mib_id":7,"assignment":{"enabled":true}}]}' || return 1
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/a.json" "$TEST_TMP/a.json" 2>&1)" ||
+        fail "a capture did not match itself: $out"
+}
+
+test_verify_stack_failed_capture_keeps_the_existing_file() {
+    serve_stack
+    rm -- "${FAKE_CURL_ROOT:?}/api/v1/label/__name__/values.json"
+    printf 'earlier capture\n' >"$TEST_TMP/before.json"
+    expect_failure "capture without Prometheus" "$VERIFY_STACK" capture "$TEST_TMP/before.json" || return 1
+    assert_contains "reason" "$OUT" "cannot reach Prometheus" || return 1
+    assert_eq "earlier capture kept" "$(cat "$TEST_TMP/before.json")" "earlier capture" || return 1
+
+    expect_failure "capture to a new file" "$VERIFY_STACK" capture "$TEST_TMP/new/after.json" || return 1
+    assert_eq "no partial file left" "$(find "$TEST_TMP/new" -type f; find "$TEST_TMP" -maxdepth 1 -name 'before.json?*')" ""
+}
+
+test_verify_stack_compare_rejects_an_incomplete_capture() {
+    local bad="$TEST_TMP/bad.json" good="$TEST_TMP/good.json" body
+    write_capture "$good" 1700000000 1699990000
+    assert_ok "control: a complete capture" "$VERIFY_STACK" compare "$good" "$good" || return 1
+    for body in '' '{}' '{"config":{}}' '{"metrics":{}}' 'not json'; do
+        printf '%s' "$body" >"$bad"
+        expect_failure "both captures hold '$body'" "$VERIFY_STACK" compare "$bad" "$bad" || return 1
+        assert_contains "reason" "$OUT" "not a complete capture" || return 1
+        expect_failure "the later capture holds '$body'" "$VERIFY_STACK" compare "$good" "$bad" || return 1
+        assert_contains "reason" "$OUT" "not a complete capture" || return 1
+    done
+}
+
+test_verify_stack_capture_fails_when_a_device_request_fails() {
+    local path
+    for path in api/devices/1/mibs api/devices/1/profiles api/devices/1/mibs/7/assignment; do
+        serve_stack
+        rm -- "${FAKE_CURL_ROOT:?}/${path:?}.json"
+        expect_failure "capture without $path" "$VERIFY_STACK" capture "$TEST_TMP/a.json" || return 1
+        assert_contains "reason" "$OUT" "of device 1" || return 1
+        assert_no_file "no capture written" "$TEST_TMP/a.json" || return 1
+    done
+}
+
+test_verify_stack_compare_allows_for_the_moving_window() {
+    local window=$((30 * 86400)) at=1700000000 out
+    local later=$((at + 7200))
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - window))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((later - window))"
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after.json" 2>&1)" ||
+        fail "history that fills the window was reported lost: $out" || return 1
+    assert_contains "verdict" "$out" "PRESERVED" || return 1
+
+    # History that starts inside both windows gets no allowance for the elapsed time.
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - 86400))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((at - 86400 + 7200))"
+    expect_failure "lost history" "$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after.json" || return 1
+    assert_contains "verdict" "$OUT" "LOST" || return 1
+
+    # The window recorded in the capture decides, not the one set at compare time.
+    write_capture "$TEST_TMP/before.json" "$at" "$((at - 86400))"
+    write_capture "$TEST_TMP/after.json" "$later" "$((later - 86400))"
+    jq --argjson w "$((later - 86400))" '.metrics.window_start_unix = $w' "$TEST_TMP/after.json" >"$TEST_TMP/after1d.json"
+    out="$("$VERIFY_STACK" compare "$TEST_TMP/before.json" "$TEST_TMP/after1d.json" 2>&1)" ||
+        fail "the recorded window was not used: $out"
+}
+
+test_verify_stack_capture_records_its_window_start() {
+    serve_stack
+    local out
+    out="$(NETMON_HISTORY_LOOKBACK_DAYS=2 "$VERIFY_STACK" capture "$TEST_TMP/a.json" 2>&1)" || fail "capture failed: $out" || return 1
+    assert_eq "window start is 2 days before the capture" \
+        "$(jq '(.captured_at | fromdate) - .metrics.window_start_unix | . >= 172800 and . < 172860' "$TEST_TMP/a.json")" "true"
+}
+
 # --- tests: backup --------------------------------------------------------
+
+test_backup_exports_logical_records() {
+    serve_stack
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1"
+    assert_eq "logical" "$(jq -c .logical "$dir/manifest.json")" \
+        '{"status":"ok","counts":{"devices":1,"profiles":1,"mibs":1}}' || return 1
+    assert_eq "device assignments" "$(jq -c '.[0].direct_assignments' "$dir/logical/device-mibs.json")" \
+        '[{"mib_id":7,"assignment":{"enabled":true}}]' || return 1
+    assert_eq "profile assignments" "$(jq -c '.[0].assignments' "$dir/logical/profile-mibs.json")" \
+        '[{"mib_id":7,"assignment":{"enabled":true}}]'
+}
+
+test_backup_completes_when_the_web_ui_answer_is_unusable() {
+    serve_stack
+    local n=0 path body dir
+    for path in api/devices api/profiles api/mibs api/poller/config; do
+        for body in '' '[]' 'not json'; do
+            [ "$path$body" = 'api/poller/config[]' ] && continue
+            n=$((n + 1))
+            serve_stack
+            answer "$path" "$body"
+            make_backup "b$n" || fail "backup stopped when $path answered '$body'" || return 1
+            dir="$NETMON_REPO_ROOT/backups/b$n"
+            assert_eq "logical when $path answered '$body'" "$(jq -c .logical "$dir/manifest.json")" \
+                '{"status":"unavailable","counts":{}}' || return 1
+            assert_file "checksums" "$dir/checksums.sha256" || return 1
+        done
+    done
+}
+
+test_backup_logical_export_fails_when_a_record_cannot_be_read() {
+    local n=0 path status dir
+    for path in api/devices/1/mibs/7/assignment api/profiles/5/mibs/7/assignment api/devices/1/profiles; do
+        for status in 500 200; do
+            n=$((n + 1))
+            serve_stack
+            answer "$path" '' "$status"
+            make_backup "b$n" || fail "backup stopped when $path answered $status without a body" || return 1
+            dir="$NETMON_REPO_ROOT/backups/b$n"
+            assert_eq "logical when $path answered $status without a body" \
+                "$(jq -c .logical "$dir/manifest.json")" '{"status":"unavailable","counts":{}}' || return 1
+            assert_file "checksums" "$dir/checksums.sha256" || return 1
+        done
+    done
+}
+
+test_backup_records_a_missing_assignment_as_null() {
+    serve_stack
+    answer api/devices/1/mibs/7/assignment 'storage: MIB 7 is not assigned to device 1' 404
+    answer api/profiles/5/mibs/7/assignment 'storage: MIB 7 is not assigned to profile 5' 404
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1"
+    assert_eq "logical status" "$(jq -r .logical.status "$dir/manifest.json")" "ok" || return 1
+    assert_eq "device assignments" "$(jq -c '.[0].direct_assignments' "$dir/logical/device-mibs.json")" \
+        '[{"mib_id":7,"assignment":null}]' || return 1
+    assert_eq "profile assignments" "$(jq -c '.[0].assignments' "$dir/logical/profile-mibs.json")" \
+        '[{"mib_id":7,"assignment":null}]'
+}
 
 test_backup_creates_verifiable_archive() {
     make_backup b1 || fail "backup failed" || return 1
@@ -276,6 +501,123 @@ test_backup_restarts_the_stack_afterwards() {
 test_backup_keep_stopped_leaves_stack_down() {
     make_backup b1 --keep-stopped || fail "backup failed" || return 1
     assert_eq "stack left stopped" "$(tr -d '\n' <"$FAKE_DOCKER_ROOT/running")" "" || return 1
+}
+
+# fail_compression STATUS makes every "gzip -6" fail, so an archive cannot be written.
+fail_compression() {
+    local real
+    real="$(command -v gzip)"
+    mkdir -p "$FAKE_DOCKER_ROOT/bin"
+    # shellcheck disable=SC2016  # expanded by the written script
+    printf '#!/bin/sh\n[ "$1" = -6 ] && exit %s\nexec %s "$@"\n' "$1" "$real" >"$FAKE_DOCKER_ROOT/bin/gzip"
+    chmod +x "$FAKE_DOCKER_ROOT/bin/gzip"
+}
+
+test_backup_fails_when_services_stay_down() {
+    local dir="$NETMON_REPO_ROOT/backups/b1" first down status=0 out
+    first="$(head -n 1 "$FAKE_DOCKER_ROOT/running")"
+    down="$(tail -n +2 "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')"
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    out="$("$BACKUP" --name b1 2>&1)" || status=$?
+    assert_eq "exit status" "$status" "3" || return 1
+    assert_eq "one service came back" "$(cat "$FAKE_DOCKER_ROOT/running")" "$first" || return 1
+    assert_contains "says the backup is complete and where" "$out" "the backup is complete: $dir" || return 1
+    assert_contains "names the services that are down" "$out" "services not running: ${down% }" || return 1
+    assert_file "manifest" "$dir/manifest.json" || return 1
+    (cd "$dir" && sha256sum --quiet -c checksums.sha256) || fail "checksums.sha256 does not verify"
+}
+
+test_backup_failure_keeps_its_status_when_services_stay_down() {
+    local status=0 out
+    fail_compression 7
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    out="$(PATH="$FAKE_DOCKER_ROOT/bin:$PATH" "$BACKUP" --name b1 2>&1)" || status=$?
+    assert_eq "exit status" "$status" "7" || return 1
+    assert_contains "warns about the services" "$out" "could not start services again" || return 1
+    case "$out" in *"backup is complete"*) fail "a failed backup is called complete" ;; esac
+}
+
+test_backup_succeeds_when_no_restart_is_due() {
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    make_backup b1 --keep-stopped || fail "backup with --keep-stopped failed" || return 1
+    # The stack is down now.
+    make_backup b2 || fail "backup of a stopped stack failed"
+}
+
+# set_mixed_states leaves one service running, one restarting and one paused.
+set_mixed_states() {
+    printf 'go-netmon\n' >"$FAKE_DOCKER_ROOT/running"
+    printf 'webui\n' >"$FAKE_DOCKER_ROOT/restarting"
+    printf 'prometheus\n' >"$FAKE_DOCKER_ROOT/paused"
+}
+
+# last_action_before PATTERN prints the last compose stop or start, with its
+# services, that the stub logged before the first line that holds PATTERN.
+last_action_before() {
+    awk -v pattern="$1" 'index($0, pattern) {exit} / (stop|start) / {last = $0}
+        END {sub(/.* (stop|start) /, last ~ / stop / ? "stop " : "start ", last); print last}' \
+        "$FAKE_DOCKER_ROOT/log"
+}
+
+test_backup_stops_restarting_and_paused_services() {
+    local out
+    set_mixed_states
+    out="$("$BACKUP" --name b1 2>&1)" || fail "backup failed: $out" || return 1
+    assert_eq "stopped before the first copy" "$(last_action_before 'tar -C /src')" \
+        "stop go-netmon webui prometheus" || return 1
+    assert_eq "running afterwards" \
+        "$(sort "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')" "go-netmon prometheus webui " || return 1
+    assert_eq "none paused afterwards" "$(cat "$FAKE_DOCKER_ROOT/paused")" "" || return 1
+    assert_eq "warnings that name the restarting service, and only that one" \
+        "$(grep -c 'already restarting before the backup: webui$' <<<"$out")" "1"
+}
+
+test_backup_does_not_warn_when_no_service_was_restarting() {
+    local out
+    out="$("$BACKUP" --name b1 2>&1)" || fail "backup failed: $out" || return 1
+    case "$out" in *"already restarting"*) fail "warns about a restarting service: $out" ;; esac
+}
+
+# assert_backup_ends_when_listing_fails N makes the Nth service listing fail.
+assert_backup_ends_when_listing_fails() {
+    printf '%s\n' "$1" >"$FAKE_DOCKER_ROOT/ps-fail-at"
+    expect_failure "backup with an unknown set of services" "$BACKUP" --name b1 || return 1
+    assert_eq "the listing failed" "$([ -e "$FAKE_DOCKER_ROOT/ps-fail-at" ] || echo yes)" "yes" || return 1
+    assert_contains "says why" "$OUT" "could not list the running services" || return 1
+    assert_stack_never_touched "failed listing" || return 1
+    assert_eq "no copy" "$(grep -c 'tar -C /src' "$FAKE_DOCKER_ROOT/log")" "0" || return 1
+    assert_no_file "backup directory" "$NETMON_REPO_ROOT/backups/b1"
+}
+
+test_backup_ends_when_services_cannot_be_listed() {
+    assert_backup_ends_when_listing_fails 1
+}
+
+test_backup_ends_when_restarting_services_cannot_be_listed() {
+    assert_backup_ends_when_listing_fails 2
+}
+
+test_backup_names_a_restarting_service_as_down() {
+    local status=0 out
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    printf 'webui\n' >"$FAKE_DOCKER_ROOT/start-restarting"
+    out="$("$BACKUP" --name b1 2>&1)" || status=$?
+    assert_eq "exit status" "$status" "3" || return 1
+    assert_eq "webui is restarting" "$(cat "$FAKE_DOCKER_ROOT/restarting")" "webui" || return 1
+    assert_contains "names it as down" "$out" "services not running: webui prometheus grafana"
+}
+
+# The listings are: active services, restarting services, then the check.
+test_backup_says_when_the_state_after_a_failed_restart_is_unknown() {
+    local status=0 out
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    printf '3\n' >"$FAKE_DOCKER_ROOT/ps-fail-at"
+    out="$("$BACKUP" --name b1 2>&1)" || status=$?
+    assert_eq "exit status" "$status" "3" || return 1
+    assert_eq "the listing failed" "$([ -e "$FAKE_DOCKER_ROOT/ps-fail-at" ] || echo yes)" "yes" || return 1
+    assert_contains "says the backup is complete" "$out" "the backup is complete: " || return 1
+    assert_contains "says that the state is unknown" "$out" "their state could not be checked" || return 1
+    case "$out" in *"services not running:"*) fail "lists services without knowing their state: $out" ;; esac
 }
 
 test_backup_never_touches_unlabelled_lookalike() {
@@ -458,6 +800,32 @@ test_verify_accepts_a_good_backup() {
         fail "verification of a good backup failed" || return 1
     assert_contains "reports success" "$out" "backup verified" || return 1
     assert_contains "says nothing changed" "$out" "nothing was changed"
+}
+
+# fixture_state prints the mode, type and path of every file the fixture holds,
+# with its checksum, except the stub's own log.
+fixture_state() {
+    (cd "$TEST_TMP" && find . -path ./docker/log -prune -o -printf '%m %y %l %p\n' | sort &&
+        find . -path ./docker/log -prune -o -type f -print0 | sort -z | xargs -0 sha256sum)
+}
+
+test_verify_only_changes_nothing() {
+    make_backup b1 || fail "backup failed" || return 1
+    local dir="$NETMON_REPO_ROOT/backups/b1" before after
+    chmod 640 "$dir/manifest.json"
+    chmod 700 "$MIB_TREE/cisco"
+
+    before="$(fixture_state)"
+    assert_contains "control: the state names the manifest" "$before" "640 f  ./repo/backups/b1/manifest.json" || return 1
+    assert_ok "good archive" "$RESTORE" --from "$dir" --verify-only || return 1
+    after="$(fixture_state)"
+    assert_eq "state after a good archive" "$after" "$before" || return 1
+
+    printf 'x' >>"$dir/volumes/webui.tar.gz"
+    before="$(fixture_state)"
+    expect_failure "corrupted archive" "$RESTORE" --from "$dir" --verify-only || return 1
+    after="$(fixture_state)"
+    assert_eq "state after a corrupted archive" "$after" "$before"
 }
 
 test_verify_rejects_truncated_member() {
@@ -699,6 +1067,104 @@ test_restore_takes_a_safety_backup_first() {
     # is the entire point of taking it.
     assert_archive_member_holds "safety backup holds the pre-restore state" \
         "$safety/volumes/webui.tar.gz" ./webui.db 'STATE TO PRESERVE' || return 1
+}
+
+test_restore_goes_on_when_only_the_safety_restart_failed() {
+    make_backup b1 || fail "backup failed" || return 1
+    local out before
+    before="$(volume_fingerprint go-netmon_webui-data)"
+    printf 'STATE TO PRESERVE\n' >"$FAKE_DOCKER_ROOT/volumes/go-netmon_webui-data/data/webui.db"
+    printf '1\n' >"$FAKE_DOCKER_ROOT/start-status"
+    : >"$FAKE_DOCKER_ROOT/log"
+    out="$("$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite 2>&1)" ||
+        fail "restore failed: $out" || return 1
+    assert_contains "says that it goes on" "$out" "the safety backup is complete; the restore continues" || return 1
+    assert_eq "data restored" "$(volume_fingerprint go-netmon_webui-data)" "$before" || return 1
+    # A service that failed to start can still come up, so the restore stops
+    # the whole set that ran before, as the safety backup did.
+    assert_eq "both stops name the same services" \
+        "$(grep -o ' stop .*' "$FAKE_DOCKER_ROOT/log" | sort | uniq -c | awk '{print $1}')" "2" || return 1
+    assert_eq "running services" \
+        "$(sort "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')" "go-netmon grafana prometheus webui "
+}
+
+# The safety backup stops and starts a service that came up after the restore
+# listed the running ones, so the restore must stop that service too.
+test_restore_stops_a_service_that_starts_before_the_safety_backup() {
+    make_backup b1 || fail "backup failed" || return 1
+    local out before
+    before="$(volume_fingerprint go-netmon_webui-data)"
+    printf 'STATE TO PRESERVE\n' >"$FAKE_DOCKER_ROOT/volumes/go-netmon_webui-data/data/webui.db"
+    printf 'go-netmon\n' >"$FAKE_DOCKER_ROOT/running"
+    printf 'webui\n' >"$FAKE_DOCKER_ROOT/late-service"
+    : >"$FAKE_DOCKER_ROOT/log"
+    out="$("$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite 2>&1)" ||
+        fail "restore failed: $out" || return 1
+    assert_eq "the service started between the two listings" \
+        "$([ -e "$FAKE_DOCKER_ROOT/late-service" ] || echo yes)" "yes" || return 1
+    # The last stop or start before the first import decides what is running
+    # while the data is replaced.
+    assert_eq "services stopped before the data is replaced" \
+        "$(awk '/find \/dst/ {exit} / (stop|start) / {last = $0} END {sub(/.* (stop|start) /, last ~ / stop / ? "stop " : "start ", last); print last}' \
+            "$FAKE_DOCKER_ROOT/log")" "stop go-netmon webui" || return 1
+    assert_contains "says what it stops" "$out" "stopping services: go-netmon webui" || return 1
+    assert_eq "data restored" "$(volume_fingerprint go-netmon_webui-data)" "$before"
+}
+
+test_restore_stops_restarting_and_paused_services() {
+    make_backup b1 || fail "backup failed" || return 1
+    local out
+    set_mixed_states
+    : >"$FAKE_DOCKER_ROOT/log"
+    out="$("$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite \
+        --no-safety-backup 2>&1)" || fail "restore failed: $out" || return 1
+    assert_eq "stopped before the data is replaced" "$(last_action_before 'find /dst')" \
+        "stop go-netmon webui prometheus"
+}
+
+# assert_restore_stops_when_listing_fails N makes the Nth service listing of a
+# restore fail, and checks that the restore ends before it replaces any data.
+assert_restore_stops_when_listing_fails() {
+    local before
+    printf 'STATE TO PRESERVE\n' >"$FAKE_DOCKER_ROOT/volumes/go-netmon_webui-data/data/webui.db"
+    before="$(volume_fingerprint go-netmon_webui-data)"
+    printf '%s\n' "$1" >"$FAKE_DOCKER_ROOT/ps-fail-at"
+    : >"$FAKE_DOCKER_ROOT/log"
+    expect_failure "restore with an unknown set of running services" \
+        "$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite || return 1
+    assert_eq "the listing failed" "$([ -e "$FAKE_DOCKER_ROOT/ps-fail-at" ] || echo yes)" "yes" || return 1
+    assert_contains "refusal message" "$OUT" "could not list the running services; refusing to overwrite" || return 1
+    assert_eq "no import" "$(grep -c 'find /dst' "$FAKE_DOCKER_ROOT/log")" "0" || return 1
+    assert_eq "nothing changed" "$(volume_fingerprint go-netmon_webui-data)" "$before"
+}
+
+test_restore_stops_when_services_cannot_be_listed_before_the_safety_backup() {
+    make_backup b1 || fail "backup failed" || return 1
+    assert_restore_stops_when_listing_fails 1 || return 1
+    assert_eq "no service stopped" "$(grep -c ' stop ' "$FAKE_DOCKER_ROOT/log")" "0"
+}
+
+# The listings are: restore.sh, two in its safety backup, then restore.sh again.
+test_restore_stops_when_services_cannot_be_listed_after_the_safety_backup() {
+    make_backup b1 || fail "backup failed" || return 1
+    printf 'go-netmon\n' >"$FAKE_DOCKER_ROOT/running"
+    printf 'webui\n' >"$FAKE_DOCKER_ROOT/late-service"
+    assert_restore_stops_when_listing_fails 4 || return 1
+    assert_contains "the safety backup ran" "$(ls "$NETMON_REPO_ROOT/backups")" "pre-restore" || return 1
+    assert_eq "running services" \
+        "$(sort "$FAKE_DOCKER_ROOT/running" | tr '\n' ' ')" "go-netmon webui "
+}
+
+# Status 3 can also come from a command inside a backup that is not complete.
+test_restore_refuses_an_incomplete_safety_backup() {
+    make_backup b1 || fail "backup failed" || return 1
+    local before
+    before="$(volume_fingerprint go-netmon_webui-data)"
+    fail_compression 3
+    PATH="$FAKE_DOCKER_ROOT/bin:$PATH" expect_failure "restore without a safety copy" \
+        "$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" --yes --allow-tree-overwrite || return 1
+    assert_contains "refusal message" "$OUT" "safety backup failed; refusing to overwrite" || return 1
+    assert_eq "nothing changed" "$(volume_fingerprint go-netmon_webui-data)" "$before"
 }
 
 test_restore_warns_when_webui_and_poller_are_split() {
@@ -1066,6 +1532,47 @@ test_restore_safety_backup_captures_the_mib_tree() {
     assert_no_file "and was genuinely replaced" "$MIB_TREE/standard/UNSAVED-MIB.txt"
 }
 
+# check_restore_guards_entry checks that the only entry of the MIB tree,
+# "$MIB_TREE/only", is refused without the gate and saved with it. The backup b1
+# holds the original tree.
+check_restore_guards_entry() {
+    local actions_before volume_before safety
+    actions_before="$(stack_actions)" || return 1
+    volume_before="$(volume_fingerprint go-netmon_webui-data)"
+
+    expect_failure "no --allow-tree-overwrite" "$RESTORE" \
+        --from "$NETMON_REPO_ROOT/backups/b1" --yes || return 1
+    assert_contains "refuses explicitly" "$OUT" "refusing to overwrite a non-empty MIB source tree" || return 1
+    assert_eq "tree untouched" "$(ls -A "$MIB_TREE")" "only" || return 1
+    assert_eq "volumes untouched" "$(volume_fingerprint go-netmon_webui-data)" "$volume_before" || return 1
+    assert_stack_untouched_since "stack was never stopped" "$actions_before" || return 1
+    assert_eq "no safety backup was taken" \
+        "$(find "$NETMON_REPO_ROOT/backups" -maxdepth 1 -name 'pre-restore-*' | wc -l)" "0" || return 1
+
+    assert_ok "restore with the gate" "$RESTORE" --from "$NETMON_REPO_ROOT/backups/b1" \
+        --yes --allow-tree-overwrite || return 1
+    safety="$(find "$NETMON_REPO_ROOT/backups" -maxdepth 1 -name 'pre-restore-*' -print -quit)"
+    [ -n "$safety" ] || fail "no safety backup was created" || return 1
+    assert_archive_has_member "safety backup holds the entry" "$safety/trees/mibs.tar.gz" './only' || return 1
+    assert_eq "tree replaced" "$(find "$MIB_TREE" -name only)" "" || return 1
+    assert_file "tree restored" "$MIB_TREE/standard/IF-MIB.txt"
+}
+
+test_restore_guards_a_tree_with_only_a_symbolic_link() {
+    make_backup b1 || fail "backup failed" || return 1
+    rm -rf -- "${MIB_TREE:?}"
+    mkdir -p "$MIB_TREE"
+    ln -s /nonexistent/mibs "$MIB_TREE/only"
+    check_restore_guards_entry
+}
+
+test_restore_guards_a_tree_with_only_an_empty_directory() {
+    make_backup b1 || fail "backup failed" || return 1
+    rm -rf -- "${MIB_TREE:?}"
+    mkdir -p "$MIB_TREE/only"
+    check_restore_guards_entry
+}
+
 test_restore_refuses_an_unsafe_tree_destination() {
     make_backup b1 || fail "backup failed" || return 1
     local before actions_before out
@@ -1301,6 +1808,22 @@ test_fake_docker_refuses_before_it_answers_or_acts() {
         fail "the accepted ps query returned nothing, so the refusal above proves nothing" || failed=1
     fi
 
+    # 2b. Every --status counts, and a state the stub does not model is refused.
+    printf 'grafana\n' >"$root/paused"
+    if ! out="$(_fd compose -p go-netmon -f /x.yml ps --services --status running --status paused)"; then
+        fail "the fake rejected two states: $out" || failed=1
+    fi
+    case "$out" in *grafana*) ;; *) fail "the fake dropped the second state: $out" || failed=1 ;; esac
+    if out="$(_fd compose -p go-netmon -f /x.yml ps --services --status running)"; then
+        case "$out" in *grafana*) fail "the fake listed a paused service as running: $out" || failed=1 ;; esac
+    fi
+    if out="$(_fd compose -p go-netmon -f /x.yml ps --services --status exited)"; then
+        fail "the fake accepted a state it does not model: $out" || failed=1
+    fi
+    if out="$(_fd compose -p go-netmon -f /x.yml ps --services --status)"; then
+        fail "the fake accepted --status with no value: $out" || failed=1
+    fi
+
     # 3. "compose version --short <extra>" must print NOTHING before refusing.
     #    backup.sh spells it "$(... || echo unknown)", which captures stdout
     #    from a command that then fails -- so an answer emitted before the
@@ -1410,6 +1933,54 @@ CASES
     [ "$failed" -eq 0 ]
 }
 
+# netmon-backup restores what backup.sh wrote, and the other way round, so the
+# lists in netmon-stack.sh and in internal/backup/component.go must agree.
+test_component_and_file_lists_match_netmon_backup() {
+    local go_file="$SCRIPTS_DIR/../internal/backup/component.go" go_lists shell_lists
+    # Prints "component NAME VOLUME DESCRIPTION" per component in restore order,
+    # then each file list.
+    go_lists="$(awk '
+        function quoted(line, out) {
+            while (match(line, /"[^"]*"/)) {
+                out = out " " substr(line, RSTART + 1, RLENGTH - 2)
+                line = substr(line, RSTART + RLENGTH)
+            }
+            return out
+        }
+        /^\tComponent[A-Za-z]+ +Component = "/ { split($0, q, "\""); name[$1] = q[2]; next }
+        /^func AllComponents\(/ { mode = "all" }
+        /^func \(c Component\) Volume\(/ { mode = "volume" }
+        /^func \(c Component\) Description\(/ { mode = "text" }
+        /^func ConfigFiles\(/ { config = quoted($0) }
+        /^func ReferenceFiles\(/ { reference = quoted($0) }
+        /^}/ { mode = "" }
+        mode == "all" && /^\t\tComponent/ { sub(/,$/, "", $1); order[++n] = $1 }
+        /^\tcase Component/ { current = $2; sub(/:$/, "", current) }
+        /^\tdefault:/ { current = "" }
+        mode == "volume" && /return "/ { split($0, q, "\""); volume[current] = q[2] }
+        mode == "text" && /return "/ && current != "ComponentConfig" { split($0, q, "\""); text[current] = q[2] }
+        END {
+            for (i = 1; i <= n; i++)
+                printf "component %s|%s|%s\n", name[order[i]], volume[order[i]], text[order[i]]
+            print "config" config
+            print "reference" reference
+        }' "$go_file")" || fail "cannot read $go_file" || return 1
+    shell_lists="$(
+        # shellcheck source=lib/netmon-stack.sh
+        source "$SCRIPTS_DIR/lib/netmon-stack.sh"
+        for c in "${NETMON_COMPONENTS[@]}"; do
+            text="$(component_description "$c")"
+            [ "$c" = config ] && text=""
+            printf 'component %s|%s|%s\n' "$c" "$(component_volume "$c")" "$text"
+        done
+        printf 'config %s\n' "${NETMON_CONFIG_FILES[*]}"
+        printf 'reference %s\n' "${NETMON_REFERENCE_FILES[*]}"
+    )"
+    # The volume and the text of a known component show that the Go file was read.
+    assert_contains "reads the Go lists" "$go_lists" "component grafana|grafana-data|Grafana database" || return 1
+    assert_eq "component and file lists" "$shell_lists" "$go_lists"
+}
+
 # A guard is not a guard until it has been seen to refuse. This is the meta
 # test for assert_contains's empty-needle check: the helper every other
 # assertion in this file is built on.
@@ -1484,6 +2055,271 @@ test_lint_early_exit_pipes_passes_a_clean_file() {
     if "$LINT_PIPES" "$plain" >/dev/null 2>&1; then
         fail "the lint accepted a marker that gives no reason" || return 1
     fi
+}
+
+# docker_prune_sites prints file:line of each command in the given files that
+# prunes Docker data, with the line the command starts on. A command split with
+# backslashes is read as one, quotes and commas count as blanks, and a line that
+# is only a comment is ignored. In a YAML file the lines of a folded block (>),
+# of a plain or quoted value and of a [list] are joined as YAML joins them; a
+# literal block (|) keeps its lines. CRLF line ends are read as LF. Not read: a
+# list with one "- word" item per line, a value put together from anchors or
+# variables, and the escapes of a double-quoted value other than the one of its
+# line end.
+docker_prune_sites() {
+    awk '
+        # buf holds the shell line read so far, back to the first of the lines
+        # that backslashes join; off and at map its columns to lines of the file.
+        function check(    cmd, p, i) {
+            cmd = buf
+            gsub(/["\047,]/, " ", cmd)
+            if (match(cmd, /(docker|DOCKER|podman)[^|;&]*[ \t]prune([^A-Za-z0-9_-]|$)/) ||
+                match(cmd, /(^|[^A-Za-z0-9_-])(image|volume|network|container|builder|buildx|system)([ \t]+-[^ \t]+)*[ \t]+prune([^A-Za-z0-9_-]|$)/)) {
+                p = RSTART
+                if (substr(cmd, p, 1) ~ /[|;&]/) p++
+                while (p > 1 && substr(cmd, p - 1, 1) !~ /[|;&]/) p--
+                while (substr(cmd, p, 1) ~ /[ \t]/) p++
+                for (i = n; i > 1 && off[i] > p; i--);
+                print file ":" at[i]
+            }
+            buf = ""; n = linen = linestart = 0
+        }
+        function add(text) { off[++n] = length(buf) + 1; at[n] = FNR; buf = buf text }
+        # endline ends a line of the shell text.
+        function endline() {
+            open = 0
+            if (substr(buf, linestart + 1) ~ /^[ \t]*#/) {
+                buf = substr(buf, 1, linestart); n = linen
+            } else if (sub(/\\$/, " ", buf)) {
+                linestart = length(buf); linen = n
+            } else check()
+        }
+        function finish() { if (open) endline(); if (buf != "") check(); mode = ""; glue = 0 }
+        # fold adds a line that YAML joins to the one before it; an empty line
+        # stands for a line end.
+        function fold(text) {
+            if (text ~ /^[ \t]*$/) {
+                if (!open) add("")
+                endline()
+                return
+            }
+            if (open && !glue) buf = buf " "
+            glue = 0
+            add(text); open = 1
+        }
+        # quoted adds a line of a quoted value and ends the value at its quote.
+        function quoted(text, rest,    done) {
+            if (quote == "\"") {
+                done = rest ~ /^([^"\\]|\\.)*"/
+                if (!done && match(rest, /\\+$/) && RLENGTH % 2) {
+                    fold(substr(text, 1, length(text) - 1)); glue = 1
+                    return
+                }
+            } else {
+                gsub(/\047\047/, "", rest)
+                done = index(rest, "\047")
+            }
+            fold(text)
+            if (done) finish()
+        }
+        # entry reads a line outside of any value; parent is the column that the
+        # further lines of its value are indented beyond.
+        function entry(s, col,    key) {
+            if (!pending || col <= parent) parent = col
+            while (match(s, /^-([ \t]+|$)/)) {
+                parent = col; col += RLENGTH; s = substr(s, RLENGTH + 1)
+            }
+            if (s ~ /^["\047]/) key = match(s, /^("[^"]*"|\047[^\047]*\047)[ \t]*:([ \t]+|$)/)
+            else key = s !~ /^[[{]/ && match(s, /:([ \t]+|$)/) && substr(s, 1, RSTART) !~ /[ \t]#/
+            if (key) { parent = col; s = substr(s, RSTART + RLENGTH) }
+            while (match(s, /^[&!][^ \t]*([ \t]+|$)/)) s = substr(s, RLENGTH + 1)
+            pending = s ~ /^(#.*)?$/
+            if (pending) return
+            if (s ~ /^[|>]([-+]?[1-9]?|[1-9][-+]?)([ \t]+#.*)?[ \t]*$/) {
+                mode = substr(s, 1, 1)
+                sub(/#.*/, "", s)
+                width = match(s, /[1-9]/) ? parent + substr(s, RSTART, 1) : -1
+            } else if (s ~ /^["\047]/) {
+                mode = "quoted"; quote = substr(s, 1, 1)
+                quoted(s, substr(s, 2))
+            } else {
+                mode = "plain"
+                if (s !~ /^[[{]/) sub(/[ \t]#.*/, "", s)
+                fold(s)
+            }
+        }
+        FNR == 1 { finish(); pending = 0; file = FILENAME; yaml = file ~ /\.ya?ml$/ }
+        { sub(/\r$/, "") }
+        !yaml { add($0); endline(); next }
+        {
+            blank = $0 ~ /^[ \t]*$/
+            match($0, /^ */); indent = RLENGTH
+            text = $0; sub(/^[ \t]+/, "", text)
+        }
+        mode == "|" || mode == ">" {
+            if (width < 0 && !blank && indent > parent) width = indent
+            if (blank || (width >= 0 && indent >= width)) {
+                if (!blank) text = substr($0, width + 1)
+                if (mode == "|") { add(text); endline() }
+                else if (text ~ /^[ \t]/) {
+                    if (open) endline()
+                    add(text); endline()
+                } else fold(text)
+                next
+            }
+            finish()
+        }
+        mode == "quoted" { quoted(text, text); next }
+        text ~ /^#/ { next }
+        mode == "plain" && (blank || indent > parent) {
+            if (text !~ /^[[{]/) sub(/[ \t]#.*/, "", text)
+            fold(text)
+            next
+        }
+        blank { next }
+        { finish(); entry(text, indent) }
+        END { finish() }' "$@"
+}
+
+# The daemon is shared with other jobs and with deployed stacks, so no make
+# target, workflow or script may prune it.
+test_no_ci_path_prunes_docker() {
+    local root="$SCRIPTS_DIR/.." files sites
+    mapfile -t files < <(cd "$root" && git ls-files \
+        'Makefile' '*/Makefile' '*.mk' '.github/*.yml' '.github/*.yaml' '*.sh' 'scripts/tests/fake-docker')
+    # The list reached each kind of file.
+    assert_contains "scans the Makefile" " ${files[*]} " " Makefile " || return 1
+    assert_contains "scans the workflows" " ${files[*]} " " .github/workflows/ci.yml " || return 1
+    assert_contains "scans the scripts" " ${files[*]} " " scripts/deploy.sh " || return 1
+    assert_contains "scans the integration scripts" " ${files[*]} " " test/integration/run-tests.sh " || return 1
+
+    sites="$(cd "$root" && docker_prune_sites "${files[@]}")" || fail "the scan failed" || return 1
+    [ -z "$sites" ] || fail "these commands prune Docker: $sites" || return 1
+}
+
+# crlf_file gives every line of the file $1 a CRLF line end.
+crlf_file() {
+    if ! awk '{ printf "%s\r\n", $0 }' "$1" >"$1.crlf" || ! mv "$1.crlf" "$1"; then
+        fail "cannot give $1 CRLF line ends"
+        return 1
+    fi
+}
+
+test_a_planted_docker_prune_is_found() {
+    # The word is spliced in from $p so this file does not hold the commands.
+    local p=prune src f cmd lines sites
+    for src in Makefile .github/workflows/ci.yml scripts/deploy.sh; do
+        f="$TEST_TMP/$(basename "$src")"
+        # shellcheck disable=SC2016 # the commands are script text, written unexpanded
+        for cmd in "docker image $p -af" "docker volume $p -f" "docker network $p -f" \
+            "docker container $p -f" "docker builder $p -af" "docker buildx --builder x $p -f" \
+            "docker system $p --volumes" "docker --context ci system $p -f" \
+            '$(DOCKER) system '"$p" '"$cli" volume '"$p" "[\"docker\", \"system\", \"$p\"]" \
+            $'docker system \\\n        '"$p -f"; do
+            cp "$SCRIPTS_DIR/../$src" "$f" || fail "cannot copy $src" || return 1
+            lines="$(wc -l <"$f")"
+            printf '\t%s\n' "$cmd" >>"$f"
+            sites="$(docker_prune_sites "$f")"
+            assert_eq "$src with: $cmd" "$sites" "$f:$((lines + 1))" || return 1
+            crlf_file "$f" || return 1
+            assert_eq "$src with CRLF line ends and: $cmd" "$(docker_prune_sites "$f")" "$sites" || return 1
+        done
+    done
+}
+
+test_other_prunes_are_not_docker_prunes() {
+    local f="$TEST_TMP/clean.sh" p=prune
+    printf '%s\n' "# never run docker system $p here" \
+        "find . -path ./docker/log -$p -o -type f -print" \
+        "git worktree $p" 'docker volume rm -f one' >"$f"
+    assert_eq "a file that prunes no Docker data" "$(docker_prune_sites "$f")" ""
+}
+
+# planted_step writes a workflow to $TEST_TMP/step.yml whose step, from line 5
+# on, is made of the arguments, and fails unless the scan reports exactly the
+# lines in $1 for it, with LF and with CRLF line ends. PRUNE in an argument
+# stands for the word itself.
+planted_step() {
+    local want="$1" f="$TEST_TMP/step.yml" p=prune eol
+    shift
+    {
+        printf '%s\n' 'jobs:' '  a:' '    runs-on: x' '    steps:'
+        printf '%s\n' "${@//PRUNE/$p}"
+        printf '%s\n' '      - name: git worktree' "        run: git worktree $p"
+    } >"$f"
+    for eol in LF CRLF; do
+        [ "$eol" = LF ] || crlf_file "$f" || return 1
+        assert_eq "the lines reported with $eol line ends for: $*" \
+            "$(docker_prune_sites "$f" | while IFS= read -r site; do printf '%s ' "${site##*:}"; done)" \
+            "${want:+$want }" || return 1
+    done
+}
+
+# shellcheck disable=SC1003 # the backslashes end lines of the workflow
+test_a_docker_prune_split_over_yaml_lines_is_found() {
+    local style
+    for style in '>' '>-' '>+' '>2-' '>-2' '!!str >- # why'; do
+        planted_step 6 "      - run: $style" '          docker system' '          PRUNE -f' || return 1
+    done
+    # The line is the one of the command, not of the block.
+    planted_step 8 '      - name: x' '        run: >-' '          echo one &&' \
+        '          docker system' '          PRUNE -f' || return 1
+    planted_step 7 '      - run: >-' '' '          docker' '          system' '          PRUNE' || return 1
+    # A more indented line keeps its newline, which a backslash still escapes.
+    planted_step 6 '      - run: >-' '          docker system \' '            PRUNE -f' || return 1
+    planted_step 6 '      - run: |' '          docker system \' '            PRUNE -f' || return 1
+    planted_step 7 '      - run:' '          >-' '          docker system' '          PRUNE -f' || return 1
+    # Plain and quoted values fold as well.
+    planted_step 5 '      - run: docker system' '          PRUNE -f' || return 1
+    planted_step 6 '      - run:' '          docker system' '            PRUNE -f' || return 1
+    planted_step 5 '      - run: "docker system' '          PRUNE -f"' || return 1
+    planted_step 5 '      - run: "docker sys\' '          tem PRUNE -f"' || return 1
+    planted_step 5 "      - run: 'docker system" "          PRUNE -f'" || return 1
+    planted_step 5 '      - run: ["docker",' '          "system", "PRUNE"]' || return 1
+    # What follows a block is read again.
+    planted_step '6 8' '      - run: |' '          docker system PRUNE' \
+        '      - run: >-' '          docker volume' '          PRUNE' || return 1
+}
+
+test_separate_yaml_lines_are_not_joined_into_a_docker_prune() {
+    planted_step '' '      - run: |' '          docker system' '          PRUNE -f' || return 1
+    planted_step '' '      - run: |-' '          docker info' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info' '' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info' '            git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          docker info;' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: >-' '          # never run docker system' '          PRUNE -f' || return 1
+    planted_step '' '      - run: docker info' '' '          git worktree PRUNE' || return 1
+    planted_step '' '      - run: "docker info' '' '          git worktree PRUNE"' || return 1
+    planted_step '' '      - run: docker info' '      - run: git worktree PRUNE' || return 1
+    planted_step '' '      - name: docker' '        run: git worktree PRUNE' || return 1
+}
+
+# run_integration_runner runs the integration suite's runner against a stub
+# docker that logs its calls to $TEST_TMP/calls and fails the command $1.
+run_integration_runner() {
+    local bin="$TEST_TMP/runner-bin"
+    mkdir -p "$bin"
+    printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$*\" >>\"$TEST_TMP/calls\"" \
+        "case \"\$*\" in *\"$1\"*) exit 1 ;; esac" >"$bin/docker"
+    chmod +x "$bin/docker"
+    : >"$TEST_TMP/calls"
+    env PATH="$bin:$PATH" "$SCRIPTS_DIR/../test/integration/run-tests.sh" >"$TEST_TMP/runner.log" 2>&1
+}
+
+# The runner tells the tests that the sibling daemon is required, most of all
+# when it could not start one: the backup tests then fail instead of skipping.
+test_the_integration_runner_requires_the_sibling_daemon() {
+    local broken run
+    for broken in 'no such call' 'up -d --wait dind' 'save '; do
+        run_integration_runner "$broken" || fail "the runner failed with '$broken' broken" || return 1
+        run="$(grep -E -- 'run --rm --build' "$TEST_TMP/calls")"
+        assert_contains "with '$broken' broken" "$run" "-e NETMON_REQUIRE_DIND=1" || return 1
+        case "$broken:$run" in
+        'no such call:'*DOCKER_HOST=*) ;;
+        'no such call:'*) fail "a running daemon was not offered: $run" || return 1 ;;
+        *DOCKER_HOST=*) fail "an unusable daemon was offered: $run" || return 1 ;;
+        esac
+    done
 }
 
 # --- runner ---------------------------------------------------------------

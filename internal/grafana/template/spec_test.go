@@ -124,7 +124,7 @@ func TestToGrafanaDashboardCustomTitle(t *testing.T) {
 	}
 
 	spec := NewDashboardSpec(module)
-	spec.SetTitle("Custom Title")
+	spec.Title = "Custom Title"
 
 	dashboard, err := spec.ToGrafanaDashboard()
 	if err != nil {
@@ -341,62 +341,6 @@ func TestAddVariable(t *testing.T) {
 
 	if spec.Variables[0].Name != "interface" {
 		t.Errorf("expected variable name 'interface', got %s", spec.Variables[0].Name)
-	}
-}
-
-func TestSetTitle(t *testing.T) {
-	module := &mib.ModuleInfo{
-		Name:     "IF-MIB",
-		LoadedAt: time.Now(),
-	}
-
-	spec := NewDashboardSpec(module)
-	spec.SetTitle("Custom Title")
-
-	if spec.Title != "Custom Title" {
-		t.Errorf("expected title 'Custom Title', got %s", spec.Title)
-	}
-}
-
-func TestSetDescription(t *testing.T) {
-	module := &mib.ModuleInfo{
-		Name:     "IF-MIB",
-		LoadedAt: time.Now(),
-	}
-
-	spec := NewDashboardSpec(module)
-	spec.SetDescription("Custom Description")
-
-	if spec.Description != "Custom Description" {
-		t.Errorf("expected description 'Custom Description', got %s", spec.Description)
-	}
-}
-
-func TestAddTag(t *testing.T) {
-	module := &mib.ModuleInfo{
-		Name:     "IF-MIB",
-		LoadedAt: time.Now(),
-	}
-
-	spec := NewDashboardSpec(module)
-	initialLen := len(spec.Tags)
-
-	spec.AddTag("custom-tag")
-
-	if len(spec.Tags) != initialLen+1 {
-		t.Errorf("expected %d tags, got %d", initialLen+1, len(spec.Tags))
-	}
-
-	found := false
-	for _, tag := range spec.Tags {
-		if tag == "custom-tag" {
-			found = true
-			break
-		}
-	}
-
-	if !found {
-		t.Error("custom-tag not found in tags")
 	}
 }
 

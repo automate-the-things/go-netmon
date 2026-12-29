@@ -2,7 +2,7 @@ package metrics
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -98,10 +98,10 @@ func init() {
 	)
 }
 
-// catalogSink delivers only the catalog, so a catalog write never shares a batch with device telemetry.
+// catalogSink delivers only the catalog, so a catalog never shares a request with device telemetry.
 type catalogSink interface {
-	// SendCatalog delivers samples and reports whether Prometheus took them.
-	// It returns on delivery, not on queueing.
+	// SendCatalog waits for the exporter's sender to write samples. It returns
+	// nil only when Prometheus took every one of them.
 	SendCatalog(ctx context.Context, samples []*Sample) error
 }
 
@@ -191,7 +191,7 @@ func (e *CatalogEmitter) emit(ctx context.Context) {
 	catalogUnknownKind.Set(float64(stats.unknownKind))
 	catalogNameCollisions.Set(float64(stats.collisions))
 
-	// SendCatalog delivers rather than queues, so success means the catalog reached Prometheus.
+	// SendCatalog waits for the delivery, so success means the whole catalog reached Prometheus.
 	if err := e.exporter.SendCatalog(ctx, samples); err != nil {
 		e.recordFailure(err)
 		return
@@ -218,7 +218,7 @@ func (e *CatalogEmitter) render() ([]*Sample, catalogStats) {
 
 	// Derived families are described by the collector rather than by any MIB,
 	// so they are indexed here rather than swept from the store.
-	derived := make(map[string]*CatalogEntry, len(sensorUnitSuffixes)+1)
+	derived := make(map[string]*CatalogEntry, len(sensorUnits)+1)
 	for _, entry := range derivedCatalogEntries() {
 		derived[entry.Metric] = entry
 	}
@@ -260,6 +260,6 @@ func (e *CatalogEmitter) render() ([]*Sample, catalogStats) {
 // recordFailure reports a catalog that did not reach Prometheus; the last-success gauge is left alone.
 func (e *CatalogEmitter) recordFailure(err error) {
 	catalogEmissions.WithLabelValues("error").Inc()
-	log.Printf("ERROR: the metric catalog did not reach Prometheus, so dashboards will lose "+
-		"every metric description once the series age out: %v", err)
+	slog.Error("The metric catalog did not reach Prometheus; dashboards lose metric descriptions when it ages out",
+		"error", loggedError(err))
 }

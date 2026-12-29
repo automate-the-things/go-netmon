@@ -109,9 +109,14 @@ func asValidationError(err error, target **ValidationError) bool {
 // TestTheShippedRulesLoad reads the example configuration rather than a
 // fixture, so a rule that ships broken fails here rather than on the appliance.
 func TestTheShippedRulesLoad(t *testing.T) {
-	for _, path := range []string{"../../config.example.yaml", "../../deploy/config.yaml"} {
+	checkShippedRules(t, "../../deploy/config.yaml")
+}
+
+func checkShippedRules(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
-			cfg, err := LoadFromFile(path)
+			cfg, err := loadFile(t, path)
 			if err != nil {
 				t.Fatalf("the shipped configuration does not load: %v", err)
 			}

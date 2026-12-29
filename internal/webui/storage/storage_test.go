@@ -83,7 +83,7 @@ func TestConcurrentAccess(t *testing.T) {
 			device := &Device{
 				Name:        "test-device-" + string(rune(id+'0')),
 				Address:     "203.0.113." + string(rune(id+'0')),
-				SNMPVersion: "2c",
+				SNMPVersion: pollableVersion,
 				Community:   "public",
 				Port:        161,
 			}
@@ -126,7 +126,7 @@ func TestDatabaseIntegrity(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -184,7 +184,7 @@ func TestTimestamps(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -224,7 +224,7 @@ func TestAutoIncrementIDs(t *testing.T) {
 		device := &Device{
 			Name:        "test-device-" + string(rune(i+'0')),
 			Address:     "203.0.113.1",
-			SNMPVersion: "2c",
+			SNMPVersion: pollableVersion,
 			Community:   "public",
 			Port:        161,
 		}
@@ -252,7 +252,7 @@ func TestNameUniqueness(t *testing.T) {
 	device := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.1",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}
@@ -264,7 +264,7 @@ func TestNameUniqueness(t *testing.T) {
 	device2 := &Device{
 		Name:        "test-device",
 		Address:     "203.0.113.2",
-		SNMPVersion: "2c",
+		SNMPVersion: pollableVersion,
 		Community:   "public",
 		Port:        161,
 	}

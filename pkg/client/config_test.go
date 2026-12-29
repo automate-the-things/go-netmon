@@ -211,6 +211,64 @@ func TestImportConfigSendsADocument(t *testing.T) {
 	}
 }
 
+// TestConfigRoundTripKeepsEveryField exports a document that uses every field
+// and imports the decoded form again: nothing may be lost on the way.
+func TestConfigRoundTripKeepsEveryField(t *testing.T) {
+	const document = `{
+		"schema_version": 1,
+		"exported_at": "2026-12-27T10:11:12.123456789Z",
+		"mibs": [{"name": "IF-MIB", "file": "mibs/IF-MIB.txt", "sha256": "abc", "tags": ["core"]}],
+		"profiles": [{
+			"name": "core",
+			"description": "Core switches",
+			"mibs": [{
+				"module": "IF-MIB", "enabled": true,
+				"include_oids": ["^1"], "exclude_oids": ["^2"],
+				"include_names": ["^ifIn"], "exclude_names": ["^ifOut"],
+				"max_oids": 7
+			}]
+		}],
+		"devices": [
+			{
+				"name": "off", "address": "192.0.2.1", "port": 161, "snmp_version": "2c",
+				"community": "public", "poll_interval": 45, "enabled": false,
+				"profiles": ["core"], "mibs": [{"module": "IF-MIB", "enabled": false}]
+			},
+			{"name": "on", "address": "192.0.2.2", "port": 161, "snmp_version": "3", "enabled": true},
+			{"name": "unsaid", "address": "192.0.2.3", "port": 1161, "snmp_version": "1"}
+		]
+	}`
+
+	var sent []byte
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(document))
+			return
+		}
+		sent, _ = readAll(r)
+		_ = json.NewEncoder(w).Encode(ImportReport{})
+	})
+
+	doc, err := c.ExportConfig(t.Context(), ConfigExportOptions{})
+	if err != nil {
+		t.Fatalf("ExportConfig: %v", err)
+	}
+	if _, err := c.ImportConfig(t.Context(), *doc, ConfigImportOptions{Apply: true}); err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+
+	var got, want any
+	if err := json.Unmarshal(sent, &got); err != nil {
+		t.Fatalf("decode the document sent: %v", err)
+	}
+	if err := json.Unmarshal([]byte(document), &want); err != nil {
+		t.Fatalf("decode the document exported: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("document sent back = %v, want %v", got, want)
+	}
+}
+
 func TestImportConfigKeepsAnExplicitSchemaVersion(t *testing.T) {
 	var gotBody []byte
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {

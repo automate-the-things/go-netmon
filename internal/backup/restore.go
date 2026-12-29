@@ -3,6 +3,9 @@ package backup
 import (
 	"compress/gzip"
 	"context"
+	"errors"
+	"io"
+	"slices"
 	"strings"
 )
 
@@ -63,13 +66,17 @@ type restorePlan struct {
 
 // Restore replaces a deployment's data with a backup's.
 //
-// It is built so that every way it can fail leaves the current data intact. The
-// archive is verified in full before any Docker call; the backup's compose
-// project must match the target; the target must hold no container this compose
-// file did not create and no volume without its label; nothing happens without
-// Apply; the current state is preserved first; and the one destination that is
-// not a Docker volume - the MIB source tree in the operator's own working copy -
-// needs its own opt-in on top of Apply.
+// Every check comes before the first change, so a restore that is refused leaves
+// the current data intact. The archive is verified in full before any Docker
+// call; the backup's compose project must match the target; the target must hold
+// no container this compose file did not create and no volume without its label;
+// nothing happens without Apply; the current state is preserved first; and the
+// one destination that is not a Docker volume - the MIB source tree in the
+// operator's own working copy - needs its own opt-in on top of Apply.
+//
+// A failure while the data is being replaced is different: the stack stays
+// stopped and volumes or files may be partly replaced. The RestoreFailedError it
+// returns says so and names the safety backup that holds the previous data.
 func (s *Service) Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 	archive, err := s.Verify(opts.From)
 	if err != nil {
@@ -92,11 +99,11 @@ func (s *Service) Restore(ctx context.Context, opts RestoreOptions) (*RestoreRes
 	if !opts.Apply {
 		return nil, &DryRunError{Dir: archive.Dir}
 	}
-	if plan.tree != nil && plan.treeState.Files > 0 && !opts.AllowTreeOverwrite {
+	if plan.tree != nil && plan.treeState.Entries > 0 && !opts.AllowTreeOverwrite {
 		incoming, _ := archive.Manifest.Tree(ComponentMIBs)
 		return nil, &TreeOverwriteError{
 			Dir:      plan.tree.Dir,
-			Existing: plan.treeState.Files,
+			Existing: plan.treeState.existing(),
 			Incoming: incoming.Files,
 		}
 	}
@@ -105,13 +112,13 @@ func (s *Service) Restore(ctx context.Context, opts RestoreOptions) (*RestoreRes
 	if err != nil {
 		return nil, err
 	}
-	if err := s.applyRestore(ctx, plan); err != nil {
-		return nil, err
+	if state, err := s.applyRestore(ctx, plan); err != nil {
+		return nil, &RestoreFailedError{State: state, SafetyBackup: safety, Err: err}
 	}
 
 	s.info("starting stack")
 	if err := s.cfg.Docker.UpDetached(ctx); err != nil {
-		return nil, err
+		return nil, &RestoreFailedError{State: stateNotStarted, SafetyBackup: safety, Err: err}
 	}
 	s.rule()
 	s.info("restore complete")
@@ -133,7 +140,7 @@ func (s *Service) planRestore(ctx context.Context, archive *Archive, opts Restor
 	}
 	plan := &restorePlan{archive: archive, components: components}
 	for _, c := range available {
-		if !containsComponent(components, c) {
+		if !slices.Contains(components, c) {
 			plan.skipped = append(plan.skipped, c)
 		}
 	}
@@ -162,8 +169,8 @@ func (s *Service) planRestore(ctx context.Context, archive *Archive, opts Restor
 // warnSplitPair reports a selection that separates records from the files they
 // reference. It is a legitimate thing to want, so it warns rather than refuses.
 func (s *Service) warnSplitPair(components []Component) {
-	webui := containsComponent(components, ComponentWebUI)
-	poller := containsComponent(components, ComponentPoller)
+	webui := slices.Contains(components, ComponentWebUI)
+	poller := slices.Contains(components, ComponentPoller)
 	if webui == poller {
 		return
 	}
@@ -183,16 +190,16 @@ func (s *Service) resolveRestoreVolumes(ctx context.Context, plan *restorePlan) 
 		if logical == "" {
 			continue
 		}
-		if !containsString(defined, logical) {
+		if !slices.Contains(defined, logical) {
 			return &VolumeUndefinedError{Component: c, Volume: logical, File: s.cfg.ComposeFile}
 		}
 		volume := s.volumeFor(c)
-		_, exists, err := s.cfg.Docker.VolumeProject(ctx, volume)
+		project, exists, err := s.cfg.Docker.VolumeProject(ctx, volume)
 		if err != nil {
 			return err
 		}
 		if exists {
-			if err := s.assertVolumeOwned(ctx, volume); err != nil {
+			if err := s.checkVolumeLabel(volume, project); err != nil {
 				return err
 			}
 		}
@@ -203,7 +210,7 @@ func (s *Service) resolveRestoreVolumes(ctx context.Context, plan *restorePlan) 
 
 // resolveRestoreTree locates the target's MIB tree and what is already there.
 func (s *Service) resolveRestoreTree(ctx context.Context, plan *restorePlan, opts RestoreOptions) error {
-	if !containsComponent(plan.components, ComponentMIBs) {
+	if !slices.Contains(plan.components, ComponentMIBs) {
 		return nil
 	}
 	recorded, ok := plan.archive.Manifest.Tree(ComponentMIBs)
@@ -251,7 +258,7 @@ func (s *Service) takeSafetyBackup(ctx context.Context, plan *restorePlan, opts 
 	}
 	var components []Component
 	for _, c := range plan.components {
-		if c == ComponentMIBs && plan.treeState.Files == 0 {
+		if c == ComponentMIBs && plan.treeState.Entries == 0 {
 			s.info("safety backup: omitting 'mibs' (nothing in %s to preserve)", plan.tree.Dir)
 			continue
 		}
@@ -285,34 +292,54 @@ func (s *Service) takeSafetyBackup(ctx context.Context, plan *restorePlan, opts 
 		Name:    name,
 		Only:    components,
 		MIBTree: treeOverride,
+
+		allowNoFiles: true,
 	})
+	// The safety backup is complete, and the restore starts the stack at its end.
+	var notRestarted *NotRestartedError
+	if errors.As(err, &notRestarted) {
+		return notRestarted.Dir, nil
+	}
+	var unverified *RestartUnverifiedError
+	if errors.As(err, &unverified) {
+		return unverified.Dir, nil
+	}
 	if err != nil {
 		return "", &SafetyBackupError{Err: err}
 	}
 	return result.Dir, nil
 }
 
-// applyRestore performs the destructive work, with the stack stopped.
-func (s *Service) applyRestore(ctx context.Context, plan *restorePlan) error {
-	running, err := s.cfg.Docker.RunningServices(ctx)
+// What a failed restore leaves behind, by how far it got.
+const (
+	stateUntouched  = "nothing was stopped or replaced"
+	stateStopping   = "some services may be stopped, no data was replaced"
+	stateReplacing  = "the stack is stopped and the data may be partly replaced"
+	stateNotStarted = "the data was replaced but the stack may not be running"
+)
+
+// applyRestore performs the destructive work, with the stack stopped. With an
+// error it also reports the state it left behind.
+func (s *Service) applyRestore(ctx context.Context, plan *restorePlan) (string, error) {
+	active, _, err := s.cfg.Docker.ActiveServices(ctx)
 	if err != nil {
-		return err
+		return stateUntouched, err
 	}
-	if len(running) > 0 {
-		s.info("stopping services: %s", strings.Join(running, ", "))
-		if err := s.cfg.Docker.StopServices(ctx, running); err != nil {
-			return err
+	if len(active) > 0 {
+		s.info("stopping services: %s", strings.Join(active, ", "))
+		if err := s.cfg.Docker.StopServices(ctx, active); err != nil {
+			return stateStopping, err
 		}
 	}
 	if err := s.createMissingVolumes(ctx, plan); err != nil {
-		return err
+		return stateReplacing, err
 	}
 	for _, c := range plan.components {
 		if err := s.restoreComponent(ctx, plan, c); err != nil {
-			return err
+			return stateReplacing, err
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // createMissingVolumes materializes absent volumes through compose, so they are
@@ -344,6 +371,32 @@ func (s *Service) restoreComponent(ctx context.Context, plan *restorePlan, c Com
 	}
 }
 
+// memberReader reads the decompressed content of an archive member. Close
+// releases the decompressor and the file.
+type memberReader struct {
+	*gzip.Reader
+	file io.Closer
+}
+
+func (m *memberReader) Close() error {
+	return errors.Join(m.Reader.Close(), m.file.Close())
+}
+
+// openMember opens a gzip-compressed member of a backup for reading.
+func openMember(root *Root, name string) (*memberReader, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		// The member is unusable; report why.
+		_ = f.Close()
+		return nil, &MemberError{Member: name, Check: "decompression", Err: err}
+	}
+	return &memberReader{Reader: gz, file: f}, nil
+}
+
 func (s *Service) restoreVolume(ctx context.Context, plan *restorePlan, c Component) error {
 	info, ok := plan.archive.Manifest.Volume(c)
 	if !ok {
@@ -355,21 +408,14 @@ func (s *Service) restoreVolume(ctx context.Context, plan *restorePlan, c Compon
 	}
 	s.info("restoring %s -> %s", c, volume)
 
-	f, err := plan.archive.root.Open(info.Member)
+	member, err := openMember(plan.archive.root, info.Member)
 	if err != nil {
 		return err
 	}
 	// read-only; a close error cannot change the bytes already read.
-	defer func() { _ = f.Close() }()
+	defer func() { _ = member.Close() }()
 
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return &MemberError{Member: info.Member, Check: "decompression", Err: err}
-	}
-	// a decompressor's close reports nothing a completed read has not.
-	defer func() { _ = gz.Close() }()
-
-	return s.cfg.Docker.ImportVolume(ctx, volume, gz)
+	return s.cfg.Docker.ImportVolume(ctx, volume, member)
 }
 
 // restoreTree empties the MIB source tree, then extracts the backup's copy into it.
@@ -387,25 +433,18 @@ func (s *Service) restoreTree(plan *restorePlan) error {
 	s.announce(dst)
 
 	s.info("restoring MIB source tree -> %s", plan.tree.Dir)
-	if plan.treeState.Files > 0 {
-		s.info("  removing %d existing file(s) first (replacement, not merge)", plan.treeState.Files)
+	if plan.treeState.Entries > 0 {
+		s.info("  removing %d existing file(s) first (replacement, not merge)", plan.treeState.existing())
 	}
 
-	f, err := plan.archive.root.Open(info.Member)
+	member, err := openMember(plan.archive.root, info.Member)
 	if err != nil {
 		return err
 	}
 	// read-only; a close error cannot change the bytes already read.
-	defer func() { _ = f.Close() }()
+	defer func() { _ = member.Close() }()
 
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return &MemberError{Member: info.Member, Check: "decompression", Err: err}
-	}
-	// a decompressor's close reports nothing a completed read has not.
-	defer func() { _ = gz.Close() }()
-
-	entries, err := ExtractTree(dst, base, gz)
+	entries, err := ExtractTree(dst, base, member)
 	if err != nil {
 		return err
 	}
@@ -495,13 +534,13 @@ func (s *Service) printTreePlan(plan *restorePlan, opts RestoreOptions) {
 	// volume. An operator scanning the plan must not have to infer it.
 	s.line("              NOTE:    this is a HOST DIRECTORY in your working tree,")
 	s.line("                       not a Docker volume")
-	if plan.treeState.Files == 0 {
+	if plan.treeState.Entries == 0 {
 		s.line("              current: empty or absent - nothing will be deleted")
 		s.line("              restore: %d entries from the backup", incoming.Entries)
 		s.line("              gate:    not required (no existing files)")
 		return
 	}
-	s.line("              current: %d files, %s", plan.treeState.Files, humanBytes(plan.treeState.Bytes))
+	s.line("              current: %d files, %s", plan.treeState.existing(), humanBytes(plan.treeState.Bytes))
 	s.line("              restore: %d entries from the backup", incoming.Entries)
 	s.line("                       (the directory is EMPTIED first, then extracted")
 	s.line("                       into - existing files are deleted, not merged)")
@@ -509,7 +548,7 @@ func (s *Service) printTreePlan(plan *restorePlan, opts RestoreOptions) {
 		s.line("              gate:    --allow-tree-overwrite given")
 		return
 	}
-	s.line("              gate:    REFUSED - replacing %d existing files", plan.treeState.Files)
+	s.line("              gate:    REFUSED - replacing %d existing files", plan.treeState.existing())
 	s.line("                       requires --allow-tree-overwrite")
 }
 
@@ -542,13 +581,4 @@ func (s *Service) currentVolumeSize(ctx context.Context, volume string) string {
 		return "unknown"
 	}
 	return humanBytes(size)
-}
-
-func containsString(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }

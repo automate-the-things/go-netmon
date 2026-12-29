@@ -294,7 +294,11 @@ class MonitoringApp {
 
         if (alarms.length === 0) {
             let empty;
-            if (state.unevaluated > 0) {
+            if (state.unevaluated > 0 && state.unevaluated < state.configured) {
+                empty = `${state.unevaluated} of ${state.configured} rules could not be ` +
+                    'evaluated, so this is not an all-clear. Check the expressions of those ' +
+                    'rules, and that Prometheus is answering.';
+            } else if (state.unevaluated > 0) {
                 empty = 'None of the rules could be evaluated, so this is not an ' +
                     'all-clear. Check that Prometheus is answering.';
             } else if (state.configured === 0) {
@@ -2126,6 +2130,10 @@ class MonitoringApp {
 
     renderDeviceInfo(device) {
         const container = document.getElementById('deviceInfo');
+        // The server states only whether a credential is set.
+        const credentials = /^v?3$/i.test(device.snmp_version || '')
+            ? [['Authentication password', device.auth_password_set], ['Privacy password', device.priv_password_set]]
+            : [['Community', device.community_set]];
         container.innerHTML = `
             <div class="info-grid">
                 <div class="info-item">
@@ -2142,12 +2150,13 @@ class MonitoringApp {
                 </div>
                 <div class="info-item">
                     <label>SNMP Version:</label>
-                    <span>${device.snmp_version || 'v2c'}</span>
+                    <span>${this.escapeHtml(device.snmp_version || 'v2c')}</span>
                 </div>
+                ${credentials.map(([label, set]) => `
                 <div class="info-item">
-                    <label>Community:</label>
-                    <span>${this.escapeHtml(device.community || 'public')}</span>
-                </div>
+                    <label>${label}:</label>
+                    <span>${set ? 'Set' : 'Not set'}</span>
+                </div>`).join('')}
             </div>
         `;
     }
@@ -2228,6 +2237,8 @@ class MonitoringApp {
         document.querySelector('#deviceForm input[name="id"]').value = '';
         // Enable name field for new devices
         document.querySelector('#deviceForm input[name="name"]').readOnly = false;
+        document.querySelector('#deviceForm input[name="community"]').placeholder = 'public';
+        document.getElementById('deviceMoveHint').hidden = true;
         this.syncDeviceVersionFields();
         this.showModal('deviceModal');
     }
@@ -2243,16 +2254,24 @@ class MonitoringApp {
             form.querySelector('input[name="name"]').value = device.name;
             form.querySelector('input[name="address"]').value = device.address;
             form.querySelector('select[name="snmp_version"]').value = device.snmp_version || 'v2c';
-            form.querySelector('input[name="community"]').value = device.community || 'public';
             form.querySelector('input[name="port"]').value = device.port || 161;
             // Absent is enabled: a device stored before the field existed is polled.
             form.querySelector('input[name="enabled"]').checked = device.enabled !== false;
 
             form.querySelector('input[name="username"]').value = device.username || '';
-            form.querySelector('select[name="auth_protocol"]').value = device.auth_protocol || 'SHA';
-            form.querySelector('select[name="priv_protocol"]').value = device.priv_protocol || 'AES';
-            // The password fields stay empty. The stored secret is not put back
-            // into the page, and blank means "unchanged" on save.
+            // A v3 device shows the protocols it has, none included: the server
+            // drops a password whose protocol an update takes away.
+            const isV3 = device.snmp_version === 'v3';
+            this.selectStoredOption(form.querySelector('select[name="auth_protocol"]'),
+                device.auth_protocol || (isV3 ? '' : 'SHA'));
+            this.selectStoredOption(form.querySelector('select[name="priv_protocol"]'),
+                device.priv_protocol || (isV3 ? '' : 'AES'));
+            // The credential fields stay empty: the server does not return a
+            // stored credential, and blank means "unchanged" on save.
+            const community = form.querySelector('input[name="community"]');
+            community.value = '';
+            community.placeholder = device.community_set ? 'leave blank to keep the stored one' : 'public';
+            document.getElementById('deviceMoveHint').hidden = false;
             form.querySelector('input[name="auth_password"]').value = '';
             form.querySelector('input[name="priv_password"]').value = '';
 
@@ -2287,7 +2306,21 @@ class MonitoringApp {
         const username = form.querySelector('input[name="username"]');
         if (username) username.required = isV3;
         const communityInput = form.querySelector('input[name="community"]');
-        if (communityInput) communityInput.required = !isV3;
+        // An edit may leave it blank: the server keeps the stored one.
+        const isEdit = form.querySelector('input[name="id"]').value !== '';
+        if (communityInput) communityInput.required = !isV3 && !isEdit;
+    }
+
+    // selectStoredOption selects a stored value, adding an option for one the
+    // form does not offer, such as a protocol set through the CLI.
+    selectStoredOption(select, value) {
+        if (![...select.options].some(option => option.value === value)) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = value;
+            select.appendChild(option);
+        }
+        select.value = value;
     }
 
     async saveDevice(formData) {
@@ -2320,7 +2353,9 @@ class MonitoringApp {
             if (auth) device.auth_password = auth;
             if (priv) device.priv_password = priv;
         } else {
-            device.community = formData.get('community');
+            // A blank community on an edit keeps the stored one.
+            const community = formData.get('community');
+            if (community) device.community = community;
         }
 
         if (isEdit) {
@@ -2339,7 +2374,9 @@ class MonitoringApp {
             });
 
             if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
+                // Show the server's reason, such as a credential it needs.
+                const reason = (await response.text()).trim();
+                throw new Error(reason || `HTTP error! status: ${response.status}`);
             }
 
             this.showNotification(`Device ${isEdit ? 'updated' : 'created'} successfully`, 'success');
@@ -2347,7 +2384,7 @@ class MonitoringApp {
             await this.loadStoredDevices();
         } catch (error) {
             console.error('Error saving device:', error);
-            this.showNotification(`Failed to ${isEdit ? 'update' : 'create'} device`, 'error');
+            this.showNotification(`Failed to ${isEdit ? 'update' : 'create'} device: ${error.message}`, 'error', 6000);
         }
     }
 
@@ -3685,7 +3722,8 @@ class MonitoringApp {
         return intent === undefined ? !!obj.polled : intent;
     }
 
-    // objectControl maps the server's verdict to a control: toggle, via-table, never or paused; unknown reasons get a toggle.
+    // objectControl maps the server's verdict to a control: toggle, via-table, capped-row, never or paused;
+    // unknown reasons get a toggle.
     objectControl(obj) {
         if (obj.polled) return 'toggle';
         switch (obj.reason) {
@@ -3693,6 +3731,8 @@ class MonitoringApp {
             case 'not-accessible':
             case 'not-current': return 'never';
             case 'module-disabled': return 'paused';
+            // A row node is only ever collected by its table's walk, so the table is its control.
+            case 'capped-by-max-oids': return obj.kind === 'entry' ? 'capped-row' : 'toggle';
             default: return 'toggle';
         }
     }
@@ -3790,6 +3830,17 @@ class MonitoringApp {
                     Ticking the box adds <code class="mono">${this.escapeHtml(this.anchoredPattern(obj.name))}</code>.</span>
                 `;
             case 'capped-by-max-oids':
+                if (this.objectControl(obj) === 'capped-row') {
+                    const table = this.objectTableFor(obj);
+                    const tableName = table ? this.escapeHtml(table.name) : 'its table';
+                    const advice = table && this.objectChecked(table)
+                        ? `${tableName} is ticked, so its walk returns this row once saved.`
+                        : `Tick ${tableName} to raise the cap and collect it.`;
+                    return `
+                        <span class="tag-badge">capped-by-max-oids</span>
+                        <span>The max-OIDs cap leaves out ${tableName}, and only its walk returns this row. ${advice}</span>
+                    `;
+                }
                 return `
                     <span class="tag-badge">capped-by-max-oids</span>
                     <span>The max-OIDs cap (${this.objectPicker.draft.max_oids || 0}) was already spent by the time the
@@ -3802,11 +3853,15 @@ class MonitoringApp {
 
     // ---- selection edits -------------------------------------------------
 
-    // maxOidsNeededFor counts the polled or capped objects at or before this one in server order.
+    // maxOidsNeededFor counts what the server's cap counts at or before this object, in server order: each
+    // polled or capped scalar and table, and a column only when no table the raised cap walks returns it.
     maxOidsNeededFor(target) {
+        const { plan, index } = this.objectPicker;
+        const spends = obj => !!obj && obj.kind !== 'entry' && (obj.polled || obj.reason === 'capped-by-max-oids');
         let needed = 0;
-        for (const obj of this.objectPicker.plan.objects || []) {
-            if (obj.polled || obj.reason === 'capped-by-max-oids') needed++;
+        for (const obj of plan.objects || []) {
+            const walked = obj.kind === 'column' && spends(index.get(obj.table_oid));
+            if (spends(obj) && !walked) needed++;
             if (obj.oid === target.oid) break;
         }
         return needed;
@@ -4393,6 +4448,7 @@ class MonitoringApp {
             'via-table': stopping
                 ? { glyph: '✓', cls: 'is-stopping', label: `Collected by the ${table.name} walk, which is unticked and will stop when saved` }
                 : { glyph: '✓', cls: 'is-on', label: `Collected by the ${table ? table.name : 'table'} walk` },
+            'capped-row': { glyph: '—', cls: 'is-never', label: `${obj.name} is collected only by the ${table ? table.name : 'table'} walk, which the max-OIDs cap leaves out` },
             never: { glyph: '—', cls: 'is-never', label: `${obj.name} cannot be polled` },
             paused: { glyph: '—', cls: 'is-never', label: `${obj.name} is not polled: the module is paused` }
         };

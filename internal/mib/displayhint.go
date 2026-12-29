@@ -48,11 +48,6 @@ type OctetSpec struct {
 	Terminator byte
 }
 
-// IsOctetHint reports whether the hint describes an octet string.
-func (h *DisplayHint) IsOctetHint() bool {
-	return len(h.Octets) > 0
-}
-
 // ParseDisplayHint parses a DISPLAY-HINT string. isInteger selects which of the
 // two grammars applies, since "d" is valid in both and means different things.
 func ParseDisplayHint(hint string, isInteger bool) (*DisplayHint, error) {

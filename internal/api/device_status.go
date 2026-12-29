@@ -100,53 +100,9 @@ func (st *StatusTracker) GetStatus(name string) *DeviceStatus {
 
 	// Return a copy to prevent external modifications
 	statusCopy := *status
-	if status.Tags != nil {
-		statusCopy.Tags = make(map[string]string, len(status.Tags))
-		for k, v := range status.Tags {
-			statusCopy.Tags[k] = v
-		}
-	}
+	statusCopy.Tags = copyTags(status.Tags)
 
 	return &statusCopy
-}
-
-// GetAllStatuses retrieves status for all devices
-// Returns a map of device name to status
-func (st *StatusTracker) GetAllStatuses() map[string]*DeviceStatus {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-
-	result := make(map[string]*DeviceStatus, len(st.statuses))
-	for name, status := range st.statuses {
-		statusCopy := *status
-		if status.Tags != nil {
-			statusCopy.Tags = make(map[string]string, len(status.Tags))
-			for k, v := range status.Tags {
-				statusCopy.Tags[k] = v
-			}
-		}
-		result[name] = &statusCopy
-	}
-
-	return result
-}
-
-// UpdateStatus updates the status for a device
-// If the device doesn't exist, it creates a new status entry
-func (st *StatusTracker) UpdateStatus(name string, status DeviceStatus) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	// Copy the status to prevent external modifications
-	statusCopy := status
-	if status.Tags != nil {
-		statusCopy.Tags = make(map[string]string, len(status.Tags))
-		for k, v := range status.Tags {
-			statusCopy.Tags[k] = v
-		}
-	}
-
-	st.statuses[name] = &statusCopy
 }
 
 // UpdatePollSuccess updates the status after a successful poll
@@ -203,33 +159,23 @@ func (st *StatusTracker) InitializeDevice(name, pollInterval string, tags map[st
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	tagsCopy := make(map[string]string, len(tags))
-	for k, v := range tags {
-		tagsCopy[k] = v
-	}
-
 	st.statuses[name] = &DeviceStatus{
 		Name:            name,
 		Connected:       false,
 		LastPollSuccess: false,
 		PollInterval:    pollInterval,
-		Tags:            tagsCopy,
+		Tags:            copyTags(tags),
 	}
 }
 
-// DeviceExists checks if a device exists in the tracker
-func (st *StatusTracker) DeviceExists(name string) bool {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-
-	_, exists := st.statuses[name]
-	return exists
-}
-
-// GetDeviceCount returns the total number of tracked devices
-func (st *StatusTracker) GetDeviceCount() int {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-
-	return len(st.statuses)
+// copyTags copies tags, so that a caller and the tracker never share a map.
+func copyTags(tags map[string]string) map[string]string {
+	if tags == nil {
+		return nil
+	}
+	tagsCopy := make(map[string]string, len(tags))
+	for k, v := range tags {
+		tagsCopy[k] = v
+	}
+	return tagsCopy
 }

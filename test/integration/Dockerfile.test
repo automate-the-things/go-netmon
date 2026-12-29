@@ -2,7 +2,7 @@
 # HELPER_BASE default. The helper is derived from this base precisely so that it
 # adds no artifact the suite did not already need; if the two drift apart the
 # host pulls two images instead of one, and that claim quietly stops holding.
-FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
 
 # Dependencies: net-snmp for snmptranslate, docker-cli for backup tests against the sibling dind daemon.
 RUN apk add --no-cache git make bash curl net-snmp net-snmp-tools docker-cli docker-cli-compose

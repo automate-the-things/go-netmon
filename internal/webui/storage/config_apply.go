@@ -107,7 +107,7 @@ func (s *Storage) prepareImport(doc *Config, pending []string) (*preparedImport,
 		Profiles:      state.configProfiles(),
 		Devices:       state.configDevices(),
 	}
-	ids := configIDs{devices: deviceIDsByName(state), profiles: state.profileNameByID}
+	ids := configIDs{devices: deviceIDsByName(state), profiles: state.profileIDByName}
 
 	return &preparedImport{
 		state:   state,
@@ -175,7 +175,9 @@ func (s *Storage) writeConfig(prepared *preparedImport) error {
 	return nil
 }
 
-// clearConfigKeys stages removal of every record the import replaces, reading the uncommitted store.
+// clearConfigKeys stages removal of every record the import replaces. It reads
+// the committed store and deletes through the batch, so it does not see what the
+// batch already holds.
 func (s *Storage) clearConfigKeys(batch *pebble.Batch) error {
 	for _, prefix := range configKeyPrefixes {
 		err := s.scanPrefix(prefix, func(key string, _ []byte) error {
@@ -285,6 +287,7 @@ func (w *configWriter) writeDevices() error {
 		}
 		if existing, kept := w.devices[d.Name]; kept {
 			record.ID, record.CreatedAt = existing.ID, existing.CreatedAt
+			keepV3Credentials(&record, &existing)
 		} else {
 			w.nextDeviceID++
 			record.ID = w.nextDeviceID
@@ -305,6 +308,29 @@ func (w *configWriter) writeDevices() error {
 		}
 	}
 	return nil
+}
+
+// keepV3Credentials carries the stored SNMPv3 credentials over to record. The
+// document has no field for them, so the stored ones are the only copy. A device
+// that leaves SNMPv3 loses them, as it does when it is edited in the web UI.
+func keepV3Credentials(record, stored *Device) {
+	if isSNMPv3(stored.SNMPVersion) && !isSNMPv3(record.SNMPVersion) {
+		return
+	}
+	record.Username = stored.Username
+	record.AuthProtocol = stored.AuthProtocol
+	record.AuthPassword = stored.AuthPassword
+	record.PrivProtocol = stored.PrivProtocol
+	record.PrivPassword = stored.PrivPassword
+}
+
+// isSNMPv3 reports whether version is a spelling of SNMPv3.
+func isSNMPv3(version string) bool {
+	switch normalizeSNMPVersion(version) {
+	case "3", "v3":
+		return true
+	}
+	return false
 }
 
 // writeAssignments stages one owner's MIB assignments.
@@ -399,7 +425,7 @@ func (s *Storage) counterValue(key string) (int64, error) {
 	return int64(binary.BigEndian.Uint64(data)), nil // #nosec G115 -- round-trip of a value written as an int64
 }
 
-// normalized returns the document ordered by name, default ports filled and empty pattern lists collapsed.
+// normalized returns the document ordered by name, default ports filled, SNMP versions normalized and empty pattern lists collapsed.
 func (c *Config) normalized() *Config {
 	normalized := &Config{
 		SchemaVersion: c.SchemaVersion,
@@ -417,6 +443,7 @@ func (c *Config) normalized() *Config {
 		if d.Port == 0 {
 			d.Port = DefaultDevicePort
 		}
+		d.SNMPVersion = normalizeSNMPVersion(d.SNMPVersion)
 		d.Profiles = sortedCopy(d.Profiles)
 		d.MIBs = normalizeAssignments(d.MIBs)
 		d.PollInterval = copyInterval(d.PollInterval)

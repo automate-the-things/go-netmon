@@ -71,6 +71,11 @@ func TestDeviceConfigToConfigDevice(t *testing.T) {
 			},
 		},
 		{
+			name:  "SNMPv1 is named as the poller names it",
+			input: DeviceConfig{Name: "legacy", SNMPVersion: "v1", Community: "public"},
+			want:  config.Device{Name: "legacy", SNMPVersion: "1", Community: "public"},
+		},
+		{
 			name:  "an empty device converts without inventing values",
 			input: DeviceConfig{},
 			want:  config.Device{},

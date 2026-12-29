@@ -1,17 +1,19 @@
 // Package api exposes the poller's own HTTP control surface: device
-// registration, poll status and health.
+// registration and poll status.
 package api
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/poller"
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 )
 
 // PollerControlHandler provides REST API endpoints for controlling the SNMP poller
@@ -107,23 +109,18 @@ func (h *PollerControlHandler) HandleRegisterDevice(w http.ResponseWriter, r *ht
 	// Add device to poller
 	ctx := r.Context()
 	if err := h.poller.AddDevice(ctx, device); err != nil {
-		log.Printf("Failed to register device %s: %v", req.Name, err)
+		slog.ErrorContext(ctx, "Failed to register device", "device", req.Name, "error", err)
 		h.respondError(w, registerFailureStatus(err), "failed to register device", err.Error())
 		return
 	}
 
-	// Initialize status tracker
-	pollInterval := fmt.Sprintf("%ds", device.PollInterval)
-	if device.PollInterval == 0 {
-		pollInterval = fmt.Sprintf("%ds", h.config.Global.DefaultPollInterval)
-	}
-	h.statusTracker.InitializeDevice(device.Name, pollInterval, device.Tags)
+	h.initializeStatus(device)
 
-	log.Printf("Successfully registered device: %s (address: %s, profile: %s)",
-		device.Name, device.Address, device.Profile)
+	slog.InfoContext(ctx, "Successfully registered device",
+		"device", device.Name, "address", device.Address, "profile", device.Profile)
 
 	// Return the created device
-	resp := h.deviceToResponse(device, nil)
+	resp := h.deviceToResponse(device)
 	h.respondJSON(w, http.StatusCreated, resp)
 }
 
@@ -144,7 +141,7 @@ func (h *PollerControlHandler) HandleUpdateDevice(w http.ResponseWriter, r *http
 	}
 
 	// Extract device name from URL path
-	deviceName := h.extractDeviceName(r.URL.Path)
+	deviceName := h.extractDeviceName(r.URL.EscapedPath())
 	if deviceName == "" {
 		h.respondError(w, http.StatusBadRequest, "device name is required", "")
 		return
@@ -170,34 +167,22 @@ func (h *PollerControlHandler) HandleUpdateDevice(w http.ResponseWriter, r *http
 		return
 	}
 
-	ctx := r.Context()
-
-	// Remove old device
-	if err := h.poller.RemoveDevice(deviceName); err != nil {
-		log.Printf("Warning: failed to remove old device %s: %v", deviceName, err)
-	}
-
 	// Convert request to config.Device
 	device := h.requestToDevice(&req)
 
-	// Add updated device
-	if err := h.poller.AddDevice(ctx, device); err != nil {
-		log.Printf("Failed to update device %s: %v", deviceName, err)
+	// A failed update leaves the old device polled.
+	if err := h.poller.UpdateDevice(r.Context(), device); err != nil {
+		slog.ErrorContext(r.Context(), "Failed to update device", "device", deviceName, "error", err)
 		h.respondError(w, http.StatusInternalServerError, "failed to update device", err.Error())
 		return
 	}
 
-	// Update status tracker
-	pollInterval := fmt.Sprintf("%ds", device.PollInterval)
-	if device.PollInterval == 0 {
-		pollInterval = fmt.Sprintf("%ds", h.config.Global.DefaultPollInterval)
-	}
-	h.statusTracker.InitializeDevice(device.Name, pollInterval, device.Tags)
+	h.initializeStatus(device)
 
-	log.Printf("Successfully updated device: %s", deviceName)
+	slog.InfoContext(r.Context(), "Successfully updated device", "device", deviceName)
 
 	// Return the updated device
-	resp := h.deviceToResponse(device, nil)
+	resp := h.deviceToResponse(device)
 	h.respondJSON(w, http.StatusOK, resp)
 }
 
@@ -209,7 +194,7 @@ func (h *PollerControlHandler) HandleRemoveDevice(w http.ResponseWriter, r *http
 	}
 
 	// Extract device name from URL path
-	deviceName := h.extractDeviceName(r.URL.Path)
+	deviceName := h.extractDeviceName(r.URL.EscapedPath())
 	if deviceName == "" {
 		h.respondError(w, http.StatusBadRequest, "device name is required", "")
 		return
@@ -217,7 +202,7 @@ func (h *PollerControlHandler) HandleRemoveDevice(w http.ResponseWriter, r *http
 
 	// Remove device from poller
 	if err := h.poller.RemoveDevice(deviceName); err != nil {
-		log.Printf("Failed to remove device %s: %v", deviceName, err)
+		slog.ErrorContext(r.Context(), "Failed to remove device", "device", deviceName, "error", err)
 		h.respondError(w, http.StatusNotFound, "device not found", err.Error())
 		return
 	}
@@ -225,7 +210,7 @@ func (h *PollerControlHandler) HandleRemoveDevice(w http.ResponseWriter, r *http
 	// Remove from status tracker
 	h.statusTracker.RemoveDevice(deviceName)
 
-	log.Printf("Successfully removed device: %s", deviceName)
+	slog.InfoContext(r.Context(), "Successfully removed device", "device", deviceName)
 
 	// Return success response
 	h.respondJSON(w, http.StatusOK, map[string]string{
@@ -247,14 +232,6 @@ func (h *PollerControlHandler) HandleListDevices(w http.ResponseWriter, r *http.
 	// Build device list with status
 	devices := make([]DeviceResponse, 0, len(workerStatus))
 	for _, worker := range workerStatus {
-		// Get status from tracker, with the poller's own view of whether the
-		// device is answering merged in.
-		status := h.statusTracker.GetStatus(worker.DeviceName)
-		if status == nil {
-			status = neverPolled(worker)
-		}
-		applyReachability(status, worker)
-
 		// Create device response from worker's device config
 		device := DeviceResponse{
 			Name:         worker.Device.Name,
@@ -265,7 +242,7 @@ func (h *PollerControlHandler) HandleListDevices(w http.ResponseWriter, r *http.
 			Profile:      worker.Device.Profile,
 			Modules:      worker.Device.Modules,
 			Tags:         worker.Device.Tags,
-			Status:       status,
+			Status:       h.workerStatus(worker),
 		}
 
 		devices = append(devices, device)
@@ -287,7 +264,7 @@ func (h *PollerControlHandler) HandleGetDeviceStatus(w http.ResponseWriter, r *h
 	}
 
 	// Extract device name from URL path
-	deviceName := h.extractDeviceName(r.URL.Path)
+	deviceName := h.extractStatusDeviceName(r.URL.EscapedPath())
 	if deviceName == "" {
 		h.respondError(w, http.StatusBadRequest, "device name is required", "")
 		return
@@ -303,15 +280,24 @@ func (h *PollerControlHandler) HandleGetDeviceStatus(w http.ResponseWriter, r *h
 	h.respondJSON(w, http.StatusOK, status)
 }
 
-// deviceStatus merges the tracker's last poll with the poller's reachability; nil only when neither knows the device.
-func (h *PollerControlHandler) deviceStatus(deviceName string) *DeviceStatus {
-	status := h.statusTracker.GetStatus(deviceName)
+// initializeStatus starts tracking a device the poller has just taken on.
+// requestToDevice has already given it an interval.
+func (h *PollerControlHandler) initializeStatus(device *config.Device) {
+	h.statusTracker.InitializeDevice(device.Name, fmt.Sprintf("%ds", device.PollInterval), device.Tags)
+}
 
+// deviceStatus returns a device's status; nil only when neither the tracker nor the poller knows the device.
+func (h *PollerControlHandler) deviceStatus(deviceName string) *DeviceStatus {
 	worker, polling := h.poller.WorkerStatus(deviceName)
 	if !polling {
-		return status
+		return h.statusTracker.GetStatus(deviceName)
 	}
+	return h.workerStatus(worker)
+}
 
+// workerStatus merges the tracker's last poll of a device with the poller's reachability.
+func (h *PollerControlHandler) workerStatus(worker poller.WorkerStatus) *DeviceStatus {
+	status := h.statusTracker.GetStatus(worker.DeviceName)
 	if status == nil {
 		status = neverPolled(worker)
 	}
@@ -347,25 +333,28 @@ func applyReachability(status *DeviceStatus, worker poller.WorkerStatus) {
 // validateRegisterRequest validates the register device request
 func (h *PollerControlHandler) validateRegisterRequest(req *RegisterDeviceRequest) error {
 	if req.Name == "" {
-		return fmt.Errorf("name is required")
+		return errors.New("name is required")
 	}
 	if req.Address == "" {
-		return fmt.Errorf("address is required")
+		return errors.New("address is required")
 	}
 	if req.SNMPVersion == "" {
-		return fmt.Errorf("snmp_version is required")
+		return errors.New("snmp_version is required")
 	}
 	if req.SNMPVersion != "1" && req.SNMPVersion != "2c" && req.SNMPVersion != "3" {
-		return fmt.Errorf("snmp_version must be '1', '2c' or '3'")
+		return errors.New("snmp_version must be '1', '2c' or '3'")
+	}
+	if err := snmppolicy.Check(req.SNMPVersion, req.AuthProtocol, req.PrivProtocol); err != nil {
+		return err
 	}
 	if (req.SNMPVersion == "1" || req.SNMPVersion == "2c") && req.Community == "" {
-		return fmt.Errorf("community is required for SNMPv1 and SNMPv2c")
+		return errors.New("community is required for SNMPv1 and SNMPv2c")
 	}
 	if req.SNMPVersion == "3" && req.Username == "" {
-		return fmt.Errorf("username is required for SNMPv3")
+		return errors.New("username is required for SNMPv3")
 	}
 	if req.PollInterval < 0 {
-		return fmt.Errorf("poll_interval must be non-negative")
+		return errors.New("poll_interval must be non-negative")
 	}
 
 	return nil
@@ -403,7 +392,7 @@ func (h *PollerControlHandler) requestToDevice(req *RegisterDeviceRequest) *conf
 }
 
 // deviceToResponse converts a config.Device to a DeviceResponse
-func (h *PollerControlHandler) deviceToResponse(device *config.Device, status *DeviceStatus) DeviceResponse {
+func (h *PollerControlHandler) deviceToResponse(device *config.Device) DeviceResponse {
 	return DeviceResponse{
 		Name:         device.Name,
 		Address:      device.Address,
@@ -413,35 +402,51 @@ func (h *PollerControlHandler) deviceToResponse(device *config.Device, status *D
 		Profile:      device.Profile,
 		Modules:      device.Modules,
 		Tags:         device.Tags,
-		Status:       status,
 	}
 }
 
-// extractDeviceName extracts the device name from URL path
-// Expects paths like: /api/poller/devices/{name} or /api/poller/devices/{name}/status
-func (h *PollerControlHandler) extractDeviceName(path string) string {
-	// Remove trailing slash if present
-	path = strings.TrimSuffix(path, "/")
+// extractDeviceName returns the device named by the escaped path of a device operation, /api/poller/devices/{name}.
+// A path of any other shape, the status path included, names no device. A trailing slash is ignored.
+func (h *PollerControlHandler) extractDeviceName(escapedPath string) string {
+	return deviceNameIn(strings.TrimSuffix(escapedPath, "/"))
+}
 
-	// Split path and extract device name
-	parts := strings.Split(path, "/")
+// extractStatusDeviceName returns the device named by the escaped path of a status read, /api/poller/devices/{name}/status.
+// A path of any other shape names no device. A trailing slash is ignored.
+func (h *PollerControlHandler) extractStatusDeviceName(escapedPath string) string {
+	devicePath, isStatus := strings.CutSuffix(strings.TrimSuffix(escapedPath, "/"), "/status")
+	if !isStatus {
+		return ""
+	}
+	return deviceNameIn(devicePath)
+}
 
-	// Expected format: ["", "api", "poller", "devices", "{name}"] or
-	//                  ["", "api", "poller", "devices", "{name}", "status"]
-	if len(parts) >= 5 {
-		return parts[4]
+// deviceNameIn returns the name in /api/poller/devices/{name}, or "" for any other path.
+//
+// The name is one segment of the path and is decoded once, so a name with a
+// slash in it is not taken for the shorter name in front of the slash.
+func deviceNameIn(escapedPath string) string {
+	// ["", "api", "poller", "devices", "{name}"]
+	parts := strings.Split(escapedPath, "/")
+	if len(parts) != 5 {
+		return ""
 	}
 
-	return ""
+	name, err := url.PathUnescape(parts[4])
+	if err != nil {
+		return ""
+	}
+
+	return name
 }
 
 // respondJSON sends a JSON response
-func (h *PollerControlHandler) respondJSON(w http.ResponseWriter, status int, data interface{}) {
+func (h *PollerControlHandler) respondJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 
 	if err := json.NewEncoder(w).Encode(data); err != nil {
-		log.Printf("Error encoding JSON response: %v", err)
+		slog.Error("Error encoding JSON response", "error", err)
 	}
 }
 

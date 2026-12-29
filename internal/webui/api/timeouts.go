@@ -7,6 +7,7 @@ import "time"
 //	SNMPProbeTimeout × SNMPProbeAttempts ≤ SNMPProbeBudget ≤ HandlerBudget < ServerWriteTimeout
 //	PollerRequestTimeout                  < PollerSyncBudget ≤ HandlerBudget < ServerWriteTimeout
 //	PollerRequestTimeout                  < FleetStatusBudget ≤ HandlerBudget < ServerWriteTimeout
+//	WalkBudget                            < WalkWriteTimeout < client.DefaultTimeout
 const (
 	// SNMPProbeTimeout is the deadline for a single SNMP request attempt. A
 	// device that has not answered in this long on a LAN is not going to.
@@ -60,6 +61,17 @@ const (
 	// connection deadline to this instead and the rest of the server keeps the
 	// tight budget it needs.
 	ConfigImportBudget = 10 * time.Minute
+
+	// WalkBudget caps one SNMP walk, and is outside the chain above for the
+	// same reason: a large subtree takes longer than HandlerBudget. It is
+	// shorter than the API client's default timeout, so a caller using that
+	// default receives the timeout answer instead of giving up first.
+	WalkBudget = 50 * time.Second
+
+	// WalkWriteTimeout is the connection deadline the walk handlers set for
+	// themselves. It leaves a walk that spends all of WalkBudget time to write
+	// its answer.
+	WalkWriteTimeout = WalkBudget + 5*time.Second
 
 	// ServerReadTimeout bounds reading a request, including its body.
 	ServerReadTimeout = 15 * time.Second

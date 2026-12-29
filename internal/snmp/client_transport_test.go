@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/gosnmp/gosnmp"
-
-	"github.com/jeremyhahn/go-netmon/internal/config"
 )
 
 // sysDescrOID and friends are the scalars GetDeviceInfo asks for, in the order
@@ -43,12 +41,7 @@ func systemGroup() []gosnmp.SnmpPDU {
 func newUnconnectedClient(t *testing.T) *Client {
 	t.Helper()
 
-	client, err := NewClient(&config.Device{
-		Name:        "unconnected",
-		Address:     "127.0.0.1:161",
-		SNMPVersion: "2c",
-		Community:   "public",
-	}, agentTimeout, 0)
+	client, err := NewClient(pollableDevice("unconnected", "127.0.0.1:161"), agentTimeout, 0)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -77,12 +70,7 @@ func TestClientConnect(t *testing.T) {
 }
 
 func TestClientConnectUnroutableAddress(t *testing.T) {
-	client, err := NewClient(&config.Device{
-		Name:        "unroutable",
-		Address:     unroutableAddress,
-		SNMPVersion: "2c",
-		Community:   "public",
-	}, agentTimeout, 0)
+	client, err := NewClient(pollableDevice("unroutable", unroutableAddress), agentTimeout, 0)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -220,22 +208,19 @@ func TestClientGetMultipleWithoutConnection(t *testing.T) {
 	}
 }
 
-func TestClientGetBulk(t *testing.T) {
+// TestClientGetMultipleSharesOneTimestamp: one response is one sample, so every
+// value in it carries the same stamp.
+func TestClientGetMultipleSharesOneTimestamp(t *testing.T) {
 	agent := newTestAgent(t, systemGroup()...)
 	client := newAgentClient(t, agent)
 
-	results, err := client.GetBulk([]string{"1.3.6.1.2.1.1"}, 3)
+	results, err := client.GetMultiple([]string{sysDescrOID, sysUpTimeOID, sysNameOID})
 	if err != nil {
-		t.Fatalf("GetBulk: %v", err)
+		t.Fatalf("GetMultiple: %v", err)
 	}
 	if len(results) != 3 {
-		t.Fatalf("got %d results, want the 3 repetitions requested", len(results))
+		t.Fatalf("got %d results, want 3", len(results))
 	}
-	if normalizeOID(results[0].OID) != sysDescrOID {
-		t.Errorf("first result is %s, want the first object under the root", results[0].OID)
-	}
-
-	// One GETBULK is one sample, so every varbind carries the same stamp.
 	for i, result := range results[1:] {
 		if !result.Timestamp.Equal(results[0].Timestamp) {
 			t.Errorf("result %d is stamped %v, want the single time %v shared by the response",
@@ -244,39 +229,16 @@ func TestClientGetBulk(t *testing.T) {
 	}
 }
 
-func TestClientGetBulkRejectsEmptyOIDs(t *testing.T) {
+func TestClientGetMultipleSendsNothingForNoOIDs(t *testing.T) {
 	agent := newTestAgent(t, systemGroup()...)
 	client := newAgentClient(t, agent)
 
-	if _, err := client.GetBulk(nil, 10); err == nil {
-		t.Fatal("GetBulk with no OIDs reported success")
+	before := agent.requests.Load()
+	if _, err := client.GetMultiple(nil); err == nil {
+		t.Fatal("GetMultiple with no OIDs reported success")
 	}
-	if agent.requests.Load() != 0 {
-		t.Error("an empty GETBULK was put on the wire instead of being rejected")
-	}
-}
-
-func TestClientGetBulkWithoutConnection(t *testing.T) {
-	client := newUnconnectedClient(t)
-
-	if _, err := client.GetBulk([]string{"1.3.6.1.2.1.1"}, 5); err == nil {
-		t.Fatal("GetBulk on an unconnected client reported success")
-	}
-}
-
-func TestClientWalkAll(t *testing.T) {
-	agent := newTestAgent(t, systemGroup()...)
-	client := newAgentClient(t, agent)
-
-	results, err := client.WalkAll("1.3.6.1.2.1.1")
-	if err != nil {
-		t.Fatalf("WalkAll: %v", err)
-	}
-	if len(results) != len(systemGroup()) {
-		t.Fatalf("walked %d objects, want %d", len(results), len(systemGroup()))
-	}
-	if normalizeOID(results[0].OID) != sysDescrOID {
-		t.Errorf("walk started at %s, want %s", results[0].OID, sysDescrOID)
+	if agent.requests.Load() != before {
+		t.Error("an empty GET was put on the wire instead of being rejected")
 	}
 }
 
@@ -291,9 +253,12 @@ func TestClientBulkWalkAll(t *testing.T) {
 	if len(results) != len(systemGroup()) {
 		t.Fatalf("bulk-walked %d objects, want %d", len(results), len(systemGroup()))
 	}
+	if normalizeOID(results[0].OID) != sysDescrOID {
+		t.Errorf("walk started at %s, want %s", results[0].OID, sysDescrOID)
+	}
 }
 
-func TestClientWalkStreamsEveryObject(t *testing.T) {
+func TestClientBulkWalkAllKeepsNumericOrder(t *testing.T) {
 	agent := newTestAgent(t,
 		counter("1.3.6.1.2.1.2.2.1.10.1", 100),
 		counter("1.3.6.1.2.1.2.2.1.10.2", 200),
@@ -301,12 +266,9 @@ func TestClientWalkStreamsEveryObject(t *testing.T) {
 	)
 	client := newAgentClient(t, agent)
 
-	var seen []string
-	if err := client.Walk("1.3.6.1.2.1.2.2.1.10", func(r *Result) error {
-		seen = append(seen, normalizeOID(r.OID))
-		return nil
-	}); err != nil {
-		t.Fatalf("Walk: %v", err)
+	results, err := client.BulkWalkAll("1.3.6.1.2.1.2.2.1.10")
+	if err != nil {
+		t.Fatalf("BulkWalkAll: %v", err)
 	}
 
 	want := []string{
@@ -314,62 +276,19 @@ func TestClientWalkStreamsEveryObject(t *testing.T) {
 		"1.3.6.1.2.1.2.2.1.10.2",
 		"1.3.6.1.2.1.2.2.1.10.10",
 	}
-	if len(seen) != len(want) {
-		t.Fatalf("walked %v, want %v", seen, want)
+	if len(results) != len(want) {
+		t.Fatalf("walked %d objects, want %d", len(results), len(want))
 	}
 	for i := range want {
-		if seen[i] != want[i] {
-			t.Errorf("object %d is %s, want %s", i, seen[i], want[i])
+		if got := normalizeOID(results[i].OID); got != want[i] {
+			t.Errorf("object %d is %s, want %s", i, got, want[i])
 		}
 	}
 }
 
-func TestClientBulkWalkStreamsEveryObject(t *testing.T) {
-	agent := newTestAgent(t,
-		counter("1.3.6.1.2.1.2.2.1.16.1", 11),
-		counter("1.3.6.1.2.1.2.2.1.16.2", 22),
-	)
-	client := newAgentClient(t, agent)
-
-	count := 0
-	if err := client.BulkWalk("1.3.6.1.2.1.2.2.1.16", func(*Result) error {
-		count++
-		return nil
-	}); err != nil {
-		t.Fatalf("BulkWalk: %v", err)
-	}
-	if count != 2 {
-		t.Errorf("bulk walk yielded %d objects, want 2", count)
-	}
-}
-
-func TestClientWalkPropagatesCallbackError(t *testing.T) {
-	agent := newTestAgent(t, systemGroup()...)
-	client := newAgentClient(t, agent)
-
-	stop := errors.New("caller gave up")
-	err := client.Walk("1.3.6.1.2.1.1", func(*Result) error { return stop })
-	if err == nil {
-		t.Fatal("a walk whose callback failed reported success")
-	}
-	if !errors.Is(err, stop) {
-		t.Errorf("error %v does not wrap the callback's error", err)
-	}
-}
-
-func TestClientWalkWithoutConnection(t *testing.T) {
+func TestClientBulkWalkAllWithoutConnection(t *testing.T) {
 	client := newUnconnectedClient(t)
-	noop := func(*Result) error { return nil }
 
-	if err := client.Walk("1.3.6.1.2.1.1", noop); err == nil {
-		t.Error("Walk on an unconnected client reported success")
-	}
-	if err := client.BulkWalk("1.3.6.1.2.1.1", noop); err == nil {
-		t.Error("BulkWalk on an unconnected client reported success")
-	}
-	if _, err := client.WalkAll("1.3.6.1.2.1.1"); err == nil {
-		t.Error("WalkAll on an unconnected client reported success")
-	}
 	if _, err := client.BulkWalkAll("1.3.6.1.2.1.1"); err == nil {
 		t.Error("BulkWalkAll on an unconnected client reported success")
 	}

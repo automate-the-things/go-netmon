@@ -2,7 +2,7 @@ package metrics
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +12,7 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // TableIndexCache holds the MIB-derived metadata that names and labels the
@@ -82,6 +83,7 @@ type TableIndexInfo struct {
 	IndexNames []string // Names of index columns (e.g., ["ifIndex"])
 	IndexOIDs  []string // OIDs of index columns
 	IndexTypes []string // Types of index columns (Integer32, IpAddress, etc.)
+	IndexSizes []int    // Fixed octet counts of a learned table's InetAddress columns, zero for the others
 
 	// IndexColumns is the MIB-declared description of each index column:
 	// resolved type, base type, IMPLIED flag and fixed width. It is empty
@@ -99,7 +101,7 @@ func NewTableIndexCache(store *storage.Storage) *TableIndexCache {
 	}
 
 	if err := cache.Refresh(); err != nil {
-		log.Printf("Warning: Failed to load table metadata: %v", err)
+		slog.Warn("Failed to load MIB table metadata", "error", err)
 	}
 
 	return cache
@@ -161,8 +163,8 @@ func (c *TableIndexCache) Refresh() error {
 	mibIndexRebuilds.WithLabelValues(rebuildOutcomeSuccess).Inc()
 	mibIndexLastRebuildTimestamp.SetToCurrentTime()
 
-	log.Printf("[TABLE INDEX CACHE] Indexed %d MIB objects and %d tables with index information",
-		c.index().objectCount(), len(c.index().tables))
+	slog.Info("Indexed MIB objects and tables",
+		"objects", c.index().objectCount(), "tables", len(c.index().tables))
 
 	return nil
 }
@@ -281,8 +283,8 @@ func (c *TableIndexCache) tableInfoFor(oid *mib.OIDMetadata) *TableIndexInfo {
 	if entryOID == "" {
 		entryOIDInfo, err := c.storage.GetOIDByName(oid.Module, oid.Name)
 		if err != nil {
-			log.Printf("Warning: Could not find OID for table entry %s in module %s: %v",
-				oid.Name, oid.Module, err)
+			slog.Warn("Failed to find the OID of a table entry",
+				"entry", oid.Name, "module", oid.Module, "error", err)
 			return nil
 		}
 		entryOID = entryOIDInfo.OID
@@ -290,7 +292,7 @@ func (c *TableIndexCache) tableInfoFor(oid *mib.OIDMetadata) *TableIndexInfo {
 
 	tableInfo := &TableIndexInfo{
 		TableOID:     oid.Parent, // Parent of entry is the table
-		EntryOID:     normalizeOID(entryOID),
+		EntryOID:     snmpoid.DotOID(entryOID),
 		IndexNames:   oid.Index,
 		IndexOIDs:    make([]string, len(oid.Index)),
 		IndexTypes:   make([]string, len(oid.Index)),
@@ -313,8 +315,8 @@ func (c *TableIndexCache) tableInfoFor(oid *mib.OIDMetadata) *TableIndexInfo {
 	for i, indexName := range oid.Index {
 		indexOID, err := c.storage.GetOIDByName(oid.Module, indexName)
 		if err != nil {
-			log.Printf("Warning: Could not find index column %s in module %s: %v",
-				indexName, oid.Module, err)
+			slog.Warn("Failed to find an index column",
+				"column", indexName, "module", oid.Module, "error", err)
 			continue
 		}
 		tableInfo.IndexOIDs[i] = indexOID.OID
@@ -360,19 +362,20 @@ func statusColumnsOf(columns []*mib.OIDMetadata, normalizedEntry string) []statu
 // extractColumnID extracts the column ID from a column OID
 // For example: columnOID=".1.3.6.1.2.1.2.2.1.2", entryOID=".1.3.6.1.2.1.2.2.1" -> "2"
 func extractColumnID(columnOID, entryOID string) string {
-	normalizedCol := normalizeOID(columnOID)
-	normalizedEntry := normalizeOID(entryOID)
+	columnID, _, _ := splitInstanceOID(columnOID, entryOID)
+	return columnID
+}
 
-	if !strings.HasPrefix(normalizedCol, normalizedEntry+".") {
-		return ""
+// splitInstanceOID splits what follows a table's entry OID into the column ID
+// and the index parts, and reports false for an OID that is not below the
+// entry. A column OID without a row has no index parts.
+func splitInstanceOID(oid, entryOID string) (string, []string, bool) {
+	suffix, below := strings.CutPrefix(snmpoid.DotOID(oid), snmpoid.DotOID(entryOID)+".")
+	if !below {
+		return "", nil, false
 	}
-
-	suffix := strings.TrimPrefix(normalizedCol, normalizedEntry+".")
 	parts := strings.Split(suffix, ".")
-	if len(parts) > 0 {
-		return parts[0]
-	}
-	return ""
+	return parts[0], parts[1:], true
 }
 
 // CacheFriendlyNames caches the status-column names of one poll of a device.
@@ -398,17 +401,8 @@ func (c *TableIndexCache) CacheFriendlyNames(deviceName string, results []*snmp.
 		}
 
 		// Extract the column ID and index from the OID
-		normalizedOID := normalizeOID(result.OID)
-		normalizedEntry := normalizeOID(tableInfo.EntryOID)
-
-		if !strings.HasPrefix(normalizedOID, normalizedEntry+".") {
-			continue
-		}
-
-		suffix := strings.TrimPrefix(normalizedOID, normalizedEntry+".")
-		parts := strings.Split(suffix, ".")
-
-		if len(parts) < 2 {
+		columnID, indexParts, below := splitInstanceOID(result.OID, tableInfo.EntryOID)
+		if !below || len(indexParts) == 0 {
 			continue
 		}
 
@@ -417,9 +411,6 @@ func (c *TableIndexCache) CacheFriendlyNames(deviceName string, results []*snmp.
 			rows = make(map[friendlyRow]string)
 			polled[tableInfo.EntryOID] = rows
 		}
-
-		columnID := parts[0]
-		indexParts := parts[1:]
 
 		// Check if this column ID matches any status column
 		for _, statusCol := range statusCols {
@@ -448,6 +439,9 @@ func (c *TableIndexCache) CacheFriendlyNames(deviceName string, results []*snmp.
 // For BGP: OID "1.3.6.1.4.1.9.9.187.1.2.8.1.1.1.4.203.0.113.218.1.1" with indexes
 // ["cbgpPeer2Type", "cbgpPeer2RemoteAddr", "cbgpPeer2RemoteAddrType", "cbgpPeer2AddrFamilyAfi", "cbgpPeer2AddrFamilySafi"]
 // returns labels for peer address, AFI, SAFI, etc.
+//
+// Only tests call it, some of them from other packages; a poll uses
+// extractIndexLabels.
 func (c *TableIndexCache) ExtractIndexLabels(deviceName, oid string) map[string]string {
 	return c.extractIndexLabels(c.index(), deviceName, oid)
 }
@@ -462,29 +456,10 @@ func (c *TableIndexCache) extractIndexLabels(index *mibIndex, deviceName, oid st
 		return nil
 	}
 
-	// The index suffix is what follows the column OID.
-
-	// Find where the entry OID ends in the full OID
-	normalizedOID := normalizeOID(oid)
-	normalizedEntry := normalizeOID(tableInfo.EntryOID)
-
-	if !strings.HasPrefix(normalizedOID, normalizedEntry+".") {
-		// OID doesn't match expected pattern
+	_, indexParts, below := splitInstanceOID(oid, tableInfo.EntryOID)
+	if !below {
 		return nil
 	}
-
-	// Extract the part after entryOID.columnID
-	// The OID structure is: entryOID.columnID.index1.index2...
-	// We need to skip entryOID and the first number (columnID)
-	suffix := strings.TrimPrefix(normalizedOID, normalizedEntry+".")
-	parts := strings.Split(suffix, ".")
-
-	if len(parts) < 1 {
-		return nil
-	}
-
-	// First part is the column ID, rest are index values
-	indexParts := parts[1:]
 
 	// Parse index values based on index types
 	labels := buildIndexLabels(tableInfo, indexParts)
@@ -532,7 +507,11 @@ func buildIndexLabels(tableInfo *TableIndexInfo, indexParts []string) map[string
 			if indexType == "" {
 				indexType = inferTypeFromName(indexName)
 			}
-			value, consumed = parseIndexValue(indexParts[pos:], indexType)
+			if indexType == "InetAddress" && i < len(tableInfo.IndexSizes) && tableInfo.IndexSizes[i] > 0 {
+				value, consumed = renderFixedAddress(indexParts[pos:], tableInfo.IndexSizes[i])
+			} else {
+				value, consumed = parseIndexValue(indexParts[pos:], indexType)
+			}
 		}
 
 		if value != "" {
@@ -553,10 +532,10 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 		return "", 0
 	}
 
-	// Address types are OCTET STRING with their own rendering; InetAddress has a leading family sub-identifier.
+	// Address types are OCTET STRING with their own rendering; InetAddress has a leading length or family sub-identifier.
 	switch column.Type {
-	case "IpAddress", "InetAddress", "InetAddressIPv4", "InetAddressIPv6":
-		return parseIndexValue(parts, column.Type)
+	case "IpAddress", "InetAddress", "InetAddressIPv4", "InetAddressIPv6", "InetAddressIPv4z", "InetAddressIPv6z":
+		return decodeAddressColumn(parts, column)
 	}
 
 	switch column.BaseType {
@@ -599,6 +578,31 @@ func decodeIndexColumn(parts []string, column mib.IndexColumn) (string, int) {
 	return parseIndexValue(parts, indexType)
 }
 
+// decodeAddressColumn decodes a column of an address type.
+func decodeAddressColumn(parts []string, column mib.IndexColumn) (string, int) {
+	// A fixed SIZE leaves no prefix to read the format from.
+	if column.Type == "InetAddress" && column.FixedLength > 0 {
+		return renderFixedAddress(parts, column.FixedLength)
+	}
+	return parseIndexValue(parts, column.Type)
+}
+
+// renderFixedAddress renders an InetAddress of a fixed SIZE. INET-ADDRESS-MIB
+// has addresses of 4 and 16 octets, and of 8 and 20 with a zone; the octets of
+// any other size stay as they arrived.
+func renderFixedAddress(parts []string, length int) (string, int) {
+	switch length {
+	case 4, 16:
+		return renderAddress(parts, 0, length)
+	case 8, 20:
+		return renderZonedAddress(parts, length-4)
+	}
+	if len(parts) < length {
+		return "", len(parts)
+	}
+	return strings.Join(parts[:length], "."), length
+}
+
 // subIDLength reads the length prefix of a variable-length index and reports
 // whether the sub-identifiers it announces are actually present.
 func subIDLength(parts []string) (int, bool) {
@@ -639,22 +643,7 @@ func inferTypeFromName(indexName string) string {
 		return "InetAddress"
 	}
 
-	// Common type indicators
-	if strings.Contains(lowerName, "type") && !strings.Contains(lowerName, "subtype") {
-		return "Integer32"
-	}
-
-	// AFI/SAFI are integers
-	if strings.Contains(lowerName, "afi") || strings.Contains(lowerName, "safi") {
-		return "Integer32"
-	}
-
-	// Index fields are typically integers
-	if strings.HasSuffix(lowerName, "index") || strings.HasSuffix(lowerName, "id") {
-		return "Integer32"
-	}
-
-	// Default to integer for unknown
+	// Everything else, types, AFI/SAFI and index fields included, is an integer.
 	return "Integer32"
 }
 
@@ -672,17 +661,18 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 
 	case "IpAddress":
 		// IPv4 address - 4 octets
-		if len(parts) < 4 {
-			return "", len(parts)
-		}
-		return fmt.Sprintf("%s.%s.%s.%s", parts[0], parts[1], parts[2], parts[3]), 4
+		return renderAddress(parts, 0, 4)
 
 	case "InetAddress", "InetAddressIPv4", "InetAddressIPv6":
-		// InetAddress appears as type.length.octets or, after a separate type index, as length.octets; the first values decide which.
-		if len(parts) < 1 {
-			return "", 0
+		// The family types have a fixed SIZE, so their octets carry no prefix.
+		if indexType == "InetAddressIPv4" && len(parts) >= 4 {
+			return renderAddress(parts, 0, 4)
+		}
+		if indexType == "InetAddressIPv6" && len(parts) >= 16 {
+			return renderAddress(parts, 0, 16)
 		}
 
+		// InetAddress appears as type.length.octets or, after a separate type index, as length.octets; the first values decide which.
 		firstVal, err := strconv.Atoi(parts[0])
 		if err != nil {
 			return parts[0], 1
@@ -691,25 +681,7 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 		// Check if this looks like length-only format (starts with 4 or 16)
 		if firstVal == 4 || firstVal == 16 {
 			// Format: length.octets
-			length := firstVal
-			if len(parts) < length+1 {
-				return "", len(parts)
-			}
-
-			switch length {
-			case 4:
-				// IPv4
-				result := fmt.Sprintf("%s.%s.%s.%s", parts[1], parts[2], parts[3], parts[4])
-				return result, 5
-			case 16:
-				// IPv6
-				octets := make([]string, 16)
-				for i := 0; i < 16; i++ {
-					octets[i] = parts[1+i]
-				}
-				result := formatIPv6(octets)
-				return result, 17
-			}
+			return renderAddress(parts, 1, firstVal)
 		}
 
 		// Otherwise, assume type.length.octets format
@@ -723,35 +695,23 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 			return parts[0], 1
 		}
 
-		if addrType == 1 && length == 4 { // IPv4
-			if len(parts) < 6 { // type + length + 4 octets
-				return "", len(parts)
-			}
-			result := fmt.Sprintf("%s.%s.%s.%s", parts[2], parts[3], parts[4], parts[5])
-			return result, 6
-		} else if addrType == 2 && length == 16 { // IPv6
-			if len(parts) < 18 { // type + length + 16 octets
-				return "", len(parts)
-			}
-			// Convert 16 octets to IPv6 format
-			octets := make([]string, 16)
-			for i := 0; i < 16; i++ {
-				octets[i] = parts[2+i]
-			}
-			result := formatIPv6(octets)
-			return result, 18
+		// Family 1 is IPv4 and family 2 is IPv6.
+		if (addrType == 1 && length == 4) || (addrType == 2 && length == 16) {
+			return renderAddress(parts, 2, length)
 		}
 
 		// If we reach here, none of the format checks matched
 		return parts[0], 1
 
-	case "OCTET STRING", "OctetString", "DisplayString":
+	case "InetAddressIPv4z":
+		return renderZonedAddress(parts, 4)
+
+	case "InetAddressIPv6z":
+		return renderZonedAddress(parts, 16)
+
+	case "OCTET STRING", "OctetString", "DisplayString", "InetAddressDNS":
 		// Variable length string
 		// First part is the length
-		if len(parts) < 1 {
-			return "", 0
-		}
-
 		length, err := strconv.Atoi(parts[0])
 		if err != nil || length == 0 {
 			return parts[0], 1
@@ -778,6 +738,42 @@ func parseIndexValue(parts []string, indexType string) (string, int) {
 	}
 }
 
+// renderAddress renders the 4 or 16 octets that start at offset as an IPv4 or
+// IPv6 address and returns it with the count consumed; truncated input consumes
+// the rest.
+func renderAddress(parts []string, offset, length int) (string, int) {
+	end := offset + length
+	if len(parts) < end {
+		return "", len(parts)
+	}
+	octets := parts[offset:end]
+	if length == 16 {
+		return formatIPv6(octets), end
+	}
+	return strings.Join(octets, "."), end
+}
+
+// renderZonedAddress renders an address of the given length and the four-octet
+// zone index after it as address%zone.
+func renderZonedAddress(parts []string, length int) (string, int) {
+	end := length + 4
+	if len(parts) < end {
+		return "", len(parts)
+	}
+
+	var zone uint32
+	for _, part := range parts[length:end] {
+		octet, err := strconv.ParseUint(part, 10, 8)
+		if err != nil {
+			return strings.Join(parts[:end], "."), end
+		}
+		zone = zone<<8 | uint32(octet)
+	}
+
+	address, _ := renderAddress(parts, 0, length)
+	return address + "%" + strconv.FormatUint(uint64(zone), 10), end
+}
+
 // formatIPv6 formats 16 octets as an IPv6 address
 func formatIPv6(octets []string) string {
 	// Convert octets to hex words
@@ -789,14 +785,6 @@ func formatIPv6(octets []string) string {
 		words[i] = fmt.Sprintf("%x", word)
 	}
 	return strings.Join(words, ":")
-}
-
-// normalizeOID ensures OID has consistent format (with leading dot)
-func normalizeOID(oid string) string {
-	if !strings.HasPrefix(oid, ".") {
-		return "." + oid
-	}
-	return oid
 }
 
 // ConvertStatusColumnsToInfoMetrics creates info metrics for status columns (both string and enum).
@@ -838,22 +826,10 @@ func ConvertStatusColumnsToInfoMetrics(
 		}
 
 		// Extract column ID and index from OID
-		normalizedOID := normalizeOID(result.OID)
-		normalizedEntry := normalizeOID(tableInfo.EntryOID)
-
-		if !strings.HasPrefix(normalizedOID, normalizedEntry+".") {
+		columnID, indexParts, below := splitInstanceOID(result.OID, tableInfo.EntryOID)
+		if !below || len(indexParts) == 0 {
 			continue
 		}
-
-		suffix := strings.TrimPrefix(normalizedOID, normalizedEntry+".")
-		parts := strings.Split(suffix, ".")
-
-		if len(parts) < 2 {
-			continue
-		}
-
-		columnID := parts[0]
-		indexParts := parts[1:]
 
 		// Check if this column ID matches any status column
 		for _, statusCol := range statusCols {
@@ -922,7 +898,7 @@ func ConvertSNMPResultsWithTableIndexes(
 
 		// Export learned tables back to index cache
 		if exported := oidLearner.ExportToIndexCache(indexCache); exported > 0 {
-			log.Printf("[OID LEARNER] Exported %d learned tables to index cache", exported)
+			slog.Info("Exported learned tables to the table index cache", "tables", exported)
 		}
 	}
 	samples := make([]*Sample, 0, len(results))

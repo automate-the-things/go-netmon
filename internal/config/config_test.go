@@ -7,7 +7,14 @@ import (
 	"time"
 )
 
-func TestLoadFromFile_ValidConfig(t *testing.T) {
+// loadFile loads path the way the programs do: named by CONFIG_PATH, no flags.
+func loadFile(t *testing.T, path string) (*Config, error) {
+	t.Helper()
+	t.Setenv(ConfigPathEnvVar, path)
+	return LoadWithOverrides(nil)
+}
+
+func TestLoadWithOverrides_ValidConfig(t *testing.T) {
 	// Create a temporary config file
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
@@ -44,9 +51,7 @@ metrics:
 devices:
   - name: "test-device"
     address: "203.0.113.1"
-    snmp_version: "2c"
-    community: "public"
-    poll_interval: 60
+` + pollableYAML() + `    poll_interval: 60
     enabled: true
 
 logging:
@@ -59,7 +64,7 @@ logging:
 		t.Fatalf("Failed to write config file: %v", err)
 	}
 
-	config, err := LoadFromFile(configPath)
+	config, err := loadFile(t, configPath)
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
 	}
@@ -96,7 +101,7 @@ logging:
 	}
 }
 
-func TestLoadFromFile_WithDefaults(t *testing.T) {
+func TestLoadWithOverrides_WithDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
 
@@ -113,16 +118,14 @@ metrics:
 devices:
   - name: "test-device"
     address: "203.0.113.1"
-    snmp_version: "2c"
-    community: "public"
-    enabled: true
+` + pollableYAML() + `    enabled: true
 `
 
 	if err := os.WriteFile(configPath, []byte(minimalConfig), 0644); err != nil {
 		t.Fatalf("Failed to write config file: %v", err)
 	}
 
-	config, err := LoadFromFile(configPath)
+	config, err := loadFile(t, configPath)
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
 	}
@@ -142,14 +145,14 @@ devices:
 	}
 }
 
-func TestLoadFromFile_FileNotFound(t *testing.T) {
-	_, err := LoadFromFile("/nonexistent/config.yaml")
+func TestLoadWithOverrides_FileNotFound(t *testing.T) {
+	_, err := loadFile(t, "/nonexistent/config.yaml")
 	if err == nil {
 		t.Fatal("Expected error for nonexistent file, got nil")
 	}
 }
 
-func TestLoadFromFile_InvalidYAML(t *testing.T) {
+func TestLoadWithOverrides_InvalidYAML(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
 
@@ -162,7 +165,7 @@ invalid: yaml: content:
 		t.Fatalf("Failed to write config file: %v", err)
 	}
 
-	_, err := LoadFromFile(configPath)
+	_, err := loadFile(t, configPath)
 	if err == nil {
 		t.Fatal("Expected error for invalid YAML, got nil")
 	}
@@ -194,7 +197,7 @@ func TestConfig_Validate_MissingRequiredFields(t *testing.T) {
 		{
 			// An empty device list is valid: devices can be registered
 			// dynamically after startup via the poller control API or
-			// WebUI config sync (see docs/CONFIG_SYNC.md), so Validate
+			// WebUI config sync (see docs/startup-sync/engineering.md), so Validate
 			// must not reject it.
 			name: "no devices configured",
 			config: Config{
@@ -249,16 +252,6 @@ func TestDevice_Validate(t *testing.T) {
 		expectError bool
 	}{
 		{
-			name: "valid SNMPv2c device",
-			device: Device{
-				Name:        "test",
-				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
-				Community:   "public",
-			},
-			expectError: false,
-		},
-		{
 			name: "valid SNMPv3 device",
 			device: Device{
 				Name:        "test",
@@ -294,15 +287,6 @@ func TestDevice_Validate(t *testing.T) {
 				// "2" is not a supported version.
 				SNMPVersion: "2",
 				Community:   "public",
-			},
-			expectError: true,
-		},
-		{
-			name: "SNMPv2c missing community",
-			device: Device{
-				Name:        "test",
-				Address:     "203.0.113.1",
-				SNMPVersion: "2c",
 			},
 			expectError: true,
 		},
@@ -379,30 +363,6 @@ func TestConfig_GetEnabledDevices(t *testing.T) {
 		if !device.Enabled {
 			t.Errorf("Device %s should be enabled", device.Name)
 		}
-	}
-}
-
-func TestConfig_GetDeviceByName(t *testing.T) {
-	config := Config{
-		Devices: []Device{
-			{Name: "device1", Address: "192.0.2.1", SNMPVersion: "2c", Community: "public", Enabled: true},
-			{Name: "device2", Address: "192.0.2.2", SNMPVersion: "2c", Community: "public", Enabled: true},
-		},
-	}
-
-	// Test existing device
-	device, found := config.GetDeviceByName("device1")
-	if !found {
-		t.Error("Expected to find device1")
-	}
-	if device.Address != "192.0.2.1" {
-		t.Errorf("Expected address 192.0.2.1, got %s", device.Address)
-	}
-
-	// Test non-existent device
-	_, found = config.GetDeviceByName("nonexistent")
-	if found {
-		t.Error("Expected not to find nonexistent device")
 	}
 }
 

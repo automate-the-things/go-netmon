@@ -1,4 +1,4 @@
-# Tags and publishes a release when a green push to main carries a new, untagged VERSION; docs/operations/releasing.md.
+# Tags and publishes a release when a green push to main carries a new, untagged VERSION; docs/release/engineering.md.
 
 name: Auto Release
 

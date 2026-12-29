@@ -13,6 +13,7 @@ import (
 	"github.com/gosnmp/gosnmp"
 
 	"github.com/jeremyhahn/go-netmon/internal/config"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 	"github.com/jeremyhahn/go-netmon/internal/testsupport"
 )
 
@@ -67,10 +68,15 @@ type testAgent struct {
 	wg sync.WaitGroup
 }
 
-// newTestAgent starts an agent serving pdus and stops it when the test ends.
+// newTestAgent starts an agent serving pdus to agentDevice and stops it when
+// the test ends.
 func newTestAgent(t *testing.T, pdus ...gosnmp.SnmpPDU) *testAgent {
 	t.Helper()
-	return newConfiguredAgent(t, func(*testAgent) {}, pdus...)
+	engine, err := testsupport.NewPollableEngine()
+	if err != nil {
+		t.Fatalf("agent keys: %v", err)
+	}
+	return newConfiguredAgent(t, func(a *testAgent) { a.usm = engine }, pdus...)
 }
 
 // newConfiguredAgent is newTestAgent with configure applied before the agent
@@ -202,7 +208,7 @@ func (a *testAgent) get(requested []gosnmp.SnmpPDU) []gosnmp.SnmpPDU {
 			continue
 		}
 		out = append(out, gosnmp.SnmpPDU{
-			Name: normalizeOID(want.Name),
+			Name: snmpoid.TrimOID(want.Name),
 			Type: gosnmp.NoSuchObject,
 		})
 	}
@@ -253,7 +259,7 @@ func (a *testAgent) getBulk(request *gosnmp.SnmpPacket) []gosnmp.SnmpPDU {
 // successor returns the first served object after oid, or an endOfMibView
 // marker once the walk has run off the end of the subtree.
 func (a *testAgent) successor(oid string) gosnmp.SnmpPDU {
-	target := normalizeOID(oid)
+	target := snmpoid.TrimOID(oid)
 	for _, entry := range a.mib {
 		if oidLess(target, entry.Name) {
 			return entry
@@ -264,27 +270,24 @@ func (a *testAgent) successor(oid string) gosnmp.SnmpPDU {
 
 // lookup finds the object named oid exactly.
 func (a *testAgent) lookup(oid string) (gosnmp.SnmpPDU, bool) {
-	target := normalizeOID(oid)
+	target := snmpoid.TrimOID(oid)
 	for _, entry := range a.mib {
-		if normalizeOID(entry.Name) == target {
+		if snmpoid.TrimOID(entry.Name) == target {
 			return entry, true
 		}
 	}
 	return gosnmp.SnmpPDU{}, false
 }
 
-// normalizeOID strips the leading dot gosnmp puts on decoded names so that
-// dotted and undotted forms of the same OID compare equal.
-func normalizeOID(oid string) string {
-	return strings.TrimPrefix(oid, ".")
-}
+// normalizeOID is the name client_transport_test.go has for snmpoid.TrimOID.
+var normalizeOID = snmpoid.TrimOID
 
 // oidLess reports whether a sorts before b in SNMP lexicographic order, which
 // compares sub-identifiers numerically rather than as text: 1.3.6.1.2.1.1.10
 // follows 1.3.6.1.2.1.1.9, where a string comparison would put it first.
 func oidLess(a, b string) bool {
-	as := strings.Split(normalizeOID(a), ".")
-	bs := strings.Split(normalizeOID(b), ".")
+	as := strings.Split(snmpoid.TrimOID(a), ".")
+	bs := strings.Split(snmpoid.TrimOID(b), ".")
 
 	for i := 0; i < len(as) && i < len(bs); i++ {
 		av, aErr := strconv.Atoi(as[i])
@@ -302,10 +305,27 @@ func oidLess(a, b string) bool {
 	return len(as) < len(bs)
 }
 
-// agentDevice describes a device pointing at the agent.
+// agentDevice describes a device this build can poll, pointing at the agent.
 func agentDevice(t *testing.T, a *testAgent) *config.Device {
 	t.Helper()
-	return agentDeviceVersion(t, a, "2c")
+	return pollableDevice("agent-"+t.Name(), a.addr())
+}
+
+// pollableDevice describes a device this build can poll.
+func pollableDevice(name, address string) *config.Device {
+	access := testsupport.PollableAccess()
+	return &config.Device{
+		Name:         name,
+		Address:      address,
+		SNMPVersion:  access.SNMPVersion,
+		Community:    access.Community,
+		Username:     access.Username,
+		AuthProtocol: access.AuthProtocol,
+		AuthPassword: access.AuthPassword,
+		PrivProtocol: access.PrivProtocol,
+		PrivPassword: access.PrivPassword,
+		Enabled:      true,
+	}
 }
 
 // agentDeviceVersion is agentDevice for a stated SNMP version.

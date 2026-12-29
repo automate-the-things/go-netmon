@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-netmon/internal/mib"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // metricNamePrefix is prepended to every metric name this package emits.
@@ -25,11 +26,11 @@ func newObjectNameIndex(oids []*mib.OIDMetadata) *objectNameIndex {
 	index := &objectNameIndex{metricNames: make(map[string]string, len(oids))}
 
 	for _, oid := range instantiableObjects(oids) {
-		key := strings.TrimPrefix(oid.OID, ".")
+		key := snmpoid.TrimOID(oid.OID)
 		if _, exists := index.metricNames[key]; exists {
 			continue
 		}
-		index.metricNames[key] = metricNamePrefix + SanitizeMetricName(oid.Name)
+		index.metricNames[key] = numericMetricName(oid.Name)
 
 		subIDs := countSubIDs(key)
 		if index.minSubIDs == 0 || subIDs < index.minSubIDs {
@@ -51,7 +52,7 @@ func (ix *objectNameIndex) metricNameFor(instanceOID string) (string, bool) {
 		return "", false
 	}
 
-	candidate := strings.TrimPrefix(instanceOID, ".")
+	candidate := snmpoid.TrimOID(instanceOID)
 
 	// Probe prefixes longest first, only those within the indexed length bounds.
 	for subIDs := countSubIDs(candidate); subIDs >= ix.minSubIDs; subIDs-- {

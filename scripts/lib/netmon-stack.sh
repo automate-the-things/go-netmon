@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Shared helpers for backup and restore; sourced. Docker objects are addressed by derived name and checked by compose project label.
+# Shared helpers for backup.sh, restore.sh and verify-stack.sh; sourced. Docker objects are addressed by derived name and checked by compose project label.
 
 # --- configuration --------------------------------------------------------
 
-# Compose project the stack occupies. Pinned, never inherited.
+# Compose project the stack occupies: go-netmon, unless the environment sets
+# NETMON_PROJECT. Never derived from the directory name, as compose would do.
 NETMON_PROJECT="${NETMON_PROJECT:-go-netmon}"
 
 # Docker client. Overridable so the test suite can substitute a stub and run
@@ -29,6 +30,9 @@ NETMON_PROM_URL="${NETMON_PROM_URL:-http://localhost:9091}"
 # Manifest schema: 1 has volumes[] and config_files[]; 2 adds trees[] for host directories. Restore accepts both.
 # shellcheck disable=SC2034  # consumed by backup.sh and restore.sh
 NETMON_MANIFEST_SCHEMA=2
+
+# The lists below are the shell tooling's only copy; internal/backup/component.go
+# holds netmon-backup's, and run-tests.sh checks that the two agree.
 
 # Restorable components, in the order they are applied. Host-side content
 # (config files, the MIB source tree) is restored before the volumes, so the
@@ -152,9 +156,17 @@ compose_volume_names() {
     compose config --volumes
 }
 
-# compose_running_services lists services with a running container.
+# compose_running_services [STATE...] lists the services with a container in one
+# of the states, and fails when compose does. The default is every state in which
+# a container can write to its volume, now or without a further command.
+# compose adds up every --status; a second --filter would replace the first.
 compose_running_services() {
-    compose ps --services --filter status=running 2>/dev/null || true
+    local state args=()
+    [ "$#" -gt 0 ] || set -- running restarting paused
+    for state in "$@"; do
+        args+=(--status "$state")
+    done
+    compose ps --services "${args[@]}"
 }
 
 # compose_service_images emits "service<TAB>image<TAB>image-id" for every
@@ -195,11 +207,18 @@ component_volume() {
     esac
 }
 
+# comma_list prints its arguments separated by ", ".
+comma_list() {
+    local list
+    printf -v list '%s, ' "$@"
+    printf '%s' "${list%, }"
+}
+
 # component_description explains, in operator terms, what a component holds.
 # Restore plans must say what is being destroyed, not just name a volume.
 component_description() {
     case "$1" in
-    config) printf 'bind-mounted repository config (%s)' "${NETMON_CONFIG_FILES[*]}" ;;
+    config) printf 'bind-mounted repository config (%s)' "$(comma_list "${NETMON_CONFIG_FILES[@]}")" ;;
     mibs) printf 'MIB source tree bind-mounted read-only into the poller and web UI' ;;
     webui) printf 'devices, profiles, MIB assignments, poll intervals, MIB catalog' ;;
     poller) printf 'poller MIB metadata store and uploaded MIB files' ;;
@@ -207,6 +226,15 @@ component_description() {
     grafana) printf 'Grafana database and dashboards' ;;
     *) return 1 ;;
     esac
+}
+
+# component_help prints the components part of a usage text.
+component_help() {
+    local c
+    printf 'Components: %s\n\n' "$(comma_list "${NETMON_COMPONENTS[@]}")"
+    for c in "${NETMON_COMPONENTS[@]}"; do
+        printf '  %-8s %s\n' "$c" "$(component_description "$c")"
+    done
 }
 
 # is_component returns success if the name is a known component.
@@ -240,14 +268,20 @@ volume_exists() {
     "$DOCKER" volume inspect "$1" >/dev/null 2>&1
 }
 
+# volume_project prints the compose project label of a volume, or nothing when
+# the volume has no label or cannot be inspected.
+volume_project() {
+    "$DOCKER" volume inspect "$1" \
+        --format '{{index .Labels "com.docker.compose.project"}}' 2>/dev/null || true
+}
+
 # assert_volume_owned refuses to touch a volume that does not carry the pinned
 # project's compose label. This is the check that keeps the tooling away from
 # the unlabelled look-alike volume on this host.
 assert_volume_owned() {
     local vol="$1" project
     volume_exists "$vol" || die "volume not found: $vol"
-    project="$("$DOCKER" volume inspect "$vol" \
-        --format '{{index .Labels "com.docker.compose.project"}}' 2>/dev/null || true)"
+    project="$(volume_project "$vol")"
     if [ "$project" != "$NETMON_PROJECT" ]; then
         die "volume '$vol' is labelled project '${project:-<none>}', not '$NETMON_PROJECT'; refusing to touch it"
     fi
@@ -273,8 +307,7 @@ report_unmanaged_volumes() {
     local vol project found=0
     while read -r vol; do
         [ -z "$vol" ] && continue
-        project="$("$DOCKER" volume inspect "$vol" \
-            --format '{{index .Labels "com.docker.compose.project"}}' 2>/dev/null || true)"
+        project="$(volume_project "$vol")"
         [ "$project" = "$NETMON_PROJECT" ] && continue
         if [ "$found" -eq 0 ]; then
             warn "volumes resembling stack volumes but not labelled project '$NETMON_PROJECT' (ignored, never touched):"
@@ -391,6 +424,16 @@ tree_file_count() {
     find "$1" -type f | wc -l | tr -d ' '
 }
 
+# tree_entry_count counts everything below a host directory: files, directories
+# and links. Prints 0 for a directory that does not exist.
+tree_entry_count() {
+    [ -d "$1" ] || {
+        printf '0'
+        return 0
+    }
+    find "$1" -mindepth 1 -printf '.' | wc -c | tr -d ' '
+}
+
 # tree_bytes reports the apparent size of a host directory's contents.
 tree_bytes() {
     [ -d "$1" ] || {
@@ -432,29 +475,33 @@ tar_entry_count() {
 # manifest_path echoes the manifest location inside a backup directory.
 manifest_path() { printf '%s/manifest.json' "$1"; }
 
-# manifest_get reads a jq expression from a backup's manifest.
-manifest_get() {
-    local backup_dir="$1" expr="$2"
-    jq -r "$expr" "$(manifest_path "$backup_dir")"
-}
+# --- component lists ------------------------------------------------------
 
-# validate_component_list aborts on an unknown component name; run it in the caller's shell before parse_component_list.
-validate_component_list() {
-    local raw="$1" item items
-    IFS=',' read -r -a items <<<"$raw"
+# read_component_list splits the comma-separated list $2 into the array named
+# $1 and aborts on an unknown name. Run it in the caller's shell, so that the
+# abort ends the script.
+read_component_list() {
+    local -n _components="$1"
+    local item items
+    _components=()
+    IFS=',' read -r -a items <<<"$2"
     for item in "${items[@]}"; do
         [ -z "$item" ] && continue
         is_component "$item" ||
             die "unknown component '$item' (valid: ${NETMON_COMPONENTS[*]})"
+        _components+=("$item")
     done
 }
 
-# parse_component_list echoes a comma-separated component list one per line.
-# Call validate_component_list first; this function assumes valid input.
-parse_component_list() {
-    local raw="$1" item items
-    IFS=',' read -r -a items <<<"$raw"
-    for item in "${items[@]}"; do
-        [ -n "$item" ] && printf '%s\n' "$item"
+# filter_skipped prints the names after $1 that the comma-separated list $1
+# does not hold, one per line.
+filter_skipped() {
+    local skip="$1" c
+    shift
+    for c in "$@"; do
+        case ",$skip," in
+        *",$c,"*) ;;
+        *) printf '%s\n' "$c" ;;
+        esac
     done
 }

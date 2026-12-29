@@ -15,7 +15,8 @@ share_dir="${SHARE_DIR:-/usr/local/share/go-netmon}"
 unit_dir="${UNIT_DIR:-/etc/systemd/system}"
 force_config="${FORCE_CONFIG:-}"
 with_prometheus="${WITH_PROMETHEUS:-}"
-start_services="${START_SERVICES:-1}"
+# Unset means start; empty, which deploy.sh --no-start passes, means do not.
+start_services="${START_SERVICES-1}"
 
 log() { printf '  %s\n' "$*"; }
 
@@ -124,7 +125,11 @@ if [[ -n "$units_changed" ]]; then
 fi
 
 for u in "${units[@]}"; do
-    systemctl enable "$u" >/dev/null 2>&1
+    if ! enable_output="$(systemctl enable "$u" 2>&1)"; then
+        printf '%s\n' "$enable_output" >&2
+        echo "cannot enable $u; no service was started" >&2
+        exit 1
+    fi
 done
 log "units enabled: ${units[*]}"
 

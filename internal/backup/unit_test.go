@@ -546,12 +546,6 @@ func TestNewFillsInDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if svc.Project() != "go-netmon" {
-		t.Fatalf("Project() = %q", svc.Project())
-	}
-	if svc.RepoRoot() != root.Path() {
-		t.Fatalf("RepoRoot() = %q", svc.RepoRoot())
-	}
 	if svc.DefaultBackupDir() != root.Path()+"/backups" {
 		t.Fatalf("DefaultBackupDir() = %q", svc.DefaultBackupDir())
 	}
@@ -570,6 +564,7 @@ func (nopDocker) ForeignContainers(context.Context) ([]Container, error)      { 
 func (nopDocker) ComposeVolumes(context.Context) ([]string, error)            { return nil, nil }
 func (nopDocker) ComposeServices(context.Context) ([]ComposeService, error)   { return nil, nil }
 func (nopDocker) RunningServices(context.Context) ([]string, error)           { return nil, nil }
+func (nopDocker) ActiveServices(context.Context) (a, r []string, err error)   { return nil, nil, nil }
 func (nopDocker) StopServices(context.Context, []string) error                { return nil }
 func (nopDocker) StartServices(context.Context, []string) error               { return nil }
 func (nopDocker) CreateVolumes(context.Context) error                         { return nil }

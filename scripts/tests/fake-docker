@@ -12,6 +12,7 @@
 #   volumes/<name>/data/...   volume contents
 #   volumes/<name>/project    compose project label (absent = unlabelled)
 #   running                   services currently "running"
+#   restarting, paused        if present, services in that state
 #   containers                one per line:
 #                             "<id> <project> <config_files> [running|exited]"
 #                             The state defaults to "running" when omitted. It
@@ -20,6 +21,14 @@
 #                             container is still a foreign container.
 #   ps-status                 if present, "docker ps" fails with this exit code
 #   inspect-status            if present, "docker inspect" fails with this code
+#   start-status              if present, "compose start" starts only the first
+#                             service named and fails with this exit code
+#   start-restarting          if present, that failing start leaves the services
+#                             it lists "restarting"
+#   late-service              if present, the service it names starts right after
+#                             the next "compose ps" has answered
+#   ps-fail-at                if present, the Nth "compose ps" from now fails,
+#                             where N is the number it holds; the others answer
 #   compose-volumes           logical volume names the compose file defines
 #   services.json             compose service -> image mapping
 #   images                    images this daemon has, one per line; a name not
@@ -70,14 +79,26 @@ ps_filter() {
 # sentinel that a legal input can forge.
 compose_ps_status=""
 compose_ps_status_seen=0
+compose_ps_statuses=()
 compose_ps_filter() {
     case "$1" in
         "status="*)
             [ "$compose_ps_status_seen" -eq 0 ] || die "compose ps: two status filters given ('$compose_ps_status' then '${1#status=}')"
             compose_ps_status_seen=1
-            compose_ps_status="${1#status=}" ;;
+            compose_ps_status="${1#status=}"
+            compose_ps_add_status "$compose_ps_status" ;;
         *) die "unsupported 'compose ps' filter '$1'. This stub understands only
   status=<state>." ;;
+    esac
+}
+
+# compose_ps_add_status records one wanted state. Real compose adds up every
+# --status, while a second --filter replaces the first.
+compose_ps_add_status() {
+    case "$1" in
+    running | restarting | paused) compose_ps_statuses+=("$1") ;;
+    *) die "unsupported 'compose ps' status '$1'; this stub models
+  running, restarting and paused" ;;
     esac
 }
 
@@ -182,58 +203,81 @@ cmd_compose() {
         # "status=exited", or to no filter at all, returned the running
         # services and every test still passed. Same shape as the ps-filter
         # defect the ownership check shipped three times.
-        local cps_services=0 cps_status="" cps_i=1 cps_expect=0
+        local cps_services=0 cps_state cps_want cps_found="" cps_i=1 cps_expect=""
         while [ "$cps_i" -lt "${#args[@]}" ]; do
-            if [ "$cps_expect" -eq 1 ]; then
-                compose_ps_filter "${args[$cps_i]}"
-                cps_expect=0
+            if [ -n "$cps_expect" ]; then
+                "$cps_expect" "${args[$cps_i]}"
+                cps_expect=""
                 cps_i=$((cps_i + 1))
                 continue
             fi
             case "${args[$cps_i]}" in
             --services)  cps_services=1 ;;
-            --filter)    cps_expect=1 ;;
+            --filter)    cps_expect=compose_ps_filter ;;
             --filter=*)  compose_ps_filter "${args[$cps_i]#--filter=}" ;;
+            --status)    cps_expect=compose_ps_add_status ;;
+            --status=*)  compose_ps_add_status "${args[$cps_i]#--status=}" ;;
             *) die "unsupported 'compose ps' argument '${args[$cps_i]}'. This stub
-  understands --services and a status filter. Anything else is refused rather
+  understands --services, --status and a status filter. Anything else is refused rather
   than ignored: an argument this stub drops is one the code under test believes
   it applied." ;;
             esac
             cps_i=$((cps_i + 1))
         done
-        [ "$cps_expect" -eq 0 ] || die "compose ps: --filter was given with no value"
+        [ -z "$cps_expect" ] || die "compose ps: --filter or --status was given with no value"
         [ "$cps_services" -eq 1 ] || die "compose ps: this stub models only the --services listing"
-        cps_status="$compose_ps_status"
-        case "$cps_status" in
-        running) cat "$root/running" 2>/dev/null || true ;;
-        "") die "compose ps: no status filter given; this stub refuses to answer an
+        [ "${#compose_ps_statuses[@]}" -gt 0 ] || die "compose ps: no status filter given; this stub refuses to answer an
   unfiltered listing, because the caller that drops its filter gets the same
-  answer as the caller that keeps it" ;;
-        *) die "unsupported 'compose ps' status filter '$cps_status'; this stub models
-  only status=running" ;;
-        esac
+  answer as the caller that keeps it"
+        if [ -f "$root/ps-fail-at" ]; then
+            local cps_left
+            cps_left=$(($(cat "$root/ps-fail-at") - 1))
+            if [ "$cps_left" -eq 0 ]; then
+                rm -f "$root/ps-fail-at"
+                printf 'fake-docker: forced compose ps failure\n' >&2
+                exit 1
+            fi
+            printf '%s\n' "$cps_left" >"$root/ps-fail-at"
+        fi
+        for cps_state in running restarting paused; do
+            for cps_want in "${compose_ps_statuses[@]}"; do
+                [ "$cps_want" = "$cps_state" ] || continue
+                cps_found+="$(cat "$root/$cps_state" 2>/dev/null || true)"$'\n'
+                break
+            done
+        done
+        # Real compose answers an empty listing with one blank line.
+        printf '%s\n' "$(printf '%s' "$cps_found" | awk 'NF && !seen[$0]++')"
+        if [ -f "$root/late-service" ]; then
+            cat "$root/late-service" >>"$root/running"
+            rm -f "$root/late-service"
+        fi
         ;;
     stop)
         # STOPS ONLY THE SERVICES NAMED. It used to truncate the running set
         # whatever it was handed, so a regression that stopped the wrong subset
         # -- or all four when it meant two -- was invisible. restore.sh stops a
         # subset and restarts exactly that subset; the difference is an outage.
-        local cs_services=() cs_svc cs_hit cs_keep=()
+        local cs_services=() cs_svc cs_hit cs_state cs_keep
         cs_services=("${args[@]:1}")
         compose_require_services stop "${cs_services[@]}"
-        while read -r cs_svc; do
-            [ -n "$cs_svc" ] || continue
-            cs_hit=0
-            for cs_known in "${cs_services[@]}"; do
-                [ "$cs_known" = "$cs_svc" ] && cs_hit=1
-            done
-            [ "$cs_hit" -eq 1 ] || cs_keep+=("$cs_svc")
-        done <"$root/running"
-        if [ "${#cs_keep[@]}" -gt 0 ]; then
-            printf '%s\n' "${cs_keep[@]}" >"$root/running"
-        else
-            : >"$root/running"
-        fi
+        for cs_state in running restarting paused; do
+            [ "$cs_state" = running ] || [ -f "$root/$cs_state" ] || continue
+            cs_keep=()
+            while read -r cs_svc; do
+                [ -n "$cs_svc" ] || continue
+                cs_hit=0
+                for cs_known in "${cs_services[@]}"; do
+                    [ "$cs_known" = "$cs_svc" ] && cs_hit=1
+                done
+                [ "$cs_hit" -eq 1 ] || cs_keep+=("$cs_svc")
+            done <"$root/$cs_state"
+            if [ "${#cs_keep[@]}" -gt 0 ]; then
+                printf '%s\n' "${cs_keep[@]}" >"$root/$cs_state"
+            else
+                : >"$root/$cs_state"
+            fi
+        done
         printf 'stopped\n' >>"$root/actions"
         ;;
     start)
@@ -248,6 +292,12 @@ cmd_compose() {
         local start_services=()
         start_services=("${args[@]:1}")
         compose_require_services start "${start_services[@]}"
+        if [ -f "$root/start-status" ]; then
+            printf '%s\n' "${start_services[0]}" >"$root/running"
+            [ ! -f "$root/start-restarting" ] || cat "$root/start-restarting" >"$root/restarting"
+            printf 'fake-docker: forced compose start failure\n' >&2
+            exit "$(cat "$root/start-status")"
+        fi
         printf '%s\n' "${start_services[@]}" >"$root/running"
         printf 'started\n' >>"$root/actions"
         ;;
@@ -275,6 +325,7 @@ cmd_compose() {
         done <"$root/compose-volumes"
         if [ "${args[1]:-}" != "--no-start" ]; then
             jq -r '.services | keys[]' "$root/services.json" >"$root/running"
+            rm -f "$root/restarting" "$root/paused"
             printf 'up\n' >>"$root/actions"
         fi
         ;;

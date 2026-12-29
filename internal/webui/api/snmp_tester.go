@@ -15,6 +15,7 @@ import (
 	"github.com/gosnmp/gosnmp"
 
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
+	"github.com/jeremyhahn/go-netmon/internal/snmppolicy"
 	"github.com/jeremyhahn/go-netmon/internal/webui/storage"
 )
 
@@ -69,21 +70,16 @@ type SNMPTestResponse struct {
 	SysLocation string `json:"sys_location,omitempty"`
 }
 
-// Standard system OIDs
-var systemOIDs = []string{
-	"1.3.6.1.2.1.1.1.0", // sysDescr
-	"1.3.6.1.2.1.1.3.0", // sysUpTime
-	"1.3.6.1.2.1.1.4.0", // sysContact
-	"1.3.6.1.2.1.1.5.0", // sysName
-	"1.3.6.1.2.1.1.6.0", // sysLocation
-}
-
-var oidNames = map[string]string{
-	"1.3.6.1.2.1.1.1.0": "sysDescr",
-	"1.3.6.1.2.1.1.3.0": "sysUpTime",
-	"1.3.6.1.2.1.1.4.0": "sysContact",
-	"1.3.6.1.2.1.1.5.0": "sysName",
-	"1.3.6.1.2.1.1.6.0": "sysLocation",
+// systemObjects are the objects a test reads, each with the response field that repeats its value.
+var systemObjects = []struct {
+	oid, name string
+	field     func(*SNMPTestResponse) *string
+}{
+	{"1.3.6.1.2.1.1.1.0", "sysDescr", func(r *SNMPTestResponse) *string { return &r.SysDescr }},
+	{"1.3.6.1.2.1.1.3.0", "sysUpTime", func(r *SNMPTestResponse) *string { return &r.SysUpTime }},
+	{"1.3.6.1.2.1.1.4.0", "sysContact", func(r *SNMPTestResponse) *string { return &r.SysContact }},
+	{"1.3.6.1.2.1.1.5.0", "sysName", func(r *SNMPTestResponse) *string { return &r.SysName }},
+	{"1.3.6.1.2.1.1.6.0", "sysLocation", func(r *SNMPTestResponse) *string { return &r.SysLocation }},
 }
 
 // handleTestSNMPConnection handles POST /api/devices/{id}/test-snmp
@@ -100,11 +96,7 @@ func (s *Server) handleTestSNMPConnection(w http.ResponseWriter, r *http.Request
 	// Get device from storage
 	device, err := s.storage.GetDevice(r.Context(), id)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			http.Error(w, "device not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondStoreError(w, err)
 		return
 	}
 
@@ -136,17 +128,9 @@ func (s *Server) handleTestSNMPDirect(w http.ResponseWriter, r *http.Request) {
 		req.Port = defaultSNMPPort
 	}
 
-	response := s.performSNMPTest(r.Context(), snmpProbe{
-		Address:      req.Address,
-		SNMPVersion:  req.SNMPVersion,
-		Community:    req.Community,
-		Port:         req.Port,
-		Username:     req.Username,
-		AuthProtocol: req.AuthProtocol,
-		AuthPassword: req.AuthPassword,
-		PrivProtocol: req.PrivProtocol,
-		PrivPassword: req.PrivPassword,
-	})
+	probe := probeForRequest(req)
+	probe.Timeout = req.Timeout
+	response := s.performSNMPTest(r.Context(), probe)
 	respondJSON(w, statusForProbe(response), response)
 }
 
@@ -184,6 +168,26 @@ type snmpProbe struct {
 	AuthPassword string
 	PrivProtocol string
 	PrivPassword string
+
+	// Timeout limits a connectivity test, in seconds; zero is the server's own limit. A walk ignores it.
+	Timeout int
+}
+
+// limits returns how long the whole test may take and how long one attempt may, short enough for SNMPProbeAttempts to fit.
+func (p snmpProbe) limits() (budget, attempt time.Duration, err error) {
+	if p.Timeout < 0 {
+		return 0, 0, &SNMPRequestError{
+			Field:  "timeout",
+			Value:  strconv.Itoa(p.Timeout),
+			Reason: "must not be negative",
+		}
+	}
+	budget = SNMPProbeBudget
+	// Compared in seconds, because a large value overflows a Duration.
+	if p.Timeout > 0 && p.Timeout < int(SNMPProbeBudget/time.Second) {
+		budget = time.Duration(p.Timeout) * time.Second
+	}
+	return budget, min(SNMPProbeTimeout, budget/SNMPProbeAttempts), nil
 }
 
 // connection turns a probe into a configured, unconnected gosnmp session carrying ctx; every server-side SNMP operation uses it.
@@ -211,6 +215,10 @@ func (p snmpProbe) connection(ctx context.Context) (*gosnmp.GoSNMP, error) {
 			Value:  strconv.Itoa(port),
 			Reason: "must be between 1 and " + strconv.Itoa(math.MaxUint16),
 		}
+	}
+
+	if err := snmppolicy.Check(p.SNMPVersion, p.AuthProtocol, p.PrivProtocol); err != nil {
+		return nil, err
 	}
 
 	conn := &gosnmp.GoSNMP{
@@ -271,20 +279,46 @@ func probeForDevice(device *storage.Device) snmpProbe {
 	}
 }
 
-// performSNMPTest probes a device's system group within SNMPProbeBudget, which bounds the whole retry sequence.
+// probeForRequest describes the device a request names. The caller applies its route's defaults and limits.
+func probeForRequest(req SNMPTestRequest) snmpProbe {
+	return snmpProbe{
+		Address:      req.Address,
+		SNMPVersion:  req.SNMPVersion,
+		Community:    req.Community,
+		Port:         req.Port,
+		Username:     req.Username,
+		AuthProtocol: req.AuthProtocol,
+		AuthPassword: req.AuthPassword,
+		PrivProtocol: req.PrivProtocol,
+		PrivPassword: req.PrivPassword,
+	}
+}
+
+// performSNMPTest probes a device's system group within the probe's limits, which bound the whole retry sequence.
 func (s *Server) performSNMPTest(ctx context.Context, probe snmpProbe) *SNMPTestResponse {
 	startTime := time.Now()
 
-	ctx, cancel := context.WithTimeout(ctx, SNMPProbeBudget)
+	budget, attempt, err := probe.limits()
+	if err != nil {
+		return probe.reject(startTime, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	snmpConn, err := probe.connection(ctx)
 	if err != nil {
 		return probe.reject(startTime, err)
 	}
+	snmpConn.Timeout = attempt
 
 	// Connect
 	if connectErr := snmpConn.Connect(); connectErr != nil {
+		// A probe that is canceled or out of budget is classified the same here as during the GET.
+		if ctx.Err() != nil {
+			return probe.timeout(startTime, &SNMPUnreachableError{
+				Device: probe.Device, Address: probe.Address, Budget: budget, Err: connectErr,
+			})
+		}
 		return probe.fail(startTime, &SNMPProbeError{
 			Device: probe.Device, Address: probe.Address, Reason: "connect failed", Err: connectErr,
 		})
@@ -294,11 +328,15 @@ func (s *Server) performSNMPTest(ctx context.Context, probe snmpProbe) *SNMPTest
 	defer func() { _ = snmpConn.Conn.Close() }()
 
 	// Perform SNMP GET for system OIDs
-	result, err := snmpConn.Get(systemOIDs)
+	oids := make([]string, 0, len(systemObjects))
+	for _, object := range systemObjects {
+		oids = append(oids, object.oid)
+	}
+	result, err := snmpConn.Get(oids)
 	if err != nil {
 		if isProbeTimeout(ctx, err) {
 			return probe.timeout(startTime, &SNMPUnreachableError{
-				Device: probe.Device, Address: probe.Address, Budget: SNMPProbeBudget, Err: err,
+				Device: probe.Device, Address: probe.Address, Budget: budget, Err: err,
 			})
 		}
 		return probe.fail(startTime, &SNMPProbeError{
@@ -319,12 +357,14 @@ func (s *Server) performSNMPTest(ctx context.Context, probe snmpProbe) *SNMPTest
 	for _, variable := range result.Variables {
 		oidStr := strings.TrimPrefix(variable.Name, ".")
 
-		name := oidNames[oidStr]
-		if name == "" {
-			name = oidStr
-		}
-
+		name := oidStr
 		value := formatSNMPValue(variable)
+		for _, object := range systemObjects {
+			if object.oid == oidStr {
+				name = object.name
+				*object.field(response) = value
+			}
+		}
 		typeStr := getSNMPTypeName(variable.Type)
 
 		response.Results = append(response.Results, SNMPTestResult{
@@ -333,20 +373,6 @@ func (s *Server) performSNMPTest(ctx context.Context, probe snmpProbe) *SNMPTest
 			Type:  typeStr,
 			Value: value,
 		})
-
-		// Extract specific system values
-		switch oidStr {
-		case "1.3.6.1.2.1.1.1.0":
-			response.SysDescr = value
-		case "1.3.6.1.2.1.1.3.0":
-			response.SysUpTime = value
-		case "1.3.6.1.2.1.1.4.0":
-			response.SysContact = value
-		case "1.3.6.1.2.1.1.5.0":
-			response.SysName = value
-		case "1.3.6.1.2.1.1.6.0":
-			response.SysLocation = value
-		}
 	}
 
 	s.log().DebugContext(ctx, "SNMP probe succeeded",

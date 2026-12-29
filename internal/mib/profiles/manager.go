@@ -84,31 +84,6 @@ func (m *Manager) ListProfiles() []*MIBProfile {
 	return profiles
 }
 
-// PreviewOIDs shows what OIDs will be selected for a profile
-func (m *Manager) PreviewOIDs(profileName string) ([]*mib.OIDMetadata, error) {
-	profile, err := m.GetProfile(profileName)
-	if err != nil {
-		return nil, err
-	}
-
-	// Convert profile to selector device profile
-	deviceProfile := m.toDeviceProfile(profile)
-
-	// Select OIDs
-	return m.selector.SelectOIDs(deviceProfile)
-}
-
-// GetStatistics returns statistics about a profile
-func (m *Manager) GetStatistics(profileName string) (*selector.SelectionStats, error) {
-	profile, err := m.GetProfile(profileName)
-	if err != nil {
-		return nil, err
-	}
-
-	deviceProfile := m.toDeviceProfile(profile)
-	return m.selector.GetStatistics(deviceProfile)
-}
-
 // SelectOIDsForProfile selects OIDs using a profile
 func (m *Manager) SelectOIDsForProfile(profileName string) ([]*mib.OIDMetadata, error) {
 	profile, err := m.GetProfile(profileName)

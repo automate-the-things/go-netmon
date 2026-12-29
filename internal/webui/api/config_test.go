@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,7 +133,7 @@ func (f *configFixture) seed(t *testing.T) {
 	if err := f.records.AssignMIBToProfile(ctx, profile.ID, sensorID); err != nil {
 		t.Fatalf("AssignMIBToProfile: %v", err)
 	}
-	if err := f.records.SetProfileMIBAssignment(ctx, profile.ID, sensorID,
+	if err := f.records.SetProfileMIBAssignment(profile.ID, sensorID,
 		webuistorage.MIBAssignment{
 			Enabled: true, IncludeNames: []string{"^testSensor"}, MaxOIDs: 25,
 		}); err != nil {
@@ -141,7 +142,7 @@ func (f *configFixture) seed(t *testing.T) {
 
 	interval := 45
 	router := &webuistorage.Device{
-		Name: "core-01", Address: "192.0.2.252", SNMPVersion: "2c",
+		Name: "core-01", Address: "192.0.2.252", SNMPVersion: pollableVersion,
 		Community: "public", Port: 161, PollInterval: &interval,
 	}
 	if err := f.records.CreateDevice(ctx, router); err != nil {
@@ -154,7 +155,7 @@ func (f *configFixture) seed(t *testing.T) {
 		t.Fatalf("AssignMIBToDevice: %v", err)
 	}
 
-	bastion := &webuistorage.Device{Name: "bastion", Address: "192.0.2.14", SNMPVersion: "v2c"}
+	bastion := &webuistorage.Device{Name: "bastion", Address: "192.0.2.14", SNMPVersion: pollableVersionV}
 	if err := f.records.CreateDevice(ctx, bastion); err != nil {
 		t.Fatalf("CreateDevice(bastion): %v", err)
 	}
@@ -447,6 +448,25 @@ func TestImportWithApplyReplacesTheConfiguration(t *testing.T) {
 	}
 }
 
+func TestImportSavesTheSafetyExportForItsOwnerOnly(t *testing.T) {
+	f := newConfigFixture(t)
+	f.seed(t)
+
+	bundle, _ := f.exportBundle(t, "")
+	rec := f.postBundle(t, repack(t, bundle), "?apply=true")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+
+	info, err := os.Stat(decodeReport(t, rec).SafetyExport)
+	if err != nil {
+		t.Fatalf("the safety export is not where the report says: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("mode = %o, want 600", perm)
+	}
+}
+
 func TestImportPushesTheResultToThePoller(t *testing.T) {
 	f := newConfigFixture(t)
 	f.seed(t)
@@ -454,7 +474,7 @@ func TestImportPushesTheResultToThePoller(t *testing.T) {
 	bundle, _ := f.exportBundle(t, "")
 	bundle.Config.Devices = dropDevice(bundle.Config.Devices, "bastion")
 	bundle.Config.Devices = append(bundle.Config.Devices, webuistorage.ConfigDevice{
-		Name: "newswitch", Address: "192.0.2.9", SNMPVersion: "2c", Port: 161,
+		Name: "newswitch", Address: "192.0.2.9", SNMPVersion: pollableVersion, Port: 161,
 		MIBs: []webuistorage.ConfigAssignment{{
 			Module:        powerModule,
 			MIBAssignment: webuistorage.MIBAssignment{Enabled: true},
@@ -476,6 +496,55 @@ func TestImportPushesTheResultToThePoller(t *testing.T) {
 	// device record at all.
 	if got := f.poller.calls(&f.poller.updated); !reflect.DeepEqual(got, []string{"core-01"}) {
 		t.Errorf("poller updates = %v, want [core-01]", got)
+	}
+}
+
+// credentialPoller records whether each pushed device carries the credentials
+// the store was given.
+type credentialPoller struct {
+	recordingPoller
+	want    webuistorage.Device
+	pushed  int
+	matched bool
+}
+
+func (p *credentialPoller) UpdateDevice(
+	ctx context.Context, device *webuistorage.Device, modules []string, filters map[string]config.ModuleFilter,
+) error {
+	if device.Name == p.want.Name {
+		p.pushed++
+		p.matched = device.Username == p.want.Username &&
+			device.AuthProtocol == p.want.AuthProtocol && device.AuthPassword == p.want.AuthPassword &&
+			device.PrivProtocol == p.want.PrivProtocol && device.PrivPassword == p.want.PrivPassword
+	}
+	return p.recordingPoller.UpdateDevice(ctx, device, modules, filters)
+}
+
+func TestImportPushesStoredSNMPv3CredentialsToThePoller(t *testing.T) {
+	f := newConfigFixture(t)
+	f.seed(t)
+	secure := webuistorage.Device{
+		Name: "edge-v3", Address: "192.0.2.77", SNMPVersion: "v3", Port: 161,
+		Username: "monitor", AuthProtocol: "SHA256", AuthPassword: "auth-fixture-1",
+		PrivProtocol: "AES", PrivPassword: "priv-fixture-1",
+	}
+	poller := &credentialPoller{want: secure}
+	f.server.pollerClient = poller
+	if err := f.records.CreateDevice(t.Context(), &secure); err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+
+	bundle, _ := f.exportBundle(t, "")
+	bundle.Config.Devices = dropDevice(bundle.Config.Devices, "bastion")
+	if rec := f.postBundle(t, repack(t, bundle), "?apply=true"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (body %q)", rec.Code, rec.Body.String())
+	}
+
+	if poller.pushed != 1 {
+		t.Fatalf("edge-v3 was pushed %d times, want 1", poller.pushed)
+	}
+	if !poller.matched {
+		t.Error("the poller was sent edge-v3 without its stored SNMPv3 credentials")
 	}
 }
 
@@ -567,7 +636,7 @@ func TestImportRejectsAModuleNothingCanSupply(t *testing.T) {
 	document := &webuistorage.Config{
 		SchemaVersion: webuistorage.ConfigSchemaVersion,
 		Devices: []webuistorage.ConfigDevice{{
-			Name: "core-01", Address: "192.0.2.252", SNMPVersion: "2c", Port: 161,
+			Name: "core-01", Address: "192.0.2.252", SNMPVersion: pollableVersion, Port: 161,
 			MIBs: []webuistorage.ConfigAssignment{
 				{Module: "CISCO-MEMORY-POOL-MIB", MIBAssignment: webuistorage.MIBAssignment{Enabled: true}},
 				{Module: "ENTITY-MIB", MIBAssignment: webuistorage.MIBAssignment{Enabled: true}},
@@ -1390,7 +1459,7 @@ func TestPlanModulesDemandsAModuleTheDocumentAssignsButDoesNotList(t *testing.T)
 	doc := &webuistorage.Config{
 		SchemaVersion: webuistorage.ConfigSchemaVersion,
 		Devices: []webuistorage.ConfigDevice{{
-			Name: "d", Address: "192.0.2.1", SNMPVersion: "2c",
+			Name: "d", Address: "192.0.2.1", SNMPVersion: pollableVersion,
 			MIBs: []webuistorage.ConfigAssignment{
 				{Module: "IF-MIB", MIBAssignment: webuistorage.MIBAssignment{Enabled: true}},
 				{Module: "ENTITY-MIB", MIBAssignment: webuistorage.MIBAssignment{Enabled: true}},
@@ -1513,7 +1582,7 @@ func TestImportRejectsABundleCarryingAFileThatIsNotAMIB(t *testing.T) {
 			Name: "TEST-BROKEN-MIB", File: "mibs/TEST-BROKEN-MIB.my", SHA256: checksum(garbage),
 		}},
 		Devices: []webuistorage.ConfigDevice{{
-			Name: "core-01", Address: "192.0.2.252", SNMPVersion: "2c", Port: 161,
+			Name: "core-01", Address: "192.0.2.252", SNMPVersion: pollableVersion, Port: 161,
 			MIBs: []webuistorage.ConfigAssignment{{
 				Module:        "TEST-BROKEN-MIB",
 				MIBAssignment: webuistorage.MIBAssignment{Enabled: true},

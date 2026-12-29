@@ -913,7 +913,7 @@ func TestInt32Value(t *testing.T) {
 	}
 }
 
-// documentedDropReasons is the closed set of reason label values in docs/metrics/entity-sensors.md.
+// documentedDropReasons is the closed set of reason label values in docs/metrics/engineering.md.
 var documentedDropReasons = map[string]bool{
 	"missing_metadata":      true,
 	"missing_type":          true,

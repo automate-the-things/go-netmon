@@ -12,7 +12,6 @@ import (
 	"github.com/jeremyhahn/go-netmon/internal/config"
 	"github.com/jeremyhahn/go-netmon/internal/mib"
 	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
-	"github.com/jeremyhahn/go-netmon/internal/mib/storage"
 	"github.com/jeremyhahn/go-netmon/internal/testsupport"
 )
 
@@ -80,10 +79,7 @@ func newHydrationLoader(t *testing.T, autoLoad []string, extraPaths ...string) *
 func storedSelection(t *testing.T, mibLoader *loader.Loader, device *config.Device) []*mib.OIDMetadata {
 	t.Helper()
 
-	store, ok := mibLoader.GetStorage().(*storage.Storage)
-	if !ok || store == nil {
-		t.Fatal("MIB loader returned no usable storage")
-	}
+	store := mibLoader.GetStorage()
 
 	var objects []*mib.OIDMetadata
 	for _, module := range device.Modules {
@@ -181,16 +177,16 @@ func TestHydrateModulesLeavesALoadedModuleAlone(t *testing.T) {
 	mibLoader := newHydrationLoader(t, []string{"SNMPv2-MIB"})
 	device := &config.Device{Name: "core-01", Modules: []string{"SNMPv2-MIB"}}
 
-	first, err := mibLoader.GetModuleStatistics("SNMPv2-MIB")
+	first, err := mibLoader.GetStorage().GetModule("SNMPv2-MIB")
 	if err != nil {
-		t.Fatalf("read module statistics: %v", err)
+		t.Fatalf("read the module record: %v", err)
 	}
 
 	newHydrationPoller(t, mibLoader).hydrateModules(context.Background(), device)
 
-	second, err := mibLoader.GetModuleStatistics("SNMPv2-MIB")
+	second, err := mibLoader.GetStorage().GetModule("SNMPv2-MIB")
 	if err != nil {
-		t.Fatalf("read module statistics: %v", err)
+		t.Fatalf("read the module record: %v", err)
 	}
 	if !second.LoadedAt.Equal(first.LoadedAt) {
 		t.Errorf("SNMPv2-MIB was reloaded (%s, was %s); a module already in the store must be left alone",
@@ -254,12 +250,12 @@ func TestHydrateModulesLoadsASharedModuleOnce(t *testing.T) {
 			})
 
 			for _, module := range modules {
-				stats, err := mibLoader.GetModuleStatistics(module)
+				info, err := mibLoader.GetStorage().GetModule(module)
 				if err != nil {
 					loadedAt[i] = append(loadedAt[i], "missing: "+err.Error())
 					continue
 				}
-				loadedAt[i] = append(loadedAt[i], stats.LoadedAt.String())
+				loadedAt[i] = append(loadedAt[i], info.LoadedAt.String())
 			}
 		}()
 	}
@@ -288,14 +284,8 @@ func TestAddDeviceLoadsTheDevicesModules(t *testing.T) {
 		t.Fatalf("start poller: %v", err)
 	}
 
-	device := &config.Device{
-		Name:        "core-01",
-		Address:     unreachableSNMPAddress(t),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-		Modules:     []string{"SNMPv2-MIB", "IF-MIB"},
-	}
+	device := pollableDevice("core-01", unreachableSNMPAddress(t))
+	device.Modules = []string{"SNMPv2-MIB", "IF-MIB"}
 	if err := p.AddDevice(ctx, device); err != nil {
 		t.Fatalf("add device: %v", err)
 	}
@@ -332,14 +322,8 @@ func TestAddDeviceKeepsTheDeviceWhenAModuleWillNotLoad(t *testing.T) {
 		t.Fatalf("start poller: %v", err)
 	}
 
-	device := &config.Device{
-		Name:        "core-02",
-		Address:     unreachableSNMPAddress(t),
-		SNMPVersion: "2c",
-		Community:   "public",
-		Enabled:     true,
-		Modules:     []string{"SNMPv2-MIB", "ALSO-BROKEN-MIB"},
-	}
+	device := pollableDevice("core-02", unreachableSNMPAddress(t))
+	device.Modules = []string{"SNMPv2-MIB", "ALSO-BROKEN-MIB"}
 	if err := p.AddDevice(ctx, device); err != nil {
 		t.Fatalf("add device with an unparseable module: %v", err)
 	}

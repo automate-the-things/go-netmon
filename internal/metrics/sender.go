@@ -3,8 +3,9 @@ package metrics
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -34,7 +35,7 @@ func retryable(err error) bool {
 	return refused.StatusCode >= 500
 }
 
-// minSampleAgeHorizon floors how long a sample may wait to be written.
+// minSampleAgeHorizon is the smallest value sampleAgeHorizon returns.
 const minSampleAgeHorizon = time.Minute
 
 // sampleAgeMultiplier x flushInterval is the horizon when that is the larger.
@@ -47,8 +48,8 @@ const sampleAgeMultiplier = 6
 // from stalling the one sender behind it.
 const sendTimeout = 30 * time.Second
 
-// sampleAgeHorizon is how long a sample may wait to be written, derived from
-// how often writing is attempted.
+// sampleAgeHorizon is the greatest age, by its own timestamp, at which a queued
+// sample is still written. It is derived from how often writing is attempted.
 func sampleAgeHorizon(flushInterval time.Duration) time.Duration {
 	horizon := flushInterval * sampleAgeMultiplier
 	if horizon < minSampleAgeHorizon {
@@ -57,33 +58,49 @@ func sampleAgeHorizon(flushInterval time.Duration) time.Duration {
 	return horizon
 }
 
+// detachLocked empties the buffer into a batch for the queue, or returns nil when nothing is buffered; caller holds bufferLock.
+func (e *PrometheusExporter) detachLocked() *pending {
+	if len(e.buffer) == 0 {
+		return nil
+	}
+	batch := &pending{samples: e.buffer}
+	e.buffer = nil
+	return batch
+}
+
 // submit hands the buffer to the sender without waiting and always wakes it, so refused batches are retried each interval.
 func (e *PrometheusExporter) submit() {
 	e.bufferLock.Lock()
-	handed := len(e.buffer) > 0
-	if handed {
-		batch := e.buffer
-		e.buffer = nil
-		e.enqueue(&pending{samples: batch})
+	batch := e.detachLocked()
+	if batch != nil {
+		e.enqueue(batch)
 	}
 	e.bufferLock.Unlock()
 
-	if !handed {
+	if batch == nil {
 		e.signal()
 	}
 	e.publishBacklog()
 }
 
-// pending is one batch waiting to be written, and what has happened to it.
+// pending is one entry of the queue, and what has happened to it: a telemetry batch, a catalog, or a barrier holding neither.
 type pending struct {
 	samples []*Sample
 
-	// done, when non-nil, is closed with the outcome once the batch has been
-	// attempted. Flush waits on it; the poll path does not.
+	// catalog is kept apart from samples, so nothing that counts, ages or evicts telemetry sees it.
+	catalog []*Sample
+
+	// done, when non-nil, is closed with the outcome once the entry has been
+	// attempted. Flush and SendCatalog wait on it; the poll path does not.
 	done chan error
 
 	// discarded counts samples dropped ahead of this barrier, by reason, so the waiting Flush reports them.
 	discarded map[string]int
+}
+
+// isBarrier reports whether the entry only marks a place in the queue for a waiting Flush.
+func (p *pending) isBarrier() bool {
+	return len(p.samples) == 0 && len(p.catalog) == 0
 }
 
 // charge records samples discarded ahead of this barrier, under the reason they
@@ -115,7 +132,7 @@ func (p *pending) finishBarrier() {
 	p.finish(&DroppedError{Samples: total, Reason: reason})
 }
 
-// enqueue hands a batch to the sender without blocking on the network and reports whether it was accepted.
+// enqueue hands a batch to the sender without blocking on the network.
 func (e *PrometheusExporter) enqueue(batch *pending) {
 	e.enqueueAll(batch)
 }
@@ -136,6 +153,26 @@ func (e *PrometheusExporter) enqueueAll(batches ...*pending) {
 
 	// Not published here: the caller holds bufferLock, which backlog takes.
 	e.signal()
+}
+
+// enqueueCatalog queues a catalog for the sender, or refuses it while another is
+// queued or being written: the depth bound does not see a catalog, so this is
+// what bounds the memory they hold.
+func (e *PrometheusExporter) enqueueCatalog(entry *pending) error {
+	e.queueMu.Lock()
+	busy := e.catalogInFlight || slices.ContainsFunc(e.queue, func(queued *pending) bool {
+		return len(queued.catalog) > 0
+	})
+	if !busy {
+		e.queue = append(e.queue, entry)
+	}
+	e.queueMu.Unlock()
+
+	if busy {
+		return &CatalogBusyError{Samples: len(entry.catalog)}
+	}
+	e.signal()
+	return nil
 }
 
 // signal wakes the sender; the channel is buffered by one, so it never blocks or misses.
@@ -162,14 +199,14 @@ func (e *PrometheusExporter) boundQueueLocked() {
 	}
 
 	if aged := e.expireLocked(); aged > 0 {
-		log.Printf("[metrics] dropped %d sample(s) that had waited longer than %s to be written -- remote write at %s is not keeping up",
-			aged, e.maxSampleAge, e.remoteWriteURL)
+		slog.Error("Dropped samples that waited too long to be written",
+			"samples", aged, "max_age", e.maxSampleAge, "url", redactedURL(e.remoteWriteURL))
 	}
 	if e.queued <= e.maxBufferSize {
 		return
 	}
 
-	// Still over: evict the oldest batches, stepping over barriers.
+	// Still over: evict the oldest batches, stepping over barriers and a catalog.
 	dropped := 0
 	kept := make([]*pending, 0, len(e.queue))
 	for i, batch := range e.queue {
@@ -187,8 +224,8 @@ func (e *PrometheusExporter) boundQueueLocked() {
 	}
 	e.queue = kept
 	if dropped > 0 {
-		log.Printf("[metrics] ERROR: export queue exceeded %d samples; dropping the %d oldest awaiting write to bound memory use -- remote write at %s has been failing",
-			e.maxBufferSize, dropped, e.remoteWriteURL)
+		slog.Error("Export queue is full; dropping the oldest samples",
+			"samples", dropped, "max_samples", e.maxBufferSize, "url", redactedURL(e.remoteWriteURL))
 	}
 }
 
@@ -204,7 +241,7 @@ func (e *PrometheusExporter) expireLocked() int {
 	kept := e.queue[:0]
 
 	for i, batch := range e.queue {
-		// A barrier keeps its place until the sender reaches it.
+		// A barrier or a catalog keeps its place until the sender reaches it.
 		if len(batch.samples) == 0 {
 			kept = append(kept, batch)
 			continue
@@ -235,21 +272,21 @@ func (e *PrometheusExporter) expireLocked() int {
 	return dropped
 }
 
-// abandon removes a barrier its waiter has given up on; a barrier already taken by the sender completes into an unread channel.
-func (e *PrometheusExporter) abandon(barrier *pending) {
+// abandon removes an entry its waiter has given up on; one already taken by the sender completes into an unread channel.
+func (e *PrometheusExporter) abandon(entry *pending) {
 	e.queueMu.Lock()
 	defer e.queueMu.Unlock()
 
 	for i, batch := range e.queue {
-		if batch == barrier {
+		if batch == entry {
 			e.queue = append(e.queue[:i], e.queue[i+1:]...)
 			return
 		}
 	}
 }
 
-// releaseBarriersLocked completes every barrier in the queue with err and
-// removes it, returning how many. The caller must hold queueMu.
+// releaseBarriersLocked completes every barrier and catalog in the queue with
+// err and removes it, returning how many. The caller must hold queueMu.
 func (e *PrometheusExporter) releaseBarriersLocked(err error) int {
 	released := 0
 	kept := e.queue[:0]
@@ -278,7 +315,7 @@ func (e *PrometheusExporter) discardLocked(samples int, reason string, behind in
 	}
 
 	for i := behind; i < len(e.queue); i++ {
-		if len(e.queue[i].samples) == 0 {
+		if e.queue[i].isBarrier() {
 			e.queue[i].charge(reason, samples)
 		}
 	}
@@ -305,11 +342,11 @@ func (e *PrometheusExporter) requeueLocked(batch *pending) {
 	e.boundQueueLocked()
 }
 
-// maxTrackedSeries bounds the ordering check's memory; the map is cleared, not evicted, when exceeded.
+// maxTrackedSeries bounds each head set of the ordering check; the map is cleared, not evicted, when exceeded.
 const maxTrackedSeries = 50000
 
-// partition splits a batch into samples the endpoint will accept and those it would refuse (older than its head, or a different value at a taken instant).
-func (e *PrometheusExporter) partition(samples []*Sample) (sendable, refused []*Sample) {
+// partition splits a batch into samples the endpoint will accept and those it would refuse (older than their head in heads, or a different value at a taken instant).
+func (e *PrometheusExporter) partition(heads map[string]sentPoint, samples []*Sample) (sendable, refused []*Sample) {
 	e.sentMu.Lock()
 	defer e.sentMu.Unlock()
 
@@ -323,7 +360,7 @@ func (e *PrometheusExporter) partition(samples []*Sample) (sendable, refused []*
 		key := seriesKey(sample)
 		at := sample.Timestamp.UnixMilli()
 
-		if head, written := e.lastSent[key]; written {
+		if head, written := heads[key]; written {
 			if at < head.at || (at == head.at && !sameValue(sample.Value, head.value)) {
 				refused = append(refused, sample)
 				continue
@@ -346,20 +383,20 @@ func (e *PrometheusExporter) partition(samples []*Sample) (sendable, refused []*
 
 	if repaired > 0 {
 		e.counts.repaired.Add(float64(repaired))
-		log.Printf("[metrics] %d of %d sample(s) in this batch arrived out of order for their series and were sorted before sending; something upstream is producing one series' readings out of order",
-			repaired, len(samples))
+		slog.Warn("Sorted samples that arrived out of order for their series",
+			"samples", repaired, "batch", len(samples))
 	}
 	if len(refused) > 0 {
 		e.counts.outOfOrder.Add(float64(len(refused)))
-		log.Printf("[metrics] ERROR: %d of %d sample(s) conflict with a reading already accepted for their series by %s, or with another in this same batch; sending the other %d rather than losing them with these",
-			len(refused), len(samples), e.remoteWriteURL, len(sendable))
+		slog.Error("Dropping samples that conflict with another reading of their series",
+			"samples", len(refused), "batch", len(samples), "url", redactedURL(e.remoteWriteURL))
 	}
 	return sendable, refused
 }
 
 // admissible returns what the endpoint can still take and the error owed for the rest (discarded as superseded); a plain error avoids a typed nil.
 func (e *PrometheusExporter) admissible(samples []*Sample) ([]*Sample, error) {
-	sendable, refused := e.partition(samples)
+	sendable, refused := e.partition(e.lastSent, samples)
 	if len(refused) == 0 {
 		return sendable, nil
 	}
@@ -381,29 +418,29 @@ type instant struct {
 	at     int64
 }
 
-// recordSent notes what the endpoint has accepted, so the next batch can be
-// checked against it. Called only after a successful write.
-func (e *PrometheusExporter) recordSent(samples []*Sample) {
+// recordSent notes in heads what the endpoint has accepted, so the next batch
+// can be checked against it. Called only after a successful write.
+func (e *PrometheusExporter) recordSent(heads map[string]sentPoint, samples []*Sample) {
 	e.sentMu.Lock()
 	defer e.sentMu.Unlock()
 
 	for _, sample := range samples {
 		// Bound checked per sample, since one Export can carry a whole poll; the map is cleared when full.
-		if len(e.lastSent) >= maxTrackedSeries {
-			log.Printf("[metrics] ordering check tracked %d series, at the %d bound; starting over",
-				len(e.lastSent), maxTrackedSeries)
-			e.lastSent = make(map[string]sentPoint, maxTrackedSeries)
+		if len(heads) >= maxTrackedSeries {
+			slog.Info("Ordering check reached its series limit; starting over",
+				"series", len(heads), "max_series", maxTrackedSeries)
+			clear(heads)
 		}
 
 		key := seriesKey(sample)
 		at := sample.Timestamp.UnixMilli()
-		if head, seen := e.lastSent[key]; seen && at < head.at {
+		if head, seen := heads[key]; seen && at < head.at {
 			// The endpoint accepted it, but it is not the newest this series
 			// has: the head must not go backwards or the next batch would be
 			// measured against the wrong point.
 			continue
 		}
-		e.lastSent[key] = sentPoint{at: at, value: sample.Value}
+		heads[key] = sentPoint{at: at, value: sample.Value}
 	}
 }
 
@@ -417,7 +454,7 @@ func (e *PrometheusExporter) sender() {
 			e.drain()
 		case <-e.stopChan:
 			// One last attempt at whatever is queued, bounded by Close's deadline.
-			e.drainUntil(time.Time{})
+			e.drain()
 
 			// Whatever survives is discarded and reported, including after a retryable refusal.
 			e.giveUp()
@@ -426,22 +463,29 @@ func (e *PrometheusExporter) sender() {
 	}
 }
 
-// giveUp discards whatever is queued when the shutdown deadline passes, reporting it to Close.
+// giveUp empties the queue when the shutdown deadline passes and answers every waiter in it. Discarded telemetry is reported to Close; a catalog is reported to its caller only.
 func (e *PrometheusExporter) giveUp() {
 	e.queueMu.Lock()
 	left := e.queued
-	if owed := e.discardLocked(left, dropShutdown, 0); owed != nil {
-		e.queued = 0
-		for _, batch := range e.queue {
-			batch.finish(owed)
+	owed := e.discardLocked(left, dropShutdown, 0)
+	for _, entry := range e.queue {
+		switch {
+		case entry.isBarrier():
+			// Charged above with what was discarded, if anything was.
+			entry.finishBarrier()
+		case len(entry.catalog) > 0:
+			entry.finish(&DroppedError{Samples: len(entry.catalog), Reason: dropShutdown})
+		default:
+			entry.finish(owed)
 		}
-		e.queue = nil
 	}
+	e.queue = nil
+	e.queued = 0
 	e.queueMu.Unlock()
 
 	if left > 0 {
-		log.Printf("[metrics] shutting down with %d sample(s) unwritten: %s did not keep up within %s",
-			left, e.remoteWriteURL, shutdownBudget)
+		slog.Error("Shutting down with samples unwritten",
+			"samples", left, "url", redactedURL(e.remoteWriteURL), "budget", shutdownBudget)
 	}
 }
 
@@ -451,31 +495,42 @@ func (e *PrometheusExporter) keepWhatLanded(batch *pending, delivered int) {
 		return
 	}
 
-	e.recordSent(batch.samples[:delivered])
+	e.recordSent(e.lastSent, batch.samples[:delivered])
 	e.published.record(batch.samples[:delivered])
 	batch.samples = batch.samples[delivered:]
 
-	log.Printf("[metrics] %d of this batch's samples were accepted before %s failed; only the remaining %d are still owed",
-		delivered, e.remoteWriteURL, len(batch.samples))
+	slog.Warn("Part of a batch was accepted before the write failed",
+		"accepted", delivered, "remaining", len(batch.samples), "url", redactedURL(e.remoteWriteURL))
 }
 
-// drain writes queued batches until the queue is empty or one is refused.
+// writeCatalog sends a catalog the sender has taken and answers its waiter. The
+// telemetry counters and Flush barriers are left alone, and a refused catalog is
+// discarded rather than requeued: the emitter renders a newer one.
+func (e *PrometheusExporter) writeCatalog(entry *pending) {
+	sendable, refused := e.partition(e.catalogSent, entry.catalog)
+
+	ctx, cancel := context.WithTimeout(e.sendCtx, sendTimeout)
+	delivered, err := e.send(ctx, sendable)
+	cancel()
+	e.recordSent(e.catalogSent, sendable[:delivered])
+
+	if err == nil && len(refused) > 0 {
+		err = &DroppedError{Samples: len(refused), Reason: dropSuperseded}
+	}
+
+	// Cleared before the waiter is answered, so it can send the next one at once.
+	e.queueMu.Lock()
+	e.catalogInFlight = false
+	e.queueMu.Unlock()
+	entry.finish(err)
+}
+
+// drain writes queued batches until the queue is empty, one is refused, or the
+// shutdown deadline passes.
 func (e *PrometheusExporter) drain() {
-	e.drainUntil(time.Time{})
-}
-
-// drainUntil is drain with a deadline. A zero deadline means no bound, which is
-// the ordinary case: the sender is not in anyone's way.
-func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 	for {
-		// The shutdown deadline also bounds a drain already running.
-		if at := e.shutdownAt.Load(); at != 0 {
-			if closing := time.Unix(0, at); deadline.IsZero() || closing.Before(deadline) {
-				deadline = closing
-			}
-		}
-
-		if !deadline.IsZero() && !e.now().Before(deadline) {
+		// Read each time round, so Close also bounds a drain already running.
+		if at := e.shutdownAt.Load(); at != 0 && !e.now().Before(time.Unix(0, at)) {
 			e.giveUp()
 			return
 		}
@@ -485,12 +540,17 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 		batch := e.takeLocked()
 		if batch != nil {
 			e.inFlight = len(batch.samples)
+			e.catalogInFlight = len(batch.catalog) > 0
 		}
 		e.queueMu.Unlock()
 
 		e.publishBacklog()
 		if batch == nil {
 			return
+		}
+		if len(batch.catalog) > 0 {
+			e.writeCatalog(batch)
+			continue
 		}
 		if len(batch.samples) == 0 {
 			// A barrier: everything queued ahead of it has been attempted --
@@ -522,7 +582,7 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 		cancel()
 
 		if err == nil {
-			e.recordSent(batch.samples)
+			e.recordSent(e.lastSent, batch.samples)
 			e.published.record(batch.samples)
 			e.recordSuccess(len(batch.samples))
 			e.queueMu.Lock()
@@ -542,9 +602,9 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 			_ = e.discardLocked(len(batch.samples), dropRejected, 0)
 			e.queueMu.Unlock()
 
-			log.Printf("[metrics] ERROR: discarding %d sample(s) %s refused for a reason that cannot be retried: %v",
-				len(batch.samples), e.remoteWriteURL, err)
-			_ = e.recordFailure(len(batch.samples), err)
+			slog.Error("Discarding samples the endpoint refused for good",
+				"samples", len(batch.samples), "error", loggedError(err))
+			e.recordFailure(len(batch.samples), err)
 			batch.finish(err)
 			continue
 		}
@@ -557,10 +617,10 @@ func (e *PrometheusExporter) drainUntil(deadline time.Time) {
 		e.queueMu.Unlock()
 
 		e.publishBacklog()
-		_ = e.recordFailure(len(batch.samples), err)
+		e.recordFailure(len(batch.samples), err)
 		batch.finish(err)
 		if released > 0 {
-			log.Printf("[metrics] %d flush(es) waiting behind the refused batch were told it failed", released)
+			slog.Warn("Callers waiting behind the refused batch were told it failed", "callers", released)
 		}
 		return
 	}

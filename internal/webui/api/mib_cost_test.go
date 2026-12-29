@@ -500,7 +500,7 @@ func newEstimateServer(t *testing.T) *Server {
 
 	ctx := context.Background()
 	if err := webuiStore.CreateDevice(ctx, &webuistorage.Device{
-		Name: "core-01", Address: "192.0.2.1", SNMPVersion: "2c", Community: "public", Port: 161,
+		Name: "core-01", Address: "192.0.2.1", SNMPVersion: pollableVersion, Community: "public", Port: 161,
 	}); err != nil {
 		t.Fatalf("create device: %v", err)
 	}
@@ -769,7 +769,6 @@ func TestMIBStoreErrors(t *testing.T) {
 	}{
 		{"no loader", nil, "MIB loader not available"},
 		{"loader without storage", &mockMIBLoaderForDashboard{storage: nil}, "MIB storage not available"},
-		{"loader with the wrong storage", &mockMIBLoaderForDashboard{storage: "not a store"}, "unexpected MIB storage type"},
 	}
 
 	for _, tt := range tests {

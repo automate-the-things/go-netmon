@@ -30,17 +30,21 @@ Read this before you expose go-netmon to any network.
 - **They listen on every interface by default.** The web UI and the poller
   API default to `0.0.0.0:8080` and the poller's metrics endpoint to
   `0.0.0.0:9100`.
-- **`GET /api/devices` returns SNMP credentials in clear text.** Anyone who
-  can reach the web UI can read the communities and SNMPv3 passphrases of every
-  monitored device, and can add, change or delete devices. The fix is tracked
-  in [#1](https://github.com/jeremyhahn/go-netmon/issues/1).
+- **Some routes still return SNMP credentials in clear text,** among them
+  `GET /api/poller/config`, which returns the communities and SNMPv3
+  passphrases of monitored devices, and `GET /api/config/export` and
+  `POST /api/config/import`, which return communities. Anyone who can reach the
+  web UI can read them, and can add, change or delete devices.
+  The device routes, `/api/devices`, accept credentials and do not return them.
+  The fix is tracked in
+  [#1](https://github.com/jeremyhahn/go-netmon/issues/1).
 
 Run go-netmon on a trusted management network, or bind it to `127.0.0.1`
 (`listen_address` in the config, or the `-listen`, `-api-listen` and
 `-metrics-listen` flags) and put a reverse proxy that terminates TLS and
 authenticates users in front of it. Never publish these ports to the internet.
 
-[docs/operations/security-posture.md](docs/operations/security-posture.md)
+[docs/deployment/architecture.md](docs/deployment/architecture.md#6-security-posture)
 describes what is and is not defended, including how SNMP credentials are held
 in memory.
 

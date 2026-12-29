@@ -2,14 +2,18 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-netmon/internal/config"
+	"github.com/jeremyhahn/go-netmon/internal/mib/loader"
 	"github.com/jeremyhahn/go-netmon/internal/poller"
 )
 
@@ -33,14 +37,7 @@ func newTestHandler(t *testing.T) *PollerControlHandler {
 func registerBody(t *testing.T, name string) RegisterDeviceRequest {
 	t.Helper()
 
-	return RegisterDeviceRequest{
-		Name:         name,
-		Address:      deadAddress(t),
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 60,
-		Enabled:      true,
-	}
+	return pollableRequest(name, deadAddress(t), nil)
 }
 
 func request(t *testing.T, method, path string, body any) *http.Request {
@@ -94,6 +91,67 @@ func TestHandleUpdateDeviceReplacesTheDevice(t *testing.T) {
 	}
 	if status.Interval.Seconds() != 120 {
 		t.Errorf("the worker still polls every %s, want 120s", status.Interval)
+	}
+}
+
+// TestAFailedUpdateKeepsTheRunningDevice checks an update that cannot be applied leaves the old device polled.
+func TestAFailedUpdateKeepsTheRunningDevice(t *testing.T) {
+	t.Parallel()
+
+	mibLoader, err := loader.New(&config.MIBConfig{StoragePath: filepath.Join(t.TempDir(), "mib-storage")})
+	if err != nil {
+		t.Fatalf("loader.New: %v", err)
+	}
+	t.Cleanup(func() { _ = mibLoader.Close() })
+	if err := mibLoader.Load(); err != nil {
+		t.Fatalf("load the built-in profiles: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*RegisterDeviceRequest)
+		cancel bool
+	}{
+		{name: "a profile that is not built in", mutate: func(r *RegisterDeviceRequest) { r.Profile = "no-such-profile" }},
+		{name: "a request that is no longer active", mutate: func(*RegisterDeviceRequest) {}, cancel: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := fastFailConfig()
+			p := poller.New(cfg, mibLoader)
+			t.Cleanup(func() { _ = p.Stop() })
+			handler := NewPollerControlHandler(p, cfg)
+
+			held := pollableDevice("bastion", deadAddress(t))
+			if err := p.AddDevice(t.Context(), held); err != nil {
+				t.Fatalf("AddDevice: %v", err)
+			}
+
+			body := pollableRequest("bastion", deadAddress(t), tt.mutate)
+			req := request(t, http.MethodPut, "/api/poller/devices/bastion", body)
+			if tt.cancel {
+				ctx, cancel := context.WithCancel(req.Context())
+				cancel()
+				req = req.WithContext(ctx)
+			}
+
+			w := httptest.NewRecorder()
+			handler.HandleUpdateDevice(w, req)
+			if w.Code != http.StatusInternalServerError {
+				t.Errorf("status = %d, want 500. Body: %s", w.Code, w.Body.String())
+			}
+
+			status, polling := p.WorkerStatus("bastion")
+			if !polling {
+				t.Fatal("the failed update removed the running device")
+			}
+			if status.Device.Address != held.Address {
+				t.Errorf("address = %q, want the old device's %q", status.Device.Address, held.Address)
+			}
+		})
 	}
 }
 
@@ -260,11 +318,7 @@ func TestValidateRegisterRequest(t *testing.T) {
 	handler := newTestHandler(t)
 
 	valid := func(mutate func(*RegisterDeviceRequest)) RegisterDeviceRequest {
-		req := RegisterDeviceRequest{
-			Name: "bastion", Address: "127.0.0.1:161", SNMPVersion: "2c", Community: "public",
-		}
-		mutate(&req)
-		return req
+		return pollableRequest("bastion", "127.0.0.1:161", mutate)
 	}
 
 	tests := []struct {
@@ -272,7 +326,7 @@ func TestValidateRegisterRequest(t *testing.T) {
 		request RegisterDeviceRequest
 		wantErr string
 	}{
-		{"a complete v2c device", valid(func(*RegisterDeviceRequest) {}), ""},
+		{"a complete device", valid(func(*RegisterDeviceRequest) {}), ""},
 		{
 			"a complete v3 device",
 			valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "3"; r.Community = ""; r.Username = "netmon" }),
@@ -282,10 +336,9 @@ func TestValidateRegisterRequest(t *testing.T) {
 		{"no address", valid(func(r *RegisterDeviceRequest) { r.Address = "" }), "address"},
 		{"no version", valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "" }), "snmp_version"},
 		{"a version we do not speak", valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "2" }), "snmp_version"},
-		{"v2c without a community", valid(func(r *RegisterDeviceRequest) { r.Community = "" }), "community"},
 		{
 			"v3 without a username",
-			valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "3"; r.Community = "" }),
+			valid(func(r *RegisterDeviceRequest) { r.SNMPVersion = "3"; r.Community = ""; r.Username = "" }),
 			"username",
 		},
 		{"a negative poll interval", valid(func(r *RegisterDeviceRequest) { r.PollInterval = -1 }), "poll_interval"},
@@ -333,21 +386,42 @@ func TestExtractDeviceName(t *testing.T) {
 	handler := newTestHandler(t)
 
 	tests := []struct {
-		path string
-		want string
+		path   string
+		device string // named by an update or a removal
+		status string // named by a status read
 	}{
-		{"/api/poller/devices/bastion", "bastion"},
-		{"/api/poller/devices/bastion/status", "bastion"},
-		{"/api/poller/devices/bastion/", "bastion"},
-		{"/api/poller/devices", ""},
-		{"/api/poller/devices/", ""},
-		{"", ""},
+		{"/api/poller/devices/bastion", "bastion", ""},
+		{"/api/poller/devices/bastion/", "bastion", ""},
+		{"/api/poller/devices/bastion//", "", ""},
+		{"/api/poller/devices/bastion/status", "", "bastion"},
+		{"/api/poller/devices/bastion/status/", "", "bastion"},
+		{"/api/poller/devices/bastion//status", "", ""},
+		{"/api/poller/devices/core%2Fwest", "core/west", ""},
+		{"/api/poller/devices/core%2Fstatus", "core/status", ""},
+		{"/api/poller/devices/core%2F%2Fwest/status", "", "core//west"},
+		{"/api/poller/devices/core%3Fwest", "core?west", ""},
+		{"/api/poller/devices/core%252Fwest", "core%2Fwest", ""},
+		{"/api/poller/devices/%2E%2E", "..", ""},
+		{"/api/poller/devices/status", "status", ""},
+		{"/api/poller/devices/status/", "status", ""},
+		{"/api/poller/devices/status/status", "", "status"},
+		{"/api/poller/devices/core/west", "", ""},
+		{"/api/poller/devices/core/west/status", "", ""},
+		{"/api/poller/devices/core%zz", "", ""},
+		{"/api/poller/devices/core%zz/status", "", ""},
+		{"/api/poller/devices", "", ""},
+		{"/api/poller/devices/", "", ""},
+		{"/api/poller/devices//status", "", ""},
+		{"", "", ""},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			if got := handler.extractDeviceName(tt.path); got != tt.want {
-				t.Errorf("extractDeviceName(%q) = %q, want %q", tt.path, got, tt.want)
+			if got := handler.extractDeviceName(tt.path); got != tt.device {
+				t.Errorf("extractDeviceName(%q) = %q, want %q", tt.path, got, tt.device)
+			}
+			if got := handler.extractStatusDeviceName(tt.path); got != tt.status {
+				t.Errorf("extractStatusDeviceName(%q) = %q, want %q", tt.path, got, tt.status)
 			}
 		})
 	}

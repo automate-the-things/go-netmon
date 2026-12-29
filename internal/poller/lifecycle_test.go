@@ -30,6 +30,56 @@ func silentAgent(t *testing.T) string {
 	return conn.LocalAddr().String()
 }
 
+// eventLimit is how long a test waits for something that must happen; only a failing test reaches it.
+const eventLimit = 10 * time.Second
+
+// askedAgent is a silentAgent that also closes the channel it returns when the first request arrives.
+func askedAgent(t *testing.T) (string, <-chan struct{}) {
+	t.Helper()
+
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bind silent agent: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	asked := make(chan struct{})
+	go func() {
+		if _, _, err := conn.ReadFrom(make([]byte, 1)); err == nil {
+			close(asked)
+		}
+	}()
+	return conn.LocalAddr().String(), asked
+}
+
+// awaitAsked waits for the first request to an askedAgent.
+func awaitAsked(t *testing.T, asked <-chan struct{}) {
+	t.Helper()
+
+	select {
+	case <-asked:
+	case <-time.After(eventLimit):
+		t.Fatal("the worker never sent a request")
+	}
+}
+
+// awaitWorkers waits until every worker goroutine of p has returned. The limit
+// leaves room for a poll in flight to spend its whole SNMP budget.
+func awaitWorkers(t *testing.T, p *Poller, msg string) {
+	t.Helper()
+
+	returned := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(30 * time.Second):
+		t.Fatal(msg)
+	}
+}
+
 // lifecycleConfig is a poller configuration whose SNMP budget is long enough
 // that a control-plane call which waited for it would be obvious.
 func lifecycleConfig() *config.Config {
@@ -42,14 +92,9 @@ func lifecycleConfig() *config.Config {
 }
 
 func silentDevice(name, address string) *config.Device {
-	return &config.Device{
-		Name:         name,
-		Address:      address,
-		SNMPVersion:  "2c",
-		Community:    "public",
-		PollInterval: 30,
-		Enabled:      true,
-	}
+	device := pollableDevice(name, address)
+	device.PollInterval = 30
+	return device
 }
 
 // TestRemoveDeviceDoesNotWaitForAnInFlightPoll is the regression for the
@@ -68,12 +113,13 @@ func TestRemoveDeviceDoesNotWaitForAnInFlightPoll(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Stop() })
 
-	if err := p.AddDevice(ctx, silentDevice("bastion", silentAgent(t))); err != nil {
+	address, asked := askedAgent(t)
+	if err := p.AddDevice(ctx, silentDevice("bastion", address)); err != nil {
 		t.Fatalf("AddDevice: %v", err)
 	}
 
 	// Let the worker get into its first, never-answered request.
-	time.Sleep(200 * time.Millisecond)
+	awaitAsked(t, asked)
 
 	start := time.Now()
 	if err := p.RemoveDevice("bastion"); err != nil {
@@ -85,8 +131,8 @@ func TestRemoveDeviceDoesNotWaitForAnInFlightPoll(t *testing.T) {
 	if elapsed >= budget {
 		t.Fatalf("RemoveDevice took %v: it waited for the device's SNMP budget (%v per attempt)", elapsed, budget)
 	}
-	if p.GetPoolSize() != 0 {
-		t.Errorf("pool size = %d, want the removed device's client released", p.GetPoolSize())
+	if p.pool.Size() != 0 {
+		t.Errorf("pool size = %d, want the removed device's client released", p.pool.Size())
 	}
 }
 
@@ -105,10 +151,11 @@ func TestRemoveDeviceDoesNotBlockAnotherDevice(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Stop() })
 
-	if err := p.AddDevice(ctx, silentDevice("bastion", silentAgent(t))); err != nil {
+	address, asked := askedAgent(t)
+	if err := p.AddDevice(ctx, silentDevice("bastion", address)); err != nil {
 		t.Fatalf("AddDevice: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	awaitAsked(t, asked)
 
 	removed := make(chan struct{})
 	go func() {
@@ -120,7 +167,8 @@ func TestRemoveDeviceDoesNotBlockAnotherDevice(t *testing.T) {
 	if err := p.AddDevice(ctx, silentDevice("other", silentAgent(t))); err != nil {
 		t.Fatalf("AddDevice for an unrelated device: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > time.Second {
+	budget := time.Duration(lifecycleConfig().Global.SNMPTimeout) * time.Second
+	if elapsed := time.Since(start); elapsed >= budget {
 		t.Errorf("registering an unrelated device waited %v behind a dead device's removal", elapsed)
 	}
 
@@ -161,7 +209,7 @@ func TestRemoveDeviceStopsPolling(t *testing.T) {
 	}
 
 	// The first poll must have started, or there is nothing to prove stopped.
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, eventLimit, func() bool {
 		return strings.Contains(sink.String(), "polling scalar OID chunk")
 	}, "the worker never polled")
 
@@ -169,14 +217,7 @@ func TestRemoveDeviceStopsPolling(t *testing.T) {
 		t.Fatalf("RemoveDevice: %v", err)
 	}
 
-	before := strings.Count(sink.String(), "polling scalar OID chunk")
-	// Two poll intervals is long enough for a surviving worker to speak again.
-	time.Sleep(2500 * time.Millisecond)
-	after := strings.Count(sink.String(), "polling scalar OID chunk")
-
-	if after > before {
-		t.Errorf("the worker polled %d more times after removal: its goroutine outlived the device", after-before)
-	}
+	awaitWorkers(t, p, "the worker goroutine outlived its device")
 }
 
 // TestWorkerOutlivesTheRequestThatAddedIt keeps a device registered through the
@@ -217,7 +258,7 @@ func TestWorkerOutlivesTheRequestThatAddedIt(t *testing.T) {
 	// The request ends, as it does the instant the handler writes its response.
 	endRequest()
 
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, eventLimit, func() bool {
 		return strings.Count(sink.String(), "polling scalar OID chunk") >= 2
 	}, "the worker stopped when the request that added it returned")
 }
@@ -301,14 +342,14 @@ func TestWithLoggerGatesPollTracing(t *testing.T) {
 			}
 
 			if tt.wantTrace {
-				waitFor(t, 3*time.Second, func() bool {
+				waitFor(t, eventLimit, func() bool {
 					return strings.Contains(sink.String(), "classified OIDs")
 				}, "debug level produced no poll tracing")
 				return
 			}
 
-			// Give the worker as long as the traced run needed to speak.
-			time.Sleep(1500 * time.Millisecond)
+			// A whole poll has run once its result arrives.
+			awaitPollResults(t, p, []string{"bastion"}, eventLimit)
 			if out := sink.String(); strings.Contains(out, "classified OIDs") ||
 				strings.Contains(out, "polling scalar OID chunk") {
 				t.Errorf("info level emitted debug tracing: %q", out)
@@ -377,31 +418,28 @@ func TestAPollThatOutlivedItsDeviceReportsNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Stop() })
 
-	if err := p.AddDevice(ctx, silentDevice("bastion", silentAgent(t))); err != nil {
+	address, asked := askedAgent(t)
+	if err := p.AddDevice(ctx, silentDevice("bastion", address)); err != nil {
 		t.Fatalf("AddDevice: %v", err)
 	}
 
 	// Into the first, never-answered request.
-	time.Sleep(200 * time.Millisecond)
+	awaitAsked(t, asked)
 
 	if err := p.RemoveDevice("bastion"); err != nil {
 		t.Fatalf("RemoveDevice: %v", err)
 	}
 
-	// Long enough for that poll to exhaust its budget and reach its report.
-	budget := time.Duration(lifecycleConfig().Global.SNMPTimeout) * time.Second
-	deadline := time.After(budget * 3)
-	for {
-		select {
-		case result := <-p.Results():
-			if result != nil && result.DeviceName == "bastion" {
-				t.Fatalf("the poll of bastion reported after the device was removed "+
-					"(error: %v); its samples were stamped before the replacement "+
-					"worker's and arrive after them", result.Error)
-			}
-		case <-deadline:
-			return
+	// The worker returns only once that poll has reached its report.
+	awaitWorkers(t, p, "the poll of the removed device never finished")
+	select {
+	case result := <-p.Results():
+		if result != nil && result.DeviceName == "bastion" {
+			t.Fatalf("the poll of bastion reported after the device was removed "+
+				"(error: %v); its samples were stamped before the replacement "+
+				"worker's and arrive after them", result.Error)
 		}
+	default:
 	}
 }
 
@@ -435,8 +473,8 @@ func TestAddDeviceWaitsForTheSameNameToFinishRetiring(t *testing.T) {
 	removed := make(chan error, 1)
 	go func() { removed <- p.RemoveDevice(device) }()
 
-	// Give the removal time to reach the barrier and leave the worker map.
-	deadline := time.Now().Add(5 * time.Second)
+	// Wait for the removal to leave the worker map, on its way to the barrier.
+	deadline := time.Now().Add(eventLimit)
 	for time.Now().Before(deadline) {
 		p.mu.RLock()
 		stillListed := p.liveWorker(device) != nil
@@ -473,7 +511,7 @@ func TestAddDeviceWaitsForTheSameNameToFinishRetiring(t *testing.T) {
 		if err != nil {
 			t.Errorf("AddDevice after the retirement finished: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(eventLimit):
 		t.Fatal("AddDevice never completed after the removal released the name")
 	}
 }

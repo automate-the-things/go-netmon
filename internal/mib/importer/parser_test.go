@@ -249,31 +249,3 @@ func TestParseSupportList_FileErrors(t *testing.T) {
 		})
 	}
 }
-
-func TestParseMultipleSupportLists(t *testing.T) {
-	tests := []struct {
-		name    string
-		files   []string
-		wantErr bool
-	}{
-		{
-			name:    "no files",
-			files:   []string{},
-			wantErr: true,
-		},
-		{
-			name:    "single nonexistent file",
-			files:   []string{"/nonexistent/file.html"},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := ParseMultipleSupportLists(tt.files)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ParseMultipleSupportLists() error = %v, wantErr %v", err, tt.wantErr)
-			}
-		})
-	}
-}

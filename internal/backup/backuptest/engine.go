@@ -21,6 +21,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,12 +58,20 @@ type volume struct {
 	project string
 }
 
+// The container states a service can be in, named the way the runtime does.
+const (
+	StateRunning    = "running"
+	StateRestarting = "restarting"
+	StatePaused     = "paused"
+	StateExited     = "exited"
+)
+
 // service is one compose service.
 type service struct {
-	name    string
-	image   string
-	running bool
-	binds   []backup.Bind
+	name  string
+	image string
+	state string
+	binds []backup.Bind
 }
 
 // Engine implements backup.Docker against directories under one root.
@@ -89,8 +99,9 @@ type Engine struct {
 
 // NewEngine returns an engine whose volumes live under dir.
 //
-// dir must exist; in a test it is t.TempDir(), which is what confines everything
-// the engine does to that test's own scratch space.
+// The parent of dir must exist; dir itself is created if it is absent. A test
+// passes t.TempDir() or a directory in it, which confines everything the engine
+// does to that test's own scratch space.
 func NewEngine(dir string) (*Engine, error) {
 	root, err := backup.Ensure("test docker engine", dir)
 	if err != nil {
@@ -110,10 +121,6 @@ func NewEngine(dir string) (*Engine, error) {
 
 // Close releases the engine's root.
 func (e *Engine) Close() error { return e.root.Close() }
-
-// Root reports the engine's root, so a test can inspect volume contents through
-// the same containment the engine writes them with.
-func (e *Engine) Root() *backup.Root { return e.root }
 
 // VolumeDir reports the path, relative to the engine's root, holding a volume's
 // contents.
@@ -137,7 +144,42 @@ func (e *Engine) AddVolume(name, project string) error {
 func (e *Engine) AddService(name, image string, running bool, binds ...backup.Bind) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.services = append(e.services, &service{name: name, image: image, running: running, binds: binds})
+	state := StateExited
+	if running {
+		state = StateRunning
+	}
+	e.services = append(e.services, &service{name: name, image: image, state: state, binds: binds})
+}
+
+// SetServiceState holds a service in a container state until it is stopped or
+// started.
+func (e *Engine) SetServiceState(name, state string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.setStateLocked(name, state)
+}
+
+// ServiceState reports a service's container state, or "" for a service the
+// engine does not have.
+func (e *Engine) ServiceState(name string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, s := range e.services {
+		if s.name == name {
+			return s.state
+		}
+	}
+	return ""
+}
+
+func (e *Engine) setStateLocked(name, state string) error {
+	for _, s := range e.services {
+		if s.name == name {
+			s.state = state
+			return nil
+		}
+	}
+	return &UnknownServiceError{Name: name}
 }
 
 // SetComposeVolumes sets the logical volume names the compose file defines.
@@ -195,7 +237,7 @@ func Seed(root *backup.Root, dir string, files map[string]string) error {
 	if err := root.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range sortedKeys(files) {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		full := dir + "/" + name
 		if i := strings.LastIndex(full, "/"); i > 0 {
 			if err := root.MkdirAll(full[:i], 0o755); err != nil {
@@ -260,9 +302,13 @@ func (e *Engine) Running() []string {
 }
 
 func (e *Engine) runningLocked() []string {
+	return e.inStateLocked(StateRunning)
+}
+
+func (e *Engine) inStateLocked(states ...string) []string {
 	var names []string
 	for _, s := range e.services {
-		if s.running {
+		if slices.Contains(states, s.state) {
 			names = append(names, s.name)
 		}
 	}
@@ -270,8 +316,10 @@ func (e *Engine) runningLocked() []string {
 	return names
 }
 
-// Calls reports every operation the engine has performed, in order. Tests assert
-// on it to prove that a refused operation really did not reach the runtime.
+// Calls reports the recorded operations, in order: the foreign container query,
+// service stops and starts, volume creation, volume exports and imports, and
+// bringing the stack up. The other queries are not recorded. Tests assert on it
+// to prove that a refused operation really did not reach the runtime.
 func (e *Engine) Calls() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -340,29 +388,30 @@ func (e *Engine) RunningServices(context.Context) ([]string, error) {
 	return e.runningLocked(), nil
 }
 
+// ActiveServices lists services with a running, restarting or paused container.
+func (e *Engine) ActiveServices(context.Context) (active, restarting []string, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.inStateLocked(StateRunning, StateRestarting, StatePaused), e.inStateLocked(StateRestarting), nil
+}
+
 // StopServices stops the named services.
 func (e *Engine) StopServices(_ context.Context, services []string) error {
-	return e.setRunning("stop", services, false)
+	return e.setState("stop", services, StateExited)
 }
 
 // StartServices starts the named services.
 func (e *Engine) StartServices(_ context.Context, services []string) error {
-	return e.setRunning("start", services, true)
+	return e.setState("start", services, StateRunning)
 }
 
-func (e *Engine) setRunning(action string, names []string, running bool) error {
+func (e *Engine) setState(action string, names []string, state string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.record(action + ":" + strings.Join(names, ","))
 	for _, name := range names {
-		found := false
-		for _, s := range e.services {
-			if s.name == name {
-				s.running, found = running, true
-			}
-		}
-		if !found {
-			return &UnknownServiceError{Name: name}
+		if err := e.setStateLocked(name, state); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -404,7 +453,7 @@ func (e *Engine) UpDetached(context.Context) error {
 	defer e.mu.Unlock()
 	e.record("up-detached")
 	for _, s := range e.services {
-		s.running = true
+		s.state = StateRunning
 	}
 	return nil
 }
@@ -489,15 +538,6 @@ func (e *Engine) Versions(context.Context) (backup.Versions, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.versions, nil
-}
-
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 var _ backup.Docker = (*Engine)(nil)

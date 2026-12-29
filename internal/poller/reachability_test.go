@@ -2,8 +2,10 @@ package poller
 
 import (
 	"errors"
+	"net"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -116,6 +118,9 @@ func TestCycleCountsAnyReplyAsReachable(t *testing.T) {
 		{"the operation succeeded", nil},
 		{"the agent refused the request", &snmp.ResponseError{Status: gosnmp.NoSuchName, Count: 4}},
 		{"the agent could not fit a varbind in a response", &snmp.TooBigError{Count: 1, OID: "1.3.6.1.2.1.1.1.0"}},
+		{"a GET lost its route after the agent answered tooBig", &snmp.GetError{
+			Count: 12, Answered: true, Err: syscall.EHOSTUNREACH,
+		}},
 		{"a table broke off part-way through", &snmp.WalkError{
 			Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Received: 12, Err: errors.New("request timeout (after 3 retries)"),
 		}},
@@ -208,6 +213,44 @@ func TestCycleUnreachableWithoutReachingTheThreshold(t *testing.T) {
 	}
 }
 
+// TestCyclesWithNoRouteBackOff covers a device the network cannot deliver to:
+// every operation fails at once instead of timing out, and the device is just
+// as unreachable.
+func TestCyclesWithNoRouteBackOff(t *testing.T) {
+	t.Parallel()
+
+	noRoute := &net.OpError{
+		Op:  "write",
+		Net: "udp",
+		Err: &os.SyscallError{Syscall: "write", Err: syscall.EHOSTUNREACH},
+	}
+
+	const interval = time.Minute
+	r := newReachability(t.Name(), interval)
+	t.Cleanup(r.forget)
+
+	for i, want := range []time.Duration{interval, 2 * interval, 4 * interval} {
+		var c cycle
+		c.record(&snmp.GetError{Count: 3, Err: noRoute})
+		for c.silent < silenceThreshold && c.answered == 0 {
+			c.record(&snmp.WalkError{Op: "BULKWALK", OID: "1.3.6.1.2.1.2.2", Err: noRoute})
+		}
+
+		if !c.abandoned() {
+			t.Errorf("cycle %d was not abandoned although no operation reached the device", i+1)
+		}
+		if !c.unreachable() {
+			t.Errorf("cycle %d did not judge a device with no route unreachable", i+1)
+		}
+		if got := r.record(!c.unreachable()); got != want {
+			t.Errorf("after %d cycles with no route the wait is %s, want %s", i+1, got, want)
+		}
+	}
+	if !r.unreachable() {
+		t.Error("a device with no route is reported reachable")
+	}
+}
+
 func TestReachabilityBacksOffAndRecovers(t *testing.T) {
 	t.Parallel()
 
@@ -218,7 +261,7 @@ func TestReachabilityBacksOffAndRecovers(t *testing.T) {
 	if r.unreachable() {
 		t.Error("a newly registered device starts out unreachable")
 	}
-	if due := r.due(); !due.IsZero() {
+	if due := r.snapshot().nextPoll; !due.IsZero() {
 		t.Errorf("due = %s before any cycle has been recorded, want the zero time", due)
 	}
 
@@ -229,9 +272,9 @@ func TestReachabilityBacksOffAndRecovers(t *testing.T) {
 		t.Errorf("first recorded cycle earned %s, want the device's own interval %s", got, interval)
 	}
 
-	// due() must equal record()'s own now plus the returned delay, bracketed by readings around the call.
+	// nextPoll must equal record()'s own now plus the returned delay, bracketed by readings around the call.
 	earliest, latest := before.Add(got), after.Add(got)
-	if due := r.due(); due.Before(earliest) || due.After(latest) {
+	if due := r.snapshot().nextPoll; due.Before(earliest) || due.After(latest) {
 		t.Errorf("due = %s, want the scheduled instant within [%s, %s]", due, earliest, latest)
 	}
 
@@ -277,7 +320,7 @@ func TestReachabilityPublishesTheOutcomeAndItsRetryTogether(t *testing.T) {
 	if !r.unreachable() {
 		t.Fatal("a cycle the device answered nothing of left it reported reachable")
 	}
-	due := r.due()
+	due := r.snapshot().nextPoll
 	if due.IsZero() {
 		t.Fatal("the device is unreachable and has no scheduled retry: a status read here tells an operator the device is down and never says when it will be tried")
 	}

@@ -1,263 +1,142 @@
-# Enhanced MIB Parser
+# MIB parser
 
-## Overview
+> **Status: REFERENCE** · Scope: go-netmon · Last verified: 2026-12-27
 
-The enhanced MIB parser extracts comprehensive metadata from SNMP MIB files to enable intelligent dashboard generation. This is Phase 1 of the MIB Dashboard Redesign.
+Package `parser` reads SMIv1 and SMIv2 modules with
+[gosmi](https://github.com/sleepinggenius2/gosmi) and returns the metadata of
+each object as `mib.OIDMetadata` (`internal/mib/types.go`).
+`internal/mib/loader` uses it to import modules, and `netmon` uses it to
+validate them (`internal/cli/mib_validate.go`).
 
-## Features
-
-### 1. Enum Value Extraction
-Automatically extracts named values from INTEGER types:
-```go
-// Example: ifOperStatus
-EnumValues: {
-    1: "up",
-    2: "down",
-    3: "testing",
-    4: "unknown",
-    5: "dormant",
-    6: "notPresent",
-    7: "lowerLayerDown",
-}
-```
-
-### 2. Table Hierarchy Detection
-Identifies table relationships automatically:
-```go
-// Example: ifDescr column
-TableOID: "1.3.6.1.2.1.2.2"       // ifTable
-EntryOID: "1.3.6.1.2.1.2.2.1"     // ifEntry
-```
-
-### 3. Object Classification
-Categorizes objects by semantic role:
-- **Scalar**: Single global values (e.g., ifNumber)
-- **TableNode**: Table containers (e.g., ifTable)
-- **EntryNode**: Row definitions (e.g., ifEntry)
-- **IndexColumn**: Index/key columns (e.g., ifIndex)
-- **StatusColumn**: Display-only columns (e.g., ifDescr, ifOperStatus)
-- **MetricColumn**: Time-series metrics (e.g., ifInOctets, ifOutOctets)
-
-### 4. Chartability Detection
-Determines appropriate visualization:
-- Index columns → NOT chartable (identifiers)
-- Status columns → NOT chartable (display as text)
-- Counter/Gauge columns → Chartable as line/gauge charts
-- Scalars → Chartable if numeric
-
-### 5. Range Extraction
-Captures value constraints:
-```go
-RangeMin: &minValue
-RangeMax: &maxValue
-```
-
-### 6. Display Hints
-Extracts formatting information for proper rendering.
+[docs/mibs/engineering.md](../../../docs/mibs/engineering.md) section 1 describes
+the methods, the fields extracted, the type strings and the handling of
+unresolved imports. This page covers use of the package, object classification
+and the tests.
 
 ## Usage
 
-### Basic Example
 ```go
 package main
 
 import (
-    "github.com/jeremyhahn/go-netmon/internal/mib/parser"
-    "github.com/jeremyhahn/go-netmon/internal/mib"
+	"fmt"
+	"log"
+
+	"github.com/jeremyhahn/go-netmon/internal/mib/parser"
 )
 
 func main() {
-    // Create parser with MIB search paths
-    p := parser.New("/usr/share/snmp/mibs/ietf", "/usr/share/snmp/mibs")
-    
-    // Initialize gosmi library
-    if err := p.Init(); err != nil {
-        panic(err)
-    }
-    defer p.Close()
-    
-    // Load and parse a MIB module
-    if _, err := p.LoadModule("IF-MIB"); err != nil {
-        panic(err)
-    }
-    
-    oids, err := p.ParseModule("IF-MIB")
-    if err != nil {
-        panic(err)
-    }
-    
-    // Process parsed OIDs
-    for _, oid := range oids {
-        switch oid.ObjectClass {
-        case mib.ObjectClassIndexColumn:
-            fmt.Printf("Index: %s\n", oid.Name)
-            
-        case mib.ObjectClassStatusColumn:
-            fmt.Printf("Status: %s", oid.Name)
-            if len(oid.EnumValues) > 0 {
-                fmt.Printf(" (enums: %v)", oid.EnumValues)
-            }
-            fmt.Println()
-            
-        case mib.ObjectClassMetricColumn:
-            if oid.IsChartable {
-                fmt.Printf("Metric: %s (chart: %s)\n", oid.Name, oid.ChartType)
-            }
-        }
-    }
+	p := parser.New("mibs/standard")
+	if err := p.Init(); err != nil {
+		log.Fatal(err)
+	}
+	defer p.Close()
+
+	if _, err := p.LoadModule("IF-MIB"); err != nil {
+		log.Fatal(err)
+	}
+
+	objects, err := p.ParseModule("IF-MIB")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	for _, object := range objects {
+		if object.IsChartable {
+			fmt.Println(object.Name, object.OID, object.ChartType)
+		}
+	}
 }
 ```
 
-### Filtering Examples
-```go
-// Get all index columns
-for _, oid := range oids {
-    if oid.IsIndex {
-        fmt.Printf("Index: %s for %s\n", oid.Name, oid.IndexFor)
-    }
-}
+- The parser searches only the paths given to `New`. The modules that a module
+  imports must be in them too. `mibs/standard` holds the common ones.
+- gosmi finds a module by file name, and keeps each module it has loaded. `Reload`
+  makes it read the files again.
+- gosmi keeps its state for the whole process. A package lock serializes calls,
+  and `Close` or `Reload` on one `Parser` affects every other.
+- `GetTableInfo` needs the module to be loaded first.
 
-// Get all chartable metrics
-for _, oid := range oids {
-    if oid.IsChartable {
-        fmt.Printf("Chart: %s (%s)\n", oid.Name, oid.ChartType)
-    }
-}
+## Object classes
 
-// Get all objects with enum values
-for _, oid := range oids {
-    if len(oid.EnumValues) > 0 {
-        fmt.Printf("%s: %v\n", oid.Name, oid.EnumValues)
-    }
-}
-```
+`determineObjectClass` sets `ObjectClass`. The first matching row wins.
 
-## Testing
+| Class | Object | `IF-MIB` example |
+|---|---|---|
+| `table_node` | table | `ifTable` |
+| `entry_node` | row | `ifEntry` |
+| `scalar` | scalar | `ifNumber` |
+| `index_column` | column named in the row's `INDEX` | `ifIndex` |
+| `metric_column` | counter or gauge column | `ifInOctets` |
+| `status_column` | string or enumerated column | `ifOperStatus` |
+| `metric_column` | any other column | |
+| `unknown` | anything else | |
 
-### Prerequisites
-Standard IETF MIBs must be installed:
+An index column also has `IsIndex` set, and `IndexFor` holds the OID of its row.
+
+## Chartable objects
+
+`determineChartability` sets `IsChartable` and `ChartType`.
+
+These are never chartable:
+
+- tables, rows, index columns and status columns
+- strings, object identifiers and enumerations
+- the textual conventions that `isTextualConvention` lists, such as `TimeStamp`
+  and `RowStatus`
+- bit masks, recognized by their description
+- fixed configuration values, recognized by name or description, such as an MTU
+  (`isStaticConfigValue`)
+
+Of the rest:
+
+| Type | Chartable | `ChartType` |
+|---|---|---|
+| counter or `TimeTicks` | yes | `line` |
+| gauge or plain integer | only if the name or description contains a measurement word, such as `speed`, `usage` or `count` | `gauge` if the type has a maximum, else `line` |
+| other | no | |
+
+The name and description tests are heuristics, so they can misclassify an
+object. The web UI chooses its panel types separately, in
+`internal/webui/api/catalog.go`. See
+[docs/dashboard-generation/architecture.md](../../../docs/dashboard-generation/architecture.md).
+
+`determineDisplayability` sets `IsDisplayable` for scalars and status columns only.
+
+## Tests
+
+| Target | Runs |
+|---|---|
+| `make test-parser` | the package tests |
+| `make test-parser-enhanced` | the classification tests |
+| `make integration-test-mibs` | the package tests with the integration tests, which read `mibs/`; `RUN=<pattern>` narrows them |
+| `make integration-test-mibs RUN=TestIntegration_CISCO_BGP4_MIB_NoEmptyOIDs` | the check that no `CISCO-BGP4-MIB` object has an empty OID |
+| `make integration-test-mibs RUN=TestIntegration_CriticalMIBs` | the integration test of the critical modules |
+| `make bench-parser` | the benchmarks |
+| `make bench-parser-integration` | the benchmarks with the integration benchmarks |
+| `make coverage-parser` | the coverage report |
+| `make coverage-parser-integration` | the coverage report with the integration tests |
+
+The unit tests read `mibs/standard` from the repository, and some read every MIB
+directory. The integration tests have the `integration` build tag and parse real
+modules, among them each one in `mibs/asr1001`, with every MIB directory on the
+search path (`allMIBDirs`). A shorter path does not fail the parse: objects whose
+imports are missing are lost or have no type. When a test reports such objects,
+look first for a directory missing from the search path.
+
+The MIB files are part of the repository, so a missing one fails a test. The
+exceptions are three tests in `unresolved_test.go`, which skip when
+`mibs/standard/SNMPv2-SMI.txt` is missing.
+
+To print the first `CISCO-BGP4-MIB` objects with their main fields:
 
 ```bash
-# Ubuntu/Debian
-sudo apt-get install snmp-mibs-downloader
-sudo download-mibs
-
-# Verify installation
-ls /usr/share/snmp/mibs/ietf/
+make integration-test-mibs RUN=TestIntegration_DetailedOIDDump
 ```
 
-### Running Tests
-```bash
-# Run all parser tests
-make test-parser
+## See also
 
-# Run enhanced feature tests
-make test-parser-enhanced
-
-# Generate coverage report
-make coverage-parser
-
-# Run benchmarks
-make bench-parser
-```
-
-### Test Coverage
-The test suite includes:
-- Enum value extraction validation
-- Table relationship detection verification
-- Object classification accuracy
-- Chartability determination correctness
-- Index column identification
-- Displayability flag validation
-- Backward compatibility checks
-
-Target coverage: 90%+
-
-## API Reference
-
-### New OIDMetadata Fields
-
-```go
-type OIDMetadata struct {
-    // ... existing fields ...
-    
-    // Semantic classification
-    ObjectClass ObjectClass `json:"object_class"`
-    
-    // Hierarchy
-    TableOID string `json:"table_oid,omitempty"`
-    EntryOID string `json:"entry_oid,omitempty"`
-    
-    // Index tracking
-    IsIndex  bool   `json:"is_index"`
-    IndexFor string `json:"index_for,omitempty"`
-    
-    // Display metadata
-    DisplayHint string            `json:"display_hint,omitempty"`
-    EnumValues  map[int64]string  `json:"enum_values,omitempty"`
-    RangeMin    *int64            `json:"range_min,omitempty"`
-    RangeMax    *int64            `json:"range_max,omitempty"`
-    
-    // Rendering hints
-    IsChartable   bool   `json:"is_chartable"`
-    IsDisplayable bool   `json:"is_displayable"`
-    ChartType     string `json:"chart_type,omitempty"`
-}
-```
-
-### ObjectClass Constants
-```go
-const (
-    ObjectClassScalar       ObjectClass = "scalar"
-    ObjectClassTableNode    ObjectClass = "table_node"
-    ObjectClassEntryNode    ObjectClass = "entry_node"
-    ObjectClassIndexColumn  ObjectClass = "index_column"
-    ObjectClassStatusColumn ObjectClass = "status_column"
-    ObjectClassMetricColumn ObjectClass = "metric_column"
-    ObjectClassUnknown      ObjectClass = "unknown"
-)
-```
-
-## Architecture
-
-### Design Documents
-- [MIB Dashboard Redesign](/docs/architecture/mib-dashboard-redesign.md)
-- [Implementation Guide](/docs/architecture/implementation-guide.md)
-
-### Implementation Phases
-1. **Phase 1** (CURRENT): Enhanced Parser
-2. **Phase 2** (NEXT): Enhanced Storage Layer
-3. **Phase 3**: Dashboard Generator
-4. **Phase 4**: Enhanced API Handlers
-5. **Phase 5**: Frontend Refactor
-
-## Performance
-
-The enhanced parser maintains similar performance to the basic parser:
-- Enum extraction: O(n) where n = number of enum values
-- Table hierarchy: O(1) lookups using gosmi
-- Classification: O(1) decision tree per object
-
-## Known Limitations
-
-1. **MIB Dependencies**: Requires standard MIBs to be installed on system
-2. **Type Assertions**: Enum value extraction uses type assertions (safe with fallback)
-3. **gosmi API**: Uses lower-level `smi` package functions for advanced features
-
-## Contributing
-
-When adding new classification logic:
-1. Add test case to `parser_enhanced_test.go`
-2. Implement logic in `determineObjectClass()` or related functions
-3. Update documentation
-4. Ensure 90%+ coverage maintained
-
-## Related Components
-
-- **Storage**: `internal/mib/storage/` - Persists parsed metadata
-- **Dashboard Generator**: `internal/mib/dashboard/` (Phase 3)
-- **API Handlers**: `internal/webui/api/mib_handler.go`
-
-## License
-
-Same as parent project.
+- [docs/mibs/architecture.md](../../../docs/mibs/architecture.md) — how parsed
+  modules reach the poller and the web UI
+- [docs/reference/README.md](../../../docs/reference/README.md) — the RFCs behind
+  SMIv1, SMIv2 and the textual conventions

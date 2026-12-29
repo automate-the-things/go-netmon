@@ -52,7 +52,8 @@ type ConfigProfile struct {
 }
 
 // ConfigDevice is one monitored device and everything attached to it. An absent
-// PollInterval means the device inherits the server's global default.
+// PollInterval means the device inherits the server's global default, and an
+// absent Enabled means the device is polled.
 type ConfigDevice struct {
 	Name         string             `json:"name"`
 	Address      string             `json:"address"`
@@ -60,6 +61,7 @@ type ConfigDevice struct {
 	SNMPVersion  string             `json:"snmp_version"`
 	Community    string             `json:"community,omitempty"`
 	PollInterval *int               `json:"poll_interval,omitempty"`
+	Enabled      *bool              `json:"enabled,omitempty"`
 	Profiles     []string           `json:"profiles,omitempty"`
 	MIBs         []ConfigAssignment `json:"mibs,omitempty"`
 }
@@ -209,7 +211,7 @@ func (c *Client) ExportConfigBundle(ctx context.Context, opts ConfigExportOption
 		return nil, &DecodeError{Path: path, Err: err}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, apiError(resp.StatusCode, http.MethodGet, path, body)
+		return nil, configImportError(newAPIError(resp.StatusCode, http.MethodGet, path, body))
 	}
 	return body, nil
 }
@@ -392,20 +394,4 @@ func configImportError(err error) error {
 		SchemaVersion:          body.SchemaVersion,
 		SupportedSchemaVersion: body.SupportedSchemaVersion,
 	}
-}
-
-// apiError builds the error a non-2xx response becomes, bounding the body a
-// misrouted request can return.
-func apiError(status int, method, path string, body []byte) error {
-	const maxSnippet = 2048
-	if len(body) > maxSnippet {
-		body = body[:maxSnippet]
-	}
-	err := &APIError{
-		StatusCode: status,
-		Method:     method,
-		Path:       path,
-		Body:       strings.TrimSpace(string(body)),
-	}
-	return configImportError(err)
 }

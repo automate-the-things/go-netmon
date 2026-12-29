@@ -96,12 +96,9 @@ remote_main="${remote_main%%[[:space:]]*}"
 "$script_dir/release-version-check.sh" "$version"
 
 mapfile -t fragments < <(changelog_fragments)
-if [ "${#fragments[@]}" -eq 0 ] && [ -z "$(changelog_unreleased_body)" ]; then
-    die "nothing to release: changelog.d/ holds no fragment and [Unreleased] is empty"
-fi
-# The fold itself, checked without writing: a malformed or empty fragment, a
-# section that already exists for the version or a CHANGELOG.md with no
-# [Unreleased] fails here, a dry run included.
+# The fold itself, checked without writing: nothing to release, a malformed or
+# empty fragment, a section that already exists for the version or a
+# CHANGELOG.md with no [Unreleased] fails here, a dry run included.
 "$script_dir/changelog-assemble.sh" --check "$version"
 
 if [ "$dry_run" = 1 ]; then
@@ -113,6 +110,14 @@ if [ "$dry_run" = 1 ]; then
     exit 0
 fi
 
+# From here to the push, any exit leaves the release branch and changed files
+# behind. The tree was clean, so everything in it is the release's to undo.
+say_how_to_undo() {
+    git show-ref --verify --quiet "refs/heads/$branch_name" || return 0
+    echo "release: $version was not prepared; the checkout holds the unfinished $branch_name. Undo with: git add -A && git checkout -f main && git branch -D $branch_name" >&2
+}
+trap say_how_to_undo EXIT
+
 git checkout -q -b "$branch_name"
 "$script_dir/changelog-assemble.sh" "$version"
 printf '%s\n' "${version#v}" >VERSION
@@ -120,6 +125,7 @@ printf '%s\n' "${version#v}" >VERSION
 
 "${write_git[@]}" add -A VERSION CHANGELOG.md changelog.d
 "${write_git[@]}" commit -q -m "chore(release): $version"
+trap - EXIT
 if ! "${write_git[@]}" push -q "$remote" "refs/heads/$branch_name:refs/heads/$branch_name"; then
     die "the push failed; the release commit exists only on the local $branch_name. Retry with: git push $remote $branch_name, or undo with: git checkout main && git branch -D $branch_name"
 fi

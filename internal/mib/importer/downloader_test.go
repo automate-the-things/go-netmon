@@ -426,33 +426,6 @@ func TestStatisticsSuccessRate(t *testing.T) {
 	}
 }
 
-func TestDownloadMIB(t *testing.T) {
-	// Create a test HTTP server
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/CISCO-SYSTEM-MIB.my" {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("-- MIB content\n"))
-		} else {
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	tmpDir := t.TempDir()
-	ctx := context.Background()
-
-	err := DownloadMIB(ctx, "CISCO-SYSTEM-MIB", server.URL, tmpDir)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	// Verify file exists
-	outputPath := filepath.Join(tmpDir, "CISCO-SYSTEM-MIB.my")
-	if _, err := os.Stat(outputPath); os.IsNotExist(err) {
-		t.Error("MIB file was not created")
-	}
-}
-
 // Helper function to check if a string contains a substring
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(substr) == 0 ||

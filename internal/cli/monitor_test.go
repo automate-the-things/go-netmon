@@ -2,11 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,13 +19,13 @@ import (
 // testDeviceFixture is the device the fake API serves in most cases.
 func testDeviceFixture() client.Device {
 	return client.Device{
-		ID:          7,
-		Name:        "core-01",
-		Address:     "198.51.100.252",
-		SNMPVersion: "2c",
-		Community:   "public",
-		Port:        161,
-		CreatedAt:   time.Now().Add(-24 * time.Hour),
+		ID:           7,
+		Name:         "core-01",
+		Address:      "198.51.100.252",
+		SNMPVersion:  "2c",
+		CommunitySet: true,
+		Port:         161,
+		CreatedAt:    time.Now().Add(-24 * time.Hour),
 	}
 }
 
@@ -596,5 +598,233 @@ func TestMonitorDeviceCachesTheMIBIndex(t *testing.T) {
 	}
 	if len(env.oidIndexes) != 1 {
 		t.Errorf("index cache holds %d devices, want 1", len(env.oidIndexes))
+	}
+}
+
+// inOctetsMIB is a module that defines ifInOctets' OID under another name.
+func inOctetsMIB(id int64, name string) client.MIBDetail {
+	return client.MIBDetail{ID: id, Name: name, Objects: []client.MIBObject{
+		{OID: ".1.3.6.1.2.1.2.2.1.10", Name: name, Type: "Counter32", IsColumn: true},
+	}}
+}
+
+// TestMonitorDeviceKeepsFetchedMIBs draws frames while one MIB fails: the others
+// are asked for once, and the failed one again after growing waits.
+func TestMonitorDeviceKeepsFetchedMIBs(t *testing.T) {
+	mux, fetches := namedSeriesMux(t, client.DeviceMIBs{AllMIBs: []client.AssignedMIB{
+		enabledMIB(4, "firstOctets", 1),
+		enabledMIB(5, "secondOctets", 1),
+		enabledMIB(3, "IF-MIB", 0),
+	}})
+	var failing, good atomic.Int64
+	var readable atomic.Bool
+	mux.HandleFunc("GET /api/mibs/4", func(w http.ResponseWriter, _ *http.Request) {
+		failing.Add(1)
+		if !readable.Load() {
+			http.Error(w, "mib file missing", http.StatusInternalServerError)
+			return
+		}
+		respondJSON(t, w, inOctetsMIB(4, "firstOctets"))
+	})
+	mux.HandleFunc("GET /api/mibs/5", func(w http.ResponseWriter, _ *http.Request) {
+		good.Add(1)
+		respondJSON(t, w, inOctetsMIB(5, "secondOctets"))
+	})
+
+	env, out := newFakeEnv(t, mux)
+	now := time.Unix(1_700_000_000, 0)
+	env.clock = func() time.Time { return now }
+	cmd := newMonitorCommand(env)
+
+	// frame draws once after wait and checks the requests made so far.
+	frame := func(wait time.Duration, wantFailing int64, wantName string) {
+		t.Helper()
+		now = now.Add(wait)
+		out.Reset()
+		if err := runCommand(t, cmd, "7"); err != nil {
+			t.Fatalf("monitor device: %v", err)
+		}
+		if got := failing.Load(); got != wantFailing {
+			t.Errorf("the failing MIB was fetched %d times, want %d", got, wantFailing)
+		}
+		if g, d := good.Load(), fetches.detail.Load(); g != 1 || d != 1 {
+			t.Errorf("the good MIBs were fetched %d and %d times, want once each", g, d)
+		}
+		for _, want := range []string{wantName + "[10]", "ifOperStatus[10]"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("the frame does not name %s:\n%s", want, out)
+			}
+		}
+	}
+
+	frame(0, 1, "secondOctets")
+	frame(0, 2, "secondOctets") // the next frame tries again at once
+	frame(0, 2, "secondOctets")
+	frame(mibRetryWait-time.Millisecond, 2, "secondOctets")
+	frame(time.Millisecond, 3, "secondOctets")
+	frame(mibRetryWait, 3, "secondOctets") // the second wait is longer
+	frame(mibRetryWait, 4, "secondOctets")
+	for asked := int64(5); asked < 10; asked++ { // the wait stops growing
+		frame(maxMIBRetryWait, asked, "secondOctets")
+	}
+
+	// The MIB is first in the device's list, so its definition wins once read.
+	readable.Store(true)
+	frame(maxMIBRetryWait, 10, "firstOctets")
+	lists := fetches.list.Load()
+	frame(maxMIBRetryWait, 10, "firstOctets")
+	if got := fetches.list.Load(); got != lists {
+		t.Errorf("a complete index asked for the MIB list again")
+	}
+}
+
+// TestMonitorDeviceFollowsAChangedMIBList changes the list while a MIB fails.
+func TestMonitorDeviceFollowsAChangedMIBList(t *testing.T) {
+	mux, fetches := namedSeriesMux(t, client.DeviceMIBs{})
+	mux.HandleFunc("GET /api/mibs/4", refuse(http.StatusInternalServerError, "mib file missing"))
+	mux.HandleFunc("GET /api/mibs/5", func(w http.ResponseWriter, _ *http.Request) {
+		respondJSON(t, w, inOctetsMIB(5, "secondOctets"))
+	})
+	var list atomic.Pointer[client.DeviceMIBs]
+	env, out := newFakeEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/devices/7/mibs" {
+			respondJSON(t, w, list.Load())
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	cmd := newMonitorCommand(env)
+
+	for _, step := range []struct {
+		mibs []client.AssignedMIB
+		want string
+	}{
+		{[]client.AssignedMIB{enabledMIB(3, "IF-MIB", 0), enabledMIB(4, "firstOctets", 1)}, "ifInOctets[10]"},
+		{[]client.AssignedMIB{enabledMIB(4, "firstOctets", 1)}, "snmp_ifInOctets{"},
+		{[]client.AssignedMIB{enabledMIB(5, "secondOctets", 1), enabledMIB(3, "IF-MIB", 0)}, "secondOctets[10]"},
+	} {
+		list.Store(&client.DeviceMIBs{AllMIBs: step.mibs})
+		out.Reset()
+		if err := runCommand(t, cmd, "7"); err != nil {
+			t.Fatalf("monitor device: %v", err)
+		}
+		if !strings.Contains(out.String(), step.want) {
+			t.Errorf("the frame does not show %s:\n%s", step.want, out)
+		}
+	}
+	if got := fetches.detail.Load(); got != 1 {
+		t.Errorf("the MIB on both lists was fetched %d times, want 1", got)
+	}
+}
+
+// TestDeviceOIDIndexAsksAtOnceForAMIBNoRequestWasMadeFor ends two frames before
+// every MIB had its turn: only a MIB that was asked for has to wait.
+func TestDeviceOIDIndexAsksAtOnceForAMIBNoRequestWasMadeFor(t *testing.T) {
+	const mibs = mibFetchConcurrency + 1
+	var asked [mibs]atomic.Int64
+	var hang atomic.Bool
+	arrived := make(chan struct{}, mibs)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/devices/7/mibs", func(w http.ResponseWriter, _ *http.Request) {
+		var list client.DeviceMIBs
+		for id := range int64(mibs) {
+			list.AllMIBs = append(list.AllMIBs, enabledMIB(id+1, "IF-MIB", 0))
+		}
+		respondJSON(t, w, list)
+	})
+	for i := range mibs {
+		mux.HandleFunc(fmt.Sprintf("GET /api/mibs/%d", i+1), func(w http.ResponseWriter, r *http.Request) {
+			asked[i].Add(1)
+			if hang.Load() {
+				arrived <- struct{}{}
+				<-r.Context().Done()
+				return
+			}
+			respondJSON(t, w, ifMIBDetail())
+		})
+	}
+	env, _ := newFakeEnv(t, mux)
+	now := time.Unix(1_700_000_000, 0)
+	env.clock = func() time.Time { return now }
+	api, err := env.Client()
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+
+	hang.Store(true)
+	for range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			for range mibFetchConcurrency {
+				<-arrived
+			}
+			cancel()
+		}()
+		env.deviceOIDIndex(ctx, api, 7)
+		cancel()
+	}
+
+	var want [mibs]int64
+	for i := range asked {
+		want[i] = asked[i].Load()
+		if want[i] < 2 {
+			want[i]++
+		}
+	}
+	hang.Store(false)
+	env.deviceOIDIndex(t.Context(), api, 7)
+	for i := range asked {
+		if got := asked[i].Load(); got != want[i] {
+			t.Errorf("MIB %d was asked for %d times, want %d", i+1, got, want[i])
+		}
+	}
+}
+
+// TestDeviceOIDIndexFromSeveralGoroutines holds a MIB request of one device
+// open: another device still gets its index, and a second caller for the same
+// device waits for the first instead of asking again.
+func TestDeviceOIDIndexFromSeveralGoroutines(t *testing.T) {
+	var lists, details atomic.Int64
+	arrived, release := make(chan struct{}, 2), make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/devices/7/mibs", func(w http.ResponseWriter, _ *http.Request) {
+		lists.Add(1)
+		respondJSON(t, w, deviceIFMIBs())
+	})
+	mux.HandleFunc("GET /api/mibs/3", func(w http.ResponseWriter, _ *http.Request) {
+		details.Add(1)
+		arrived <- struct{}{}
+		<-release
+		respondJSON(t, w, ifMIBDetail())
+	})
+	mux.HandleFunc("GET /api/devices/8/mibs", func(w http.ResponseWriter, _ *http.Request) {
+		respondJSON(t, w, client.DeviceMIBs{AllMIBs: []client.AssignedMIB{enabledMIB(5, "secondOctets", 1)}})
+	})
+	mux.HandleFunc("GET /api/mibs/5", func(w http.ResponseWriter, _ *http.Request) {
+		respondJSON(t, w, inOctetsMIB(5, "secondOctets"))
+	})
+	env, _ := newFakeEnv(t, mux)
+	api, err := env.Client()
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if _, _, ok := env.deviceOIDIndex(t.Context(), api, 7).lookup(".1.3.6.1.2.1.2.2.1.10.10"); !ok {
+				t.Error("device 7 has no name for ifInOctets")
+			}
+		})
+	}
+	<-arrived
+	if _, _, ok := env.deviceOIDIndex(t.Context(), api, 8).lookup(".1.3.6.1.2.1.2.2.1.10.10"); !ok {
+		t.Error("device 8 has no name for ifInOctets while device 7 waits")
+	}
+	close(release)
+	wg.Wait()
+
+	if l, d := lists.Load(), details.Load(); l != 1 || d != 1 {
+		t.Errorf("two callers cost %d list and %d detail requests, want 1 each", l, d)
 	}
 }

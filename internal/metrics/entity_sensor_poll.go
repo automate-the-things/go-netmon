@@ -8,11 +8,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/jeremyhahn/go-netmon/internal/snmp"
+	"github.com/jeremyhahn/go-netmon/internal/snmpoid"
 )
 
 // Entity sensor metadata and names come only from the poll the reading arrived in; nothing is cached across polls.
 
-// Column OIDs (no leading dot) of the two sensor tables and the entity table; all are INDEX { entPhysicalIndex }.
+// Entry OIDs (no leading dot) of the two sensor tables and the entity table; all are INDEX { entPhysicalIndex }.
 const (
 	// entPhySensorEntry, ENTITY-SENSOR-MIB (RFC 3433), mib-2 99.
 	entPhySensorEntryOID = "1.3.6.1.2.1.99.1.1.1"
@@ -106,11 +107,6 @@ type pollSensors struct {
 	metadata map[sensorKey]sensorMetadata
 	names    map[string]string
 	descrs   map[string]string
-}
-
-// empty reports whether the poll carries nothing worth publishing or caching.
-func (p *pollSensors) empty() bool {
-	return p == nil || (len(p.metadata) == 0 && len(p.names) == 0 && len(p.descrs) == 0)
 }
 
 // entityName returns this poll's entPhysicalName for a sensor, else entPhysicalDescr, else empty.
@@ -227,7 +223,7 @@ func entityPhysicalOIDPart(oid string) (column, index string, ok bool) {
 
 // tableColumnAndIndex splits a single-integer-indexed instance OID into column and index, rejecting longer suffixes.
 func tableColumnAndIndex(oid, entryOID string) (column, index string, ok bool) {
-	suffix := strings.TrimPrefix(oid, ".")
+	suffix := snmpoid.TrimOID(oid)
 	if !strings.HasPrefix(suffix, entryOID+".") {
 		return "", "", false
 	}

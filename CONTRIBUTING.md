@@ -18,11 +18,13 @@ You need:
 - `make`
 - Docker with the Compose plugin, for the integration suite and the local stack
 - `shellcheck`, for `make lint-scripts`
+- `jq`, for `make test-scripts`
+- `trivy`, for `make security`
 
 ```sh
 git clone https://github.com/jeremyhahn/go-netmon.git
 cd go-netmon
-make install-tools   # the pinned golangci-lint
+make install-tools   # the pinned golangci-lint, and govulncheck
 make build-all       # all binaries into ./bin
 ```
 
@@ -35,15 +37,21 @@ make build-all       # all binaries into ./bin
 | `make test` | unit tests with `-race` | Go only |
 | `make lint` | golangci-lint | `make install-tools` |
 | `make fmt-check` | fails on any file that is not gofmt-clean | Go only |
-| `make security` | govulncheck and trivy | `govulncheck` and `trivy` on `PATH` |
+| `make security` | govulncheck and trivy | `make install-tools`, and `trivy` on `PATH` |
 | `make integration-test` | the integration suite against real Prometheus and SNMP simulators | Docker |
-| `make ci-fast` | every check that needs no Docker | as above |
-| `make ci` | everything a pull request must pass | Docker |
+| `make test-scripts`, `make lint-scripts` | the shell suites and shellcheck | `jq` for `test-scripts`, `shellcheck` for `lint-scripts` |
+| `make ci-fast` | formatting, vet, lint, tooling and unit tests, build and MIB validation | `make install-tools` |
+| `make ci` | `ci-fast` and the integration suite | `make install-tools` and Docker |
 
 Run a single package's tests while you work, for example `make test-poller`
-or `go test ./internal/poller/ -run TestName`, and `make ci` before you open
-the pull request. [docs/testing.md](docs/testing.md) explains what a test here
-has to prove.
+or `go test ./internal/poller/ -run TestName`. Before you open the pull request
+run `make ci`, `make security`, `make test-scripts` and `make lint-scripts`.
+
+CI runs the integration suite on a pull request only when it has the `ci:full`
+label, and always after a merge to `main`. It does not run
+`make validate-mibs`, so run that yourself when you change a MIB file or the
+parser. [docs/testing/engineering.md](docs/testing/engineering.md) lists the CI
+jobs and explains what a test here has to prove.
 
 Do not run a formatter on `internal/webui/static/js/app.js`. It is
 hand-formatted and the repository has no prettier configuration, so a formatter

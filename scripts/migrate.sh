@@ -3,6 +3,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib/remote.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/remote.sh"
+
 usage() {
     cat <<'EOF'
 Usage: migrate.sh --host HOST --backup DIR [options]
@@ -27,43 +30,27 @@ Examples:
 EOF
 }
 
-host="${HOST:-}"
-ssh_user="${USER:-$(id -un)}"
 backup_dir="${BACKUP_DIR:-}"
 remote_backup="${REMOTE_BACKUP:-}"
 replace="${REPLACE:-}"
 keep_going="${KEEP_GOING:-}"
-dry_run="${DRY_RUN:-}"
-ssh_opts="${SSH_OPTS:-}"
 
 while [[ $# -gt 0 ]]; do
+    if common_option "$@"; then
+        shift "$common_args"
+        continue
+    fi
     case "$1" in
-        --host) host="$2"; shift 2 ;;
-        --user) ssh_user="$2"; shift 2 ;;
         --backup) backup_dir="$2"; shift 2 ;;
         --remote-backup) remote_backup=1; shift ;;
         --replace) replace=1; shift ;;
         --keep-going) keep_going=1; shift ;;
-        --dry-run) dry_run=1; shift ;;
-        -h|--help) usage; exit 0 ;;
-        *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+        *) usage_error "unknown option: $1" ;;
     esac
 done
 
-[[ -n "$host" ]] || { echo "--host is required" >&2; usage >&2; exit 2; }
-[[ -n "$backup_dir" ]] || { echo "--backup is required" >&2; usage >&2; exit 2; }
-
-target="$ssh_user@$host"
-# shellcheck disable=SC2206
-ssh_args=($ssh_opts)
-
-say()  { printf '\n== %s\n' "$*"; }
-step() { printf '  %s\n' "$*"; }
-# Command strings are built here and expand on this side before being sent.
-# That is intended: every value interpolated into one is a path or flag this
-# script owns, never anything that came from the target.
-# shellcheck disable=SC2029
-run_remote() { ssh "${ssh_args[@]}" "$target" "$@"; }
+set_target
+[[ -n "$backup_dir" ]] || usage_error "--backup is required"
 
 # component:archive member:destination:owner
 members=(
@@ -89,6 +76,27 @@ else
     (cd "$backup_dir" && sha256sum -c checksums.sha256 >/dev/null) || {
         echo "checksum verification FAILED — refusing to migrate" >&2; exit 1; }
     step "checksums verified locally"
+fi
+
+# Every part is required, and is looked for before anything is stopped: a
+# restore that ends halfway leaves the target with a mix of old and new data.
+has_member() {
+    if [[ -n "$remote_backup" ]]; then
+        run_remote "test -f '$backup_dir/$1'"
+    else
+        [[ -f "$backup_dir/$1" ]]
+    fi
+}
+if [[ -z "$keep_going" ]]; then
+    missing=
+    for m in "${members[@]}"; do
+        IFS=: read -r _component member _dest _owner <<<"$m"
+        has_member "$member" || {
+            echo "$member missing from the backup (use --keep-going to skip)" >&2
+            missing=1; }
+    done
+    [[ -z "$missing" ]] || exit 1
+    step "all ${#members[@]} parts present"
 fi
 
 # --- upload -----------------------------------------------------------------
@@ -131,7 +139,9 @@ fi
 say "Stopping services"
 restart_services() {
     say "Starting services"
-    run_remote "sudo systemctl start prometheus.service go-netmon-webui.service go-netmon.service" || true
+    # Not fatal here: the unit checks at the end decide the exit status.
+    run_remote "sudo systemctl start prometheus.service go-netmon-webui.service go-netmon.service" ||
+        step "systemctl start reported a failure"
 }
 trap restart_services EXIT
 
@@ -177,22 +187,37 @@ trap - EXIT
 restart_services
 
 say "Verifying"
+failed=
 # Poll until Prometheus has replayed its WAL and serves.
+prometheus_ready=
 for _ in $(seq 1 60); do
     if run_remote "curl -fsS http://127.0.0.1:9090/-/ready >/dev/null 2>&1"; then
         step "prometheus ready"
+        prometheus_ready=1
         break
     fi
     sleep 5
 done
+if [[ -z "$prometheus_ready" ]]; then
+    step "prometheus NOT ready — check 'journalctl -u prometheus.service'"
+    failed=1
+fi
 
 for u in prometheus.service go-netmon-webui.service go-netmon.service; do
     if run_remote "systemctl is-active --quiet $u"; then
         step "$u active"
     else
         step "$u NOT active — check 'journalctl -u $u'"
+        failed=1
     fi
 done
+
+if [[ -n "$failed" ]]; then
+    echo >&2
+    echo "The data was restored, but the services above are not running correctly." >&2
+    echo "The previous target data, if any, is beside each directory as *.replaced." >&2
+    exit 1
+fi
 
 say "Migrated"
 echo "The previous target data, if any, is beside each directory as *.replaced."

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,7 +15,7 @@ import (
 // DefaultHelperImage is the image used for the throwaway containers that stream
 // volume contents in and out.
 //
-// It needs nothing but a POSIX tar and find. It is pinned so that a backup and
+// It needs tar, find and a du that knows -b (du -sb). It is pinned so that a backup and
 // the restore that follows it cannot disagree about tar behavior.
 const DefaultHelperImage = "alpine:3.19"
 
@@ -227,6 +228,71 @@ func (c *CLI) RunningServices(ctx context.Context) ([]string, error) {
 	return lines(out), nil
 }
 
+// ActiveServices lists services with a running, restarting or paused container.
+//
+// It reads the state of every container: "ps --filter" takes one value, and its
+// documentation does not say what several of them mean.
+func (c *CLI) ActiveServices(ctx context.Context) (active, restarting []string, err error) {
+	out, err := c.run(ctx, c.compose("ps", "--all", "--format", "json")...)
+	if err != nil {
+		return nil, nil, err
+	}
+	containers, err := parseComposePS(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, container := range containers {
+		switch container.State {
+		case "restarting":
+			restarting = append(restarting, container.Service)
+			active = append(active, container.Service)
+		case "running", "paused":
+			active = append(active, container.Service)
+		}
+	}
+	// A scaled service has several containers.
+	slices.Sort(active)
+	slices.Sort(restarting)
+	return slices.Compact(active), slices.Compact(restarting), nil
+}
+
+// composeContainer is the subset of "docker compose ps --format json" this
+// tool reads.
+type composeContainer struct {
+	Service string `json:"Service"`
+	State   string `json:"State"`
+}
+
+// parseComposePS reads both forms compose prints: one array, or one object per line.
+func parseComposePS(out string) ([]composeContainer, error) {
+	var containers []composeContainer
+	decoder := json.NewDecoder(strings.NewReader(out))
+	for {
+		var value json.RawMessage
+		err := decoder.Decode(&value)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, &DockerOutputError{Command: "compose ps", Reason: "is not valid JSON", Output: out}
+		}
+		if !bytes.HasPrefix(value, []byte("[")) {
+			value = slices.Concat([]byte("["), value, []byte("]"))
+		}
+		var batch []composeContainer
+		if err := json.Unmarshal(value, &batch); err != nil {
+			return nil, &DockerOutputError{Command: "compose ps", Reason: "is not a list of containers", Output: out}
+		}
+		containers = append(containers, batch...)
+	}
+	for _, container := range containers {
+		if container.Service == "" || container.State == "" {
+			return nil, &DockerOutputError{Command: "compose ps", Reason: "expected a service and a state", Output: out}
+		}
+	}
+	return containers, nil
+}
+
 // StopServices stops the named services.
 func (c *CLI) StopServices(ctx context.Context, services []string) error {
 	return c.serviceAction(ctx, "stop", services)
@@ -356,9 +422,9 @@ func (c *CLI) ImportVolume(ctx context.Context, volume string, r io.Reader) erro
 
 // ImageID resolves an image reference to its content id.
 //
-// An image the host does not have is reported as an empty id rather than an
-// error: the manifest records what was there, and a missing image is a fact
-// about the host, not a reason to abandon a backup.
+// Any failure to inspect the image gives an empty id and no error. The usual
+// cause is an image the host does not have, and neither that nor another
+// inspect failure is a reason to abandon a backup.
 func (c *CLI) ImageID(ctx context.Context, image string) (string, error) {
 	if strings.TrimSpace(image) == "" {
 		return "", nil

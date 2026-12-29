@@ -1,4 +1,4 @@
-.PHONY: integration-test-ordering test-e2e-guard e2e-up deploy deploy-dry-run prometheus-bin migrate migrate-dry-run validate-mibs check-tracked ci ci-fast fmt-check security test-e2e build-backup test-api bench-api coverage-api test-logging bench-logging coverage-logging test-webui-websocket bench-webui-api bench-webui-websocket coverage-webui-api coverage-webui-websocket test-metrics bench-metrics coverage-metrics all build build-cli install-cli test-cli test-client test-mib bench-cli bench-client bench-mib coverage-cli coverage-client coverage-mib test-mib-search bench-mib-search coverage-mib-search test-mib-selector bench-mib-selector coverage-mib-selector test-mib-loader bench-mib-loader coverage-mib-loader build-all build-webui test test-unit test-integration coverage lint clean run run-webui stop stop-webui restart restart-webui redeploy-webui-fresh logs logs-webui import generate-dashboards docker-build docker-build-webui docker-up docker-down docker-test integration-up integration-down integration-logs integration-shell help status network-clean backup backup-verify restore restore-help stack-capture stack-verify test-scripts lint-scripts test-toolchain print-golangci-version test-teardown test-integration-harness test-integration-guard vet vet-tags release-alpha release-candidate release release-verify release-notes test-release release-build release-build-fips release-sbom release-checksums clean-dist image-scan
+.PHONY: vuln gosec require-trivy require-golangci-lint coverage-report docker-run toolchain-image integration-test-mibs integration-test-ordering test-e2e-guard e2e-up deploy deploy-dry-run prometheus-bin migrate migrate-dry-run validate-mibs check-tracked ci ci-fast fmt-check security test-e2e build-backup test-api bench-api coverage-api test-logging bench-logging coverage-logging test-webui-websocket bench-webui-api bench-webui-websocket coverage-webui-api coverage-webui-websocket test-metrics bench-metrics coverage-metrics all build build-cli install-cli test-cli test-client test-mib bench-cli bench-client bench-mib coverage-cli coverage-client coverage-mib test-mib-search bench-mib-search coverage-mib-search test-mib-selector bench-mib-selector coverage-mib-selector test-mib-loader bench-mib-loader coverage-mib-loader build-all build-webui test test-unit test-integration coverage lint clean run run-webui stop stop-webui restart restart-webui redeploy-webui-fresh logs logs-webui import generate-dashboards docker-build docker-build-webui docker-up docker-down docker-test integration-up integration-down integration-logs integration-shell help status network-clean backup backup-verify restore restore-help stack-capture stack-verify test-scripts lint-scripts test-toolchain print-golangci-version test-teardown test-integration-harness test-integration-guard vet vet-tags release-alpha release-candidate release release-verify release-notes test-release release-build release-build-fips release-sbom release-checksums clean-dist image-scan
 
 # Variables
 BINARY_NAME=go-netmon
@@ -31,14 +31,16 @@ export GOWORK=off
 # Go parameters
 GOCMD=go
 GOBUILD=$(GOCMD) build
-GOTEST=$(GOCMD) test
+# The time limit of one package's test binary; go test's own default is 10m.
+GO_TEST_TIMEOUT?=30m
+GOTEST=$(GOCMD) test -timeout=$(GO_TEST_TIMEOUT)
 GOGET=$(GOCMD) get
 GOMOD=$(GOCMD) mod
 GOCOVER=$(GOCMD) tool cover
 
 # Directories holding first-party Go source. Scoped rather than "." so a
-# formatting check does not descend into tests/e2e/node_modules.
-GOFMT_PATHS=cmd internal pkg test
+# formatting check does not descend into test/e2e/node_modules.
+GOFMT_PATHS=cmd internal pkg test/integration
 
 # Build flags. VERSION_LDFLAGS is the one definition of the build stamp: every
 # binary declares main.version, main.gitCommit and main.buildDate, and every
@@ -47,7 +49,7 @@ VERSION_LDFLAGS=-X main.version=$(VERSION) -X main.gitCommit=$(GIT_COMMIT) -X ma
 LDFLAGS=-ldflags "-s -w $(VERSION_LDFLAGS)"
 BUILD_FLAGS=-v
 
-# FIPS=1 builds the FIPS 140-3 variant (GOFIPS140 and the fips tag); see docs/fips.md.
+# FIPS=1 builds the FIPS 140-3 variant (GOFIPS140 and the fips tag); see docs/fips/engineering.md.
 FIPS ?= 0
 ifeq ($(FIPS),1)
 export GOFIPS140 := latest
@@ -115,7 +117,7 @@ integration-test-ordering: ## Run the remote-write ordering-disorder reproductio
 test-e2e: ## Run the Playwright browser suite against a running stack (default: make e2e-up's)
 	@./scripts/e2e-target-guard.sh
 	@echo "Running end-to-end browser tests..."
-	@cd tests/e2e && npm ci && npx playwright test
+	@cd test/e2e && npm ci && npx playwright test
 
 # No spec may default to production, or to anything but the disposable e2e
 # stack. Checked before every browser run above, and tested here.
@@ -124,25 +126,31 @@ test-e2e-guard: ## Test the e2e default-target guard and run it on the suite (no
 
 # The scanners security runs. Variables so the guard tests in
 # scripts/tests/toolchain-tests.sh can substitute fakes; nothing else sets them.
-GOVULNCHECK ?= govulncheck
+# GOVULNCHECK is looked for in GOBIN_DIR, where install-tools puts it, then on PATH.
+GOVULNCHECK ?= $(shell test -x $(GOBIN_DIR)/govulncheck && echo $(GOBIN_DIR)/govulncheck || echo govulncheck)
 TRIVY ?= trivy
 
-# Both scanners are checked before either runs; a missing scanner fails, never skips.
+require-trivy:
+	@command -v "$(TRIVY)" >/dev/null 2>&1 || \
+		(echo "trivy not installed. Install the release from https://github.com/aquasecurity/trivy/releases" && exit 1)
+
+vuln: ## Scan the code and the linked standard library for known vulnerabilities (govulncheck)
+	@command -v "$(GOVULNCHECK)" >/dev/null 2>&1 || \
+		(echo "govulncheck not installed. Run: make install-tools" && exit 1)
+	@echo "Running govulncheck..."
+	"$(GOVULNCHECK)" ./...
+
+# A missing scanner fails, never skips; require-trivy comes first so that a
+# missing trivy is reported before govulncheck runs.
 #
 # trivy fs gates on dependency CVEs and leaked secrets, CRITICAL and HIGH,
 # without --ignore-unfixed (that flag belongs to trivy image only). The npm
-# tree under tests/e2e is skipped as installed files; its package-lock.json is
+# tree under test/e2e is skipped as installed files; its package-lock.json is
 # still scanned.
-security: ## Scan dependencies, the linked standard library and the tree (govulncheck, trivy fs)
-	@command -v "$(GOVULNCHECK)" >/dev/null 2>&1 || \
-		(echo "govulncheck not installed. Run: make install-tools" && exit 1)
-	@command -v "$(TRIVY)" >/dev/null 2>&1 || \
-		(echo "trivy not installed. Install the release from https://github.com/aquasecurity/trivy/releases" && exit 1)
-	@echo "Running govulncheck..."
-	"$(GOVULNCHECK)" ./...
+security: require-trivy vuln ## Scan dependencies, the linked standard library and the tree (govulncheck, trivy fs)
 	@echo "Running trivy fs..."
 	"$(TRIVY)" fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 \
-		--skip-dirs tests/e2e/node_modules .
+		--skip-dirs test/e2e/node_modules .
 
 # --- CI entry points: CI runs these same targets ---
 
@@ -172,7 +180,7 @@ validate-mibs: build-cli ## Check that each bundled MIB tree parses and resolves
 ci-fast: check-tracked fmt-check vet vet-tags lint test-toolchain test-teardown test-integration-harness test-integration-guard test-e2e-guard test-release test build-all validate-mibs ## Everything that does not need Docker
 	@echo "ci-fast: passed"
 
-ci: ci-fast integration-test ## Everything a pull request must pass
+ci: ci-fast integration-test ## Run ci-fast, then the integration suite (needs Docker)
 	@echo "ci: passed"
 
 test-config: ## Run config package tests
@@ -230,12 +238,14 @@ bench-grafana-template: ## Run Grafana template package benchmarks
 # holds the line today and is raised as coverage grows, never lowered.
 COVERAGE_MIN ?= 82
 
-coverage: ## Generate the coverage report; fail if the total is below COVERAGE_MIN percent
+coverage-report: ## Generate the coverage report without checking a minimum
 	@echo "Generating coverage report..."
 	@mkdir -p $(COVERAGE_DIR)
 	$(GOTEST) -coverprofile=$(COVERAGE_DIR)/coverage.out ./...
 	$(GOCOVER) -html=$(COVERAGE_DIR)/coverage.out -o $(COVERAGE_DIR)/coverage.html
 	@echo "Coverage report: $(COVERAGE_DIR)/coverage.html"
+
+coverage: coverage-report ## Generate the coverage report; fail if the total is below COVERAGE_MIN percent
 	@total=$$($(GOCOVER) -func=$(COVERAGE_DIR)/coverage.out | awk '$$1 == "total:" { sub(/%/, "", $$NF); print $$NF }'); \
 	if awk -v t="$$total" -v m="$(COVERAGE_MIN)" 'BEGIN { exit !(t != "" && t + 0 >= m + 0) }'; then \
 		echo "Total coverage $$total% (minimum $(COVERAGE_MIN)%)"; \
@@ -289,6 +299,9 @@ coverage-grafana-template: ## Generate Grafana template package coverage
 # golangci-lint version; must match the pin in .github/workflows/ci.yml (v2.13.0's nilness pass panics).
 GOLANGCI_LINT_VERSION := v2.14.0
 
+# The oldest govulncheck install-tools accepts, and the one it installs; must match GOVULNCHECK_MIN in .github/workflows/ci.yml.
+GOVULNCHECK_VERSION := v1.8.0
+
 # GOPATH/bin is where "make install-tools" puts golangci-lint, but it is not on
 # every shell's PATH. Looking there explicitly means "make lint" works straight
 # after "make install-tools" without the caller having to fix their profile.
@@ -305,8 +318,7 @@ GOLANGCI_LINT_INSTALLER_URL ?= https://raw.githubusercontent.com/golangci/golang
 # version_of <path> prints the binary's version and fails if it is missing or exits nonzero.
 VERSION_OF = version_of() { test -x "$$1" || return 1; out=$$("$$1" version 2>/dev/null) || return 1; printf '%s\n' "$$out" | awk '{ for (i = 1; i < NF; i++) if ($$i == "version") { print $$(i+1); exit } }'; }
 
-lint: ## Run linters
-	@echo "Running linters..."
+require-golangci-lint:
 	@test -x "$(GOLANGCI_LINT)" || (echo "golangci-lint not installed. Run: make install-tools" && exit 1)
 	@# Refuse to lint with an unpinned version rather than report its results.
 	@# A lint run at the wrong version is worse than none, because it is
@@ -332,7 +344,14 @@ lint: ## Run linters
 		echo "Run 'make install-tools' to install the pinned version."; \
 		exit 1; \
 	fi
+
+lint: require-golangci-lint ## Run linters
+	@echo "Running linters..."
 	"$(GOLANGCI_LINT)" run --timeout=10m ./...
+
+gosec: require-golangci-lint ## Run only the gosec linter, with the settings in .golangci.yml
+	@echo "Running gosec..."
+	"$(GOLANGCI_LINT)" run --timeout=10m --enable-only gosec ./...
 
 fmt: ## Format code
 	@echo "Formatting code..."
@@ -371,7 +390,7 @@ vet-tags: ## Run go vet under every build tag the repository defines
 		$(GOCMD) vet -tags="$$tag" ./... || exit 1; \
 	done
 
-# --- Backup and restore: cold backups of the volumes and ./mibs; see docs/operations/backup-restore.md ---
+# --- Backup and restore: cold backups of the volumes and ./mibs; see docs/backup-restore/user.md ---
 
 BACKUP_ARGS ?=
 RESTORE_ARGS ?=
@@ -459,6 +478,7 @@ stack-verify: ## Compare two stack captures. BEFORE=<file> AFTER=<file>
 
 test-scripts: ## Run the backup/restore script tests (no Docker daemon, no live stack)
 	@./scripts/tests/run-tests.sh $(RUN)
+	@./scripts/tests/deploy-tests.sh $(RUN)
 
 test-export-health: ## Test the export-health measurement harness (fixtures only, no appliance)
 	@./scripts/tests/export-health-tests.sh $(RUN)
@@ -496,7 +516,7 @@ lint-scripts: ## Shellcheck every shell script and refuse early-exit pipes under
 	@./scripts/lint-early-exit-pipes.sh $(SHELLCHECK_SCRIPTS) scripts/tests/fake-docker $(SHELLCHECK_INTEGRATION) $(SHELLCHECK_OTHER)
 	@echo "early-exit pipes: clean"
 
-# --- Releases: each target runs scripts/release.sh and pushes a release/vX.Y.Z branch for a PR; see docs/operations/releasing.md ---
+# --- Releases: each target runs scripts/release.sh and pushes a release/vX.Y.Z branch for a PR; see docs/release/engineering.md ---
 RELEASE_REMOTE?=
 RELEASE_GIVEN_VERSION = $(if $(filter command line environment environment override,$(origin VERSION)),$(value VERSION))
 
@@ -628,7 +648,7 @@ clean-data: ## DESTRUCTIVE: delete this project's volumes (requires CONFIRM=yes)
 		exit 1; \
 	fi
 	@docker compose -p $(COMPOSE_PROJECT) -f $(DOCKER_COMPOSE) down -v --remove-orphans
-	@echo "Data removed. Restore with: make restore BACKUP=<dir>"
+	@echo "Data removed. Restore with: make restore FROM=<dir>"
 
 deps: ## Download dependencies
 	@echo "Downloading dependencies..."
@@ -639,7 +659,6 @@ network-clean: ## Clean up stale Docker networks
 	@echo "Cleaning up Docker networks..."
 	@docker compose down --remove-orphans 2>/dev/null || true
 	@docker network rm go-netmon_netmon-network 2>/dev/null || true
-	@docker network prune -f 2>/dev/null || true
 
 run: network-clean ## Build and run the entire Docker stack (go-netmon + Prometheus + Grafana + Web UI)
 	@echo "Building Docker images..."
@@ -799,6 +818,17 @@ docker-build-webui: ## Build the Web UI image (FIPS=1 for the FIPS variant)
 	@echo "Building Web UI Docker image..."
 	docker buildx build --load $(IMAGE_BUILD_ARGS) -f Dockerfile.webui -t go-netmon-webui:latest .
 
+# CMD goes to the container's shell in single quotes, so its own quotes, pipes
+# and arguments survive. --pull never: go-netmon:latest is the local build, not
+# whatever a registry holds under that name.
+CMD ?=
+docker-run: ## Run CMD="<command> <args>" in the go-netmon image from docker-build; without CMD, start the poller
+	docker run --rm --pull never $(if $(CMD),--entrypoint /bin/sh go-netmon:latest -c '$(subst ','\'',$(CMD))',go-netmon:latest)
+
+# The integration-test image doubles as the toolchain image.
+toolchain-image: ## Build go-netmon-toolchain:latest, the integration-test image (Go, make, git, bash and the source)
+	docker buildx build --load -f test/integration/Dockerfile.test -t go-netmon-toolchain:latest .
+
 redeploy: docker-build ## Rebuild and restart main service
 	@echo "Redeploying go-netmon..."
 	@docker compose up -d go-netmon
@@ -907,6 +937,16 @@ install-tools: ## Install development tools
 			exit 1; \
 		fi; \
 		echo "Installed golangci-lint $$want"; \
+	fi
+	@# The version is read from the binary's build information, which needs no network.
+	@have=$$($(GOCMD) version -m "$$(command -v "$(GOVULNCHECK)")" 2>/dev/null | awk '$$1 == "mod" { print $$3 }'); \
+	want="$(GOVULNCHECK_VERSION)"; \
+	if [ -n "$$have" ] && [ "$$(printf '%s\n%s\n' "$$want" "$$have" | sort -V | head -n 1)" = "$$want" ]; then \
+		echo "govulncheck $$have already installed"; \
+	else \
+		echo "Installing govulncheck $$want into $(GOBIN_DIR)..."; \
+		GOBIN="$(abspath $(GOBIN_DIR))" $(GOCMD) install "golang.org/x/vuln/cmd/govulncheck@$$want" || exit 1; \
+		echo "Installed govulncheck $$want"; \
 	fi
 	@echo "Tools installed"
 
@@ -1021,36 +1061,20 @@ test-parser: ## Run MIB parser package tests
 	@echo "Running MIB parser tests..."
 	$(GOTEST) -v -race -coverprofile=coverage-parser.out ./internal/mib/parser/...
 
-test-parser-enhanced: ## Run enhanced MIB parser tests (requires SNMP MIBs installed)
+test-parser-enhanced: ## Run the MIB parser's classification, enum, table and index tests (uses the bundled mibs/)
 	@echo "Running enhanced MIB parser tests..."
-	@echo "NOTE: These tests require standard IETF MIBs to be installed."
-	@echo "      Install with: sudo apt-get install snmp-mibs-downloader && sudo download-mibs"
-	@echo ""
 	$(GOTEST) -v -race ./internal/mib/parser/... -run "TestEnum|TestTable|TestObject|TestChart|TestIndex|TestDisplay|TestBackward|TestSNMP"
 
-integration-test-parser: ## Run MIB parser integration tests with real MIB files
+integration-test-mibs: ## Run the MIB parser tests against the real MIB files: RUN=<go test -run pattern> narrows them
 	@echo "Running MIB parser integration tests..."
-	@echo "NOTE: These tests use MIB files in mibs/asr1001/"
-	@echo ""
-	$(GOTEST) -v -tags=integration -timeout=10m ./internal/mib/parser/...
-
-integration-test-parser-cisco-bgp: ## Run CISCO-BGP4-MIB integration test (catches empty OID bug)
-	@echo "Running CISCO-BGP4-MIB integration test..."
-	@echo "This test specifically checks for the empty OID bug."
-	@echo ""
-	$(GOTEST) -v -tags=integration -timeout=5m ./internal/mib/parser/... -run "TestIntegration_CISCO_BGP4_MIB_NoEmptyOIDs"
-
-integration-test-parser-critical: ## Run integration tests for critical MIBs only
-	@echo "Running critical MIB integration tests..."
-	@echo ""
-	$(GOTEST) -v -tags=integration -timeout=5m ./internal/mib/parser/... -run "TestIntegration_CriticalMIBs"
+	$(GOTEST) -v -tags=integration $(if $(RUN),-run '$(RUN)') ./internal/mib/parser/...
 
 bench-parser: ## Run MIB parser package benchmarks
 	$(GOTEST) -bench=. -benchmem ./internal/mib/parser/...
 
 bench-parser-integration: ## Run MIB parser integration benchmarks
 	@echo "Running MIB parser integration benchmarks..."
-	$(GOTEST) -bench=. -benchmem -tags=integration -timeout=10m ./internal/mib/parser/...
+	$(GOTEST) -bench=. -benchmem -tags=integration ./internal/mib/parser/...
 
 coverage-parser: ## Generate MIB parser package coverage
 	@mkdir -p $(COVERAGE_DIR)

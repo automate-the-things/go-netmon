@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -30,7 +31,7 @@ type Options struct {
 	// instead of printing once.
 	Refresh float64
 
-	// Timeout bounds a single API call.
+	// Timeout bounds a single API call; zero means no limit.
 	Timeout time.Duration
 }
 
@@ -50,8 +51,19 @@ type Env struct {
 
 	// oidIndexes caches the per-device MIB index the monitor view resolves
 	// metric names with, keyed by device ID. MIB definitions do not change
-	// while the process runs, so a --refresh loop builds each index once.
+	// while the process runs, so a --refresh loop builds each index once;
+	// only a complete index is kept. oidMu guards both maps and is never held
+	// during a request.
+	oidMu      sync.Mutex
 	oidIndexes map[int64]*oidIndex
+
+	// oidModules holds the MIBs fetched so far for a device whose index is not
+	// complete yet, keyed by device ID.
+	oidModules map[int64]*deviceModules
+
+	// clock tells the time for the retries of a failed MIB. A nil clock is
+	// time.Now; a test sets its own.
+	clock func() time.Time
 }
 
 // in returns the stream a command reads "-" from.
@@ -116,7 +128,7 @@ func NewRootCommand(version, commit, buildDate string) *cobra.Command {
 	flags.Float64Var(&opts.Refresh, "refresh", 0,
 		"redraw every N seconds (e.g. 2, 0.5); 0 prints once")
 	flags.DurationVar(&opts.Timeout, "timeout", client.DefaultTimeout,
-		"timeout for a single API request")
+		"timeout for a single API request; 0 for no limit")
 
 	root.AddCommand(
 		newDeviceCommand(env),

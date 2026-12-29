@@ -367,7 +367,7 @@ func TestGetDeviceDecodesTheRecord(t *testing.T) {
 		  "name": "core-01",
 		  "address": "198.51.100.101:161",
 		  "snmp_version": "2c",
-		  "community": "public",
+		  "community_set": true,
 		  "port": 161
 		}`))
 	})
@@ -391,8 +391,8 @@ func TestGetDeviceDecodesTheRecord(t *testing.T) {
 	if device.Port != 161 {
 		t.Errorf("Port = %d, want 161", device.Port)
 	}
-	if device.Community != "public" {
-		t.Errorf("Community = %q, want %q", device.Community, "public")
+	if !device.CommunitySet {
+		t.Error("CommunitySet = false, want true")
 	}
 }
 

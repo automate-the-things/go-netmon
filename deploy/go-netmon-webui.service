@@ -1,4 +1,4 @@
-# go-netmon web UI unit, installed by make deploy; unauthenticated, see docs/operations/security-posture.md before exposing it.
+# go-netmon web UI unit, installed by make deploy; unauthenticated, see docs/deployment/architecture.md before exposing it.
 
 [Unit]
 Description=go-netmon web UI

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -18,7 +19,6 @@ const (
 	defaultOutputDir   = "./grafana/provisioning/dashboards/_generated"
 )
 
-// dashboardCommand handles dashboard generation
 // prometheusFlag names the flag that sets the Prometheus the generator queries.
 const prometheusFlag = "prometheus-url"
 
@@ -41,10 +41,29 @@ func builderConfig(fs *flag.FlagSet) (*builder.Config, error) {
 	return cfg, nil
 }
 
+// openBuilder opens the MIB store at storagePath and sets up a dashboard builder
+// on it from the parsed flags. The caller calls closeStore when it is done.
+func openBuilder(fs *flag.FlagSet, storagePath string) (b *builder.Builder, closeStore func(), err error) {
+	store, err := storage.New(storagePath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to open storage: %w", err)
+	}
+	// The dashboard commands only read; closing has nothing left to flush.
+	closeStore = func() { _ = store.Close() }
+
+	cfg, err := builderConfig(fs)
+	if err != nil {
+		closeStore()
+		return nil, nil, err
+	}
+	return builder.New(cfg, store), closeStore, nil
+}
+
+// dashboardCommand runs the dashboard subcommand named by args.
 func dashboardCommand(args []string) error {
 	if len(args) == 0 {
 		printDashboardUsage()
-		return fmt.Errorf("dashboard subcommand required")
+		return errors.New("dashboard subcommand required")
 	}
 
 	subcommand := args[0]
@@ -81,27 +100,18 @@ func dashboardGenerate(args []string) error {
 	}
 
 	if fs.NArg() == 0 {
-		return fmt.Errorf("module name required\n\nUsage: mib-importer dashboard generate <module-name> [options]")
+		return errors.New("module name required\n\nUsage: mib-importer dashboard generate <module-name> [options]")
 	}
 
 	moduleName := fs.Arg(0)
 
 	fmt.Printf("Generating dashboard for %s...\n", moduleName)
 
-	// Open storage
-	store, err := storage.New(*storagePath)
-	if err != nil {
-		return fmt.Errorf("failed to open storage: %w", err)
-	}
-	// Dashboard generation only reads; closing has nothing left to flush.
-	defer func() { _ = store.Close() }()
-
-	// Create builder
-	bcfg, err := builderConfig(fs)
+	b, closeStore, err := openBuilder(fs, *storagePath)
 	if err != nil {
 		return err
 	}
-	b := builder.New(bcfg, store)
+	defer closeStore()
 
 	// Validate module
 	if validateErr := b.ValidateModule(moduleName); validateErr != nil {
@@ -165,30 +175,32 @@ func dashboardGenerateAll(args []string) error {
 	fmt.Println("Generating dashboards for all modules...")
 	fmt.Println()
 
-	// Open storage
-	store, err := storage.New(*storagePath)
-	if err != nil {
-		return fmt.Errorf("failed to open storage: %w", err)
-	}
-	// Dashboard generation only reads; closing has nothing left to flush.
-	defer func() { _ = store.Close() }()
-
-	// Create builder
-	bcfg, err := builderConfig(fs)
+	b, closeStore, err := openBuilder(fs, *storagePath)
 	if err != nil {
 		return err
 	}
-	b := builder.New(bcfg, store)
+	defer closeStore()
 
 	// Generate all dashboards
 	start := time.Now()
-	specs, err := b.GenerateAll()
+	specs, failures, err := b.GenerateAll()
 	if err != nil {
 		return fmt.Errorf("failed to generate dashboards: %w", err)
 	}
 
 	if len(specs) == 0 {
-		return fmt.Errorf("no dashboards generated (no modules with pollable OIDs)")
+		return errors.New("no dashboards generated (no modules with pollable OIDs)")
+	}
+
+	// Report the modules without a dashboard
+	notGenerated := 0
+	for _, failure := range failures {
+		if errors.Is(failure, builder.ErrNothingToShow) {
+			fmt.Printf("%s... left out (%v)\n", failure.Module, failure.Err)
+			continue
+		}
+		fmt.Printf("%s... failed (%v)\n", failure.Module, failure.Err)
+		notGenerated++
 	}
 
 	// Validate if requested
@@ -214,6 +226,8 @@ func dashboardGenerateAll(args []string) error {
 	generated := 0
 	skipped := 0
 	failed := 0
+	// The index lists only dashboards that have a file.
+	indexed := make([]*template.Spec, 0, len(specs))
 
 	for i, spec := range specs {
 		moduleName := spec.Module.Name
@@ -225,6 +239,7 @@ func dashboardGenerateAll(args []string) error {
 			if _, err := os.Stat(fullPath); err == nil {
 				fmt.Printf("[%d/%d] %s... skipped (exists)\n", i+1, len(specs), moduleName)
 				skipped++
+				indexed = append(indexed, spec)
 				continue
 			}
 		}
@@ -239,15 +254,16 @@ func dashboardGenerateAll(args []string) error {
 		panelCount := len(spec.Panels)
 		fmt.Printf("[%d/%d] %s... OK (%d panels)\n", i+1, len(specs), moduleName, panelCount)
 		generated++
+		indexed = append(indexed, spec)
 	}
 
 	// Generate index if requested
 	if *generateIndex && generated > 0 {
-		if err := writer.GenerateIndexFromSpecs(specs); err != nil {
+		if err := writer.GenerateIndexFromSpecs(indexed); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to generate index: %v\n", err)
 		} else {
 			fmt.Println()
-			fmt.Printf("Generated index.json with %d dashboards\n", len(specs))
+			fmt.Printf("Generated index.json with %d dashboards\n", len(indexed))
 		}
 	}
 
@@ -260,13 +276,20 @@ func dashboardGenerateAll(args []string) error {
 	if skipped > 0 {
 		fmt.Printf("Skipped:    %d\n", skipped)
 	}
-	if failed > 0 {
-		fmt.Printf("Failed:     %d\n", failed)
+	if failed+notGenerated > 0 {
+		fmt.Printf("Failed:     %d\n", failed+notGenerated)
 	}
 	fmt.Printf("Duration:   %v\n", duration.Round(time.Millisecond))
 	fmt.Printf("Output:     %s\n", *outputDir)
 
-	return nil
+	var errs []error
+	if notGenerated > 0 {
+		errs = append(errs, fmt.Errorf("failed to generate %d dashboards", notGenerated))
+	}
+	if failed > 0 {
+		errs = append(errs, fmt.Errorf("failed to write %d of %d dashboards", failed, len(specs)))
+	}
+	return errors.Join(errs...)
 }
 
 // dashboardList lists available modules
@@ -282,20 +305,11 @@ func dashboardList(args []string) error {
 		return err
 	}
 
-	// Open storage
-	store, err := storage.New(*storagePath)
-	if err != nil {
-		return fmt.Errorf("failed to open storage: %w", err)
-	}
-	// Dashboard generation only reads; closing has nothing left to flush.
-	defer func() { _ = store.Close() }()
-
-	// Create builder
-	bcfg, err := builderConfig(fs)
+	b, closeStore, err := openBuilder(fs, *storagePath)
 	if err != nil {
 		return err
 	}
-	b := builder.New(bcfg, store)
+	defer closeStore()
 
 	// List modules
 	modules, err := b.ListModules()
@@ -424,11 +438,13 @@ func printDashboardUsage() {
 	fmt.Println("  --overwrite             Overwrite existing dashboards")
 	fmt.Println("  --validate              Validate JSON before writing (default: true)")
 	fmt.Println("  --index                 Generate index.json catalog (generate-all only)")
+	fmt.Println("  --prometheus-url <url>  Prometheus to query for metric existence (env: NETMON_DASHBOARD_PROMETHEUS_URL)")
 	fmt.Println()
 	fmt.Println("List Options:")
 	fmt.Println("  --storage-path <path>   Path to MIB storage")
 	fmt.Println("  --pollable              Show pollable OID count")
 	fmt.Println("  --verbose               Show detailed information")
+	fmt.Println("  --prometheus-url <url>  Accepted, with no effect on the list")
 	fmt.Println()
 	fmt.Println("Clean Options:")
 	fmt.Println("  --output-dir <dir>      Output directory to clean")
