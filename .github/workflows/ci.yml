@@ -55,15 +55,15 @@ jobs:
       # The golangci-lint pin lives in the Makefile (GOLANGCI_LINT_VERSION) and
       # "make lint" refuses a binary whose version does not match it EXACTLY,
       # so this step checks the same equality and fails here, naming the
-      # mismatch, rather than linting with the wrong version. v2.14.0 is
-      # required because v2.12.2 cannot lint Go 1.27 (its buildir SSA pass
+      # mismatch, rather than linting with the wrong version. Do not go
+      # below v2.14: v2.12.2 cannot lint Go 1.27 (its buildir SSA pass
       # panics on stdlib "poll") and v2.13.0's nilness pass panics; either
       # reports a red gate with zero findings.
       #
       # A version bump changes the Makefile pin and this floor together.
       - name: Provide golangci-lint
         env:
-          GOLANGCI_LINT_MIN: "2.14.0"    # keep in step with the Makefile
+          GOLANGCI_LINT_MIN: "2.16.0"    # keep in step with the Makefile
         run: |
           set -eu
           gobin="$(go env GOPATH)/bin"

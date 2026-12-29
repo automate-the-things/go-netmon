@@ -102,7 +102,7 @@ func openOutput(cfg config.LoggingConfig) (io.Writer, io.Closer, error) {
 			return nil, nil, &FilePathError{}
 		}
 		// The path is the log file the operator named; opening it is the point.
-		f, err := os.OpenFile(cfg.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, logFileMode) // #nosec G304 -- operator-supplied log path
+		f, err := os.OpenFile(cfg.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, logFileMode) // #nosec G302 G304 -- the documented mode 0640 lets the group read the log; the operator names the path
 		if err != nil {
 			return nil, nil, &FileOpenError{Path: cfg.File, Err: err}
 		}
