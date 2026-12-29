@@ -45,9 +45,6 @@ type Hub struct {
 	// Registered clients
 	clients map[*Client]bool
 
-	// Inbound messages from clients
-	broadcast chan []byte
-
 	// Register requests from clients
 	register chan *Client
 
@@ -205,7 +202,6 @@ type ServerMessage struct {
 func NewHub(queryFunc QueryFunc, logger *slog.Logger, opts ...HubOption) *Hub {
 	h := &Hub{
 		clients:       make(map[*Client]bool),
-		broadcast:     make(chan []byte, 256),
 		register:      make(chan *Client),
 		unregister:    make(chan *Client),
 		queryFunc:     queryFunc,

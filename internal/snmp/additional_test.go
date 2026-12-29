@@ -11,7 +11,7 @@ import (
 func TestResult_GetFloat64Value(t *testing.T) {
 	tests := []struct {
 		name        string
-		value       interface{}
+		value       any
 		expected    float64
 		expectError bool
 	}{
@@ -67,7 +67,7 @@ func TestResult_GetFloat64Value(t *testing.T) {
 func TestResult_GetUint64Value(t *testing.T) {
 	tests := []struct {
 		name        string
-		value       interface{}
+		value       any
 		expected    uint64
 		expectError bool
 	}{

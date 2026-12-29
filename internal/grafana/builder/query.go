@@ -29,14 +29,6 @@ func NewQueryBuilder(metricPrefix string) *QueryBuilder {
 	}
 }
 
-// BuildQuery generates a PromQL query for an OID based on its type
-func (qb *QueryBuilder) BuildQuery(oid *mib.OIDMetadata) string {
-	if oid.IsCounter() {
-		return qb.BuildRateQuery(oid, defaultRateInterval)
-	}
-	return qb.BuildTableColumnQuery(oid)
-}
-
 // BuildScalarQuery builds a query target for scalar OIDs
 func (qb *QueryBuilder) BuildScalarQuery(oid *mib.OIDMetadata, useDeviceVariable bool) grafana.Target {
 	return grafana.Target{
@@ -55,13 +47,6 @@ func (qb *QueryBuilder) BuildCounterQuery(oid *mib.OIDMetadata, useDeviceVariabl
 // BuildGaugeQuery builds a query target for gauge types
 func (qb *QueryBuilder) BuildGaugeQuery(oid *mib.OIDMetadata, useDeviceVariable bool) grafana.Target {
 	return qb.BuildScalarQuery(oid, useDeviceVariable)
-}
-
-// BuildTableColumnQuery generates a query for a specific table column. Every
-// row of the column shares the column's metric name, so the selector is a plain
-// name and the rows are told apart by their index labels.
-func (qb *QueryBuilder) BuildTableColumnQuery(column *mib.OIDMetadata) string {
-	return qb.selector(column, qb.deviceFilters(true))
 }
 
 // BuildColumnQuery builds a query target for table columns
@@ -83,11 +68,6 @@ func (qb *QueryBuilder) BuildColumnQuery(oid *mib.OIDMetadata, useDeviceVariable
 // BuildTableCounterQuery builds a rate query target for table counter columns
 func (qb *QueryBuilder) BuildTableCounterQuery(oid *mib.OIDMetadata, useDeviceVariable, _ bool, rateInterval string) grafana.Target {
 	return qb.rateTarget(oid, qb.columnFilters(oid, useDeviceVariable), rateInterval, qb.buildLegendFormatWithOID())
-}
-
-// BuildRateQuery generates a rate query with custom interval
-func (qb *QueryBuilder) BuildRateQuery(oid *mib.OIDMetadata, interval string) string {
-	return qb.rateExpr(oid, qb.deviceFilters(true), interval)
 }
 
 // selector returns the object's metric with the given label matchers.

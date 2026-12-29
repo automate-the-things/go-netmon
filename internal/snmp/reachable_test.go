@@ -262,7 +262,7 @@ func TestUnansweredAgainstASilentAgent(t *testing.T) {
 		t.Errorf("Unanswered(%v) = false for a GET a silent device never answered", getErr)
 	}
 
-	_, walkErr := client.BulkWalkAll("1.3.6.1.2.1.1")
+	_, walkErr := client.BulkWalkAllContext(context.Background(), "1.3.6.1.2.1.1")
 	if !Unanswered(walkErr) {
 		t.Errorf("Unanswered(%v) = false for a walk a silent device never answered", walkErr)
 	}

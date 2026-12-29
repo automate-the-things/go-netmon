@@ -48,8 +48,8 @@ type Device struct {
 	// a device that inherits the server's global default, which is the state
 	// every device starts in.
 	//
-	// On a write, nil means "inherit"; use PollIntervalOf and InheritPollInterval
-	// rather than taking the address of a literal, so that a caller reading a
+	// On a write, nil means "inherit". Read it with PollIntervalOf, and change
+	// it with SetPollInterval or InheritPollInterval, so that a caller reading a
 	// device, changing one field and writing it back cannot accidentally pin the
 	// interval to today's default.
 	PollInterval *int `json:"poll_interval,omitempty"`
@@ -443,8 +443,9 @@ type DeviceStatus struct {
 // The `omitempty` tag cannot do this by itself: encoding/json treats only
 // false, 0, nil pointers and interfaces, and empty arrays, slices, maps and
 // strings as empty, and time.Time is a struct, so a zero value would marshal as
-// "0001-01-01T00:00:00Z". This mirrors internal/api.DeviceStatus.MarshalJSON --
-// the two shapes are one wire contract and must not drift.
+// "0001-01-01T00:00:00Z". The shapes of internal/api.DeviceStatus,
+// internal/webui/client.DeviceStatus and this type are one wire contract and
+// must not drift.
 //
 // LastPollTime keeps its always-present zero deliberately: that is what
 // distinguishes "never polled" from "polled and failed".

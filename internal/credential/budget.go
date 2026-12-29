@@ -61,12 +61,6 @@ func NewLockedBudget(limit enclave.LockedMemoryLimit) (*LockedBudget, error) {
 	return b, nil
 }
 
-// Capacity reports the bytes of seals and opens the budget admits at once, and
-// whether it bounds them at all.
-func (b *LockedBudget) Capacity() (bytes int64, bounded bool) {
-	return b.capacity, b.limit.Bounded
-}
-
 // Fits reports, as a LockedMemoryError, a cost the budget can never admit.
 func (b *LockedBudget) Fits(cost int64) error {
 	if !b.limit.Bounded || cost <= b.capacity {

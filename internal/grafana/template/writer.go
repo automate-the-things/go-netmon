@@ -237,26 +237,3 @@ func (w *Writer) ListDashboards() ([]string, error) {
 
 	return dashboards, nil
 }
-
-// LoadIndex loads the dashboard index
-func (w *Writer) LoadIndex() (*Index, error) {
-	indexPath := filepath.Join(w.outputDir, "index.json")
-
-	// Read file
-	data, err := os.ReadFile(indexPath) // #nosec G304 -- fixed index.json in the writer's own output directory
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Return empty index if file doesn't exist
-			return &Index{Dashboards: []IndexEntry{}}, nil
-		}
-		return nil, fmt.Errorf("failed to read index: %w", err)
-	}
-
-	// Unmarshal index
-	var index Index
-	if err := json.Unmarshal(data, &index); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal index: %w", err)
-	}
-
-	return &index, nil
-}

@@ -45,8 +45,7 @@ func TestBudgetBelowOneOpenIsTypedError(t *testing.T) {
 func TestUnboundedLimitIsNoBound(t *testing.T) {
 	b, err := NewLockedBudget(enclave.LockedMemoryLimit{Bounded: false})
 	require.NoError(t, err)
-	_, isBounded := b.Capacity()
-	assert.False(t, isBounded)
+	assert.False(t, b.limit.Bounded)
 	require.NoError(t, b.Fits(1<<62))
 	release, err := b.Acquire(context.Background(), 1<<62)
 	require.NoError(t, err)
@@ -162,10 +161,9 @@ func TestUseAllReleasesTheBudgetWhenALockFails(t *testing.T) {
 	assert.ErrorIs(t, err, enclave.ErrLockedMemoryUnavailable)
 	assert.False(t, called)
 
-	capacity, _ := budget.Capacity()
 	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	release, err := budget.Acquire(waitCtx, capacity)
+	release, err := budget.Acquire(waitCtx, budget.capacity)
 	require.NoError(t, err, "the failed open gave its budget back")
 	release()
 
@@ -187,7 +185,6 @@ func TestProcessBudgetReportsADiscoveryFailure(t *testing.T) {
 		return bounded(64 << 10), nil
 	})
 	require.NoError(t, err)
-	capacity, isBounded := b.Capacity()
-	assert.True(t, isBounded)
-	assert.Equal(t, int64(64<<10)-sealerKeyPages*enclave.LockedSize(1), capacity)
+	assert.True(t, b.limit.Bounded)
+	assert.Equal(t, int64(64<<10)-sealerKeyPages*enclave.LockedSize(1), b.capacity)
 }

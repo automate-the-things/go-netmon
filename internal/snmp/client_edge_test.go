@@ -104,7 +104,7 @@ func TestGetWithSplitPropagatesFailureFromTheSecondHalf(t *testing.T) {
 // Counter64, and a Counter64 above 2^63 is a value real interfaces reach.
 func TestResultIntegerConversionBoundaries(t *testing.T) {
 	t.Run("int64 from narrow widths", func(t *testing.T) {
-		cases := map[string]interface{}{
+		cases := map[string]any{
 			"int8":   int8(-8),
 			"int16":  int16(-16),
 			"uint8":  uint8(8),
@@ -147,7 +147,7 @@ func TestResultIntegerConversionBoundaries(t *testing.T) {
 	})
 
 	t.Run("uint64 from negative narrow widths", func(t *testing.T) {
-		for name, value := range map[string]interface{}{
+		for name, value := range map[string]any{
 			"int8":  int8(-1),
 			"int16": int16(-1),
 			"int32": int32(-1),
@@ -159,7 +159,7 @@ func TestResultIntegerConversionBoundaries(t *testing.T) {
 	})
 
 	t.Run("uint64 from narrow widths", func(t *testing.T) {
-		for name, value := range map[string]interface{}{
+		for name, value := range map[string]any{
 			"int8":  int8(7),
 			"int16": int16(7),
 			"int32": int32(7),

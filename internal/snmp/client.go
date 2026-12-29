@@ -378,14 +378,8 @@ func (c *Client) bulkWalker() (walker, string) {
 	return c.conn.BulkWalk, "BULKWALK"
 }
 
-// BulkWalkAll performs an SNMP BULKWALK and returns all results, falling back
-// to a plain walk on SNMPv1.
-func (c *Client) BulkWalkAll(rootOID string) ([]*Result, error) {
-	return c.BulkWalkAllContext(context.Background(), rootOID)
-}
-
-// BulkWalkAllContext is BulkWalkAll with ctx bounding the wait for the
-// device's credentials to be opened (see call).
+// BulkWalkAllContext performs an SNMP BULKWALK and returns all results, falling
+// back to a plain walk on SNMPv1. ctx bounds the wait for the device's credentials to be opened (see call).
 func (c *Client) BulkWalkAllContext(ctx context.Context, rootOID string) ([]*Result, error) {
 	var results []*Result
 	err := c.call(ctx, func() error {

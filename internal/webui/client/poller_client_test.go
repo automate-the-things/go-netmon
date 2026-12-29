@@ -354,7 +354,6 @@ func TestPollerClient_ListDevices(t *testing.T) {
 				if tt.devices != nil {
 					response := ListDevicesResponse{
 						Devices: tt.devices,
-						Count:   len(tt.devices),
 					}
 					json.NewEncoder(w).Encode(response)
 				}

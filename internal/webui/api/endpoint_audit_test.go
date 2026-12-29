@@ -447,7 +447,7 @@ func auditPoller(t *testing.T) *upstream {
 			return status
 		case r.Method == http.MethodGet:
 			return client.ListDevicesResponse{
-				Devices: []client.DeviceInfo{{Name: auditDevice, Enabled: true, Status: &status}}, Count: 1,
+				Devices: []client.DeviceInfo{{Name: auditDevice, Enabled: true, Status: &status}},
 			}
 		default:
 			return map[string]any{"status": "ok"}

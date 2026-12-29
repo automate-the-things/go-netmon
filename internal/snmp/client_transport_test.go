@@ -1,6 +1,7 @@
 package snmp
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -246,9 +247,9 @@ func TestClientBulkWalkAll(t *testing.T) {
 	agent := newTestAgent(t, systemGroup()...)
 	client := newAgentClient(t, agent)
 
-	results, err := client.BulkWalkAll("1.3.6.1.2.1.1")
+	results, err := client.BulkWalkAllContext(context.Background(), "1.3.6.1.2.1.1")
 	if err != nil {
-		t.Fatalf("BulkWalkAll: %v", err)
+		t.Fatalf("BulkWalkAllContext: %v", err)
 	}
 	if len(results) != len(systemGroup()) {
 		t.Fatalf("bulk-walked %d objects, want %d", len(results), len(systemGroup()))
@@ -266,9 +267,9 @@ func TestClientBulkWalkAllKeepsNumericOrder(t *testing.T) {
 	)
 	client := newAgentClient(t, agent)
 
-	results, err := client.BulkWalkAll("1.3.6.1.2.1.2.2.1.10")
+	results, err := client.BulkWalkAllContext(context.Background(), "1.3.6.1.2.1.2.2.1.10")
 	if err != nil {
-		t.Fatalf("BulkWalkAll: %v", err)
+		t.Fatalf("BulkWalkAllContext: %v", err)
 	}
 
 	want := []string{
@@ -289,8 +290,8 @@ func TestClientBulkWalkAllKeepsNumericOrder(t *testing.T) {
 func TestClientBulkWalkAllWithoutConnection(t *testing.T) {
 	client := newUnconnectedClient(t)
 
-	if _, err := client.BulkWalkAll("1.3.6.1.2.1.1"); err == nil {
-		t.Error("BulkWalkAll on an unconnected client reported success")
+	if _, err := client.BulkWalkAllContext(context.Background(), "1.3.6.1.2.1.1"); err == nil {
+		t.Error("BulkWalkAllContext on an unconnected client reported success")
 	}
 }
 
