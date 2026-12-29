@@ -111,9 +111,9 @@ Runs for the same tag, however they started, wait for one another.
 |---|---|
 | verify | checks out the tag (the input of a call or a manual run, else the pushed tag); `make release-verify`: `VERSION` is the tag without its `v`, `CHANGELOG.md` has exactly one non-empty section for it, no fragment or `[Unreleased]` entry is left, and the commit is on `origin/main`; decides whether the release is latest |
 | the gate | every job `ci.yml`'s CI Passed needs (lint, security, unit tests, build, shell suites, FIPS, integration), by the same names and commands, on verify's commit |
-| binaries | `make release-build`, `release-build-fips`, `release-sbom`, `release-checksums` (in parallel with the gate; nothing leaves the workflow) |
-| image | after the gate: each of `go-netmon` and `go-netmon-webui`, standard and FIPS, on linux/amd64 and linux/arm64 (native runners), built, scanned with `make image-scan` (trivy: a fixed HIGH or CRITICAL fails it), then pushed to GHCR by digest |
-| manifest | the multi-arch tags over those digests, and a build-provenance attestation pushed to the registry |
+| binaries | `make release-build`, `release-build-fips`, `release-check-modules`, `release-sbom`, `release-checksums` (in parallel with the gate; nothing leaves the workflow). `release-check-modules` fails the job when a FIPS binary records another module than v1.26.0 or a standard binary anything other than `latest` |
+| image | after the gate: each of `go-netmon` and `go-netmon-webui`, standard and FIPS, on linux/amd64 and linux/arm64 (native runners), built with the same check of the recorded module, scanned with `make image-scan` (trivy: a fixed HIGH or CRITICAL fails it), then pushed to GHCR by digest |
+| manifest | after image and binaries: the multi-arch tags over those digests, and a build-provenance attestation pushed to the registry |
 | publish | checks every asset against `SHA256SUMS`, attests the archives' provenance and SBOM, and creates the GitHub release as a draft with `make release-notes` as its body; publishes it only once the draft holds every asset and the tag still names verify's commit |
 
 Every job after verify builds and publishes verify's tag and commit.
@@ -138,10 +138,10 @@ GitHub release `vX.Y.Z`, with `<ver>` = `X.Y.Z`:
 
 - `go-netmon_<ver>_linux_{amd64,arm64}.tar.gz`: `go-netmon`, `webui`,
   `netmon`, `netmon-backup`, `mib-importer` (pure Go, `-trimpath`, stamped
-  with version, commit and commit date), plus `LICENSE`, `README.md`,
+  with version, commit and commit date, built with `GOFIPS140=latest`), plus `LICENSE`, `README.md`,
   `config.example.yaml` and `deploy/*.service`;
 - `go-netmon_<ver>_linux_{amd64,arm64}_fips.tar.gz`: the same, built with
-  `GOFIPS140=latest -tags fips`;
+  `GOFIPS140=v1.26.0 -tags fips`;
 - `go-netmon_<ver>_sbom.cdx.json` (CycloneDX, `cyclonedx-gomod`);
 - `SHA256SUMS` over all of the above.
 
@@ -152,6 +152,12 @@ Images, linux/amd64 + linux/arm64:
 | `ghcr.io/jeremyhahn/go-netmon` | `<ver>`; `X.Y` and `latest` for a latest release only ([above](#latest)) |
 | `ghcr.io/jeremyhahn/go-netmon-webui` | the same |
 | either, FIPS build | the same tags with `-fips`: `<ver>-fips`, `X.Y-fips`, `latest-fips` |
+
+The FIPS archives and images use the Go Cryptographic Module v1.26.0. Module
+`latest` is only tested with the FIPS build. The standard archives and images use
+`latest` and start with `fips140=on`: approved algorithms run through the module,
+and the others still work. They are not FIPS artifacts. See
+[FIPS 140-3](../fips/engineering.md#the-module).
 
 The archives are reproducible: building the same commit with
 `make release-build VERSION=<ver>` gives byte-identical files.

@@ -1,4 +1,4 @@
-.PHONY: vuln gosec require-trivy require-golangci-lint coverage-report docker-run toolchain-image integration-test-mibs integration-test-ordering test-e2e-guard e2e-up deploy deploy-dry-run prometheus-bin migrate migrate-dry-run validate-mibs check-tracked ci ci-fast fmt-check security test-e2e build-backup test-api bench-api coverage-api test-logging bench-logging coverage-logging test-webui-websocket bench-webui-api bench-webui-websocket coverage-webui-api coverage-webui-websocket test-metrics bench-metrics coverage-metrics all build build-cli install-cli test-cli test-client test-mib bench-cli bench-client bench-mib coverage-cli coverage-client coverage-mib test-mib-search bench-mib-search coverage-mib-search test-mib-selector bench-mib-selector coverage-mib-selector test-mib-loader bench-mib-loader coverage-mib-loader build-all build-webui test test-unit test-integration coverage lint clean run run-webui stop stop-webui restart restart-webui redeploy-webui-fresh logs logs-webui import generate-dashboards docker-build docker-build-webui docker-up docker-down docker-test integration-up integration-down integration-logs integration-shell help status network-clean backup backup-verify restore restore-help stack-capture stack-verify test-scripts lint-scripts test-toolchain print-golangci-version test-teardown test-integration-harness test-integration-guard vet vet-tags release-alpha release-candidate release release-verify release-notes test-release release-build release-build-fips release-sbom release-checksums clean-dist image-scan
+.PHONY: vuln gosec require-trivy require-golangci-lint coverage-report docker-run toolchain-image integration-test-mibs integration-test-ordering test-e2e-guard e2e-up deploy deploy-dry-run prometheus-bin migrate migrate-dry-run validate-mibs check-tracked ci ci-fast fmt-check security test-e2e build-backup test-api bench-api coverage-api test-logging bench-logging coverage-logging test-webui-websocket bench-webui-api bench-webui-websocket coverage-webui-api coverage-webui-websocket test-metrics bench-metrics coverage-metrics all build build-cli install-cli test-cli test-client test-mib bench-cli bench-client bench-mib coverage-cli coverage-client coverage-mib test-mib-search bench-mib-search coverage-mib-search test-mib-selector bench-mib-selector coverage-mib-selector test-mib-loader bench-mib-loader coverage-mib-loader build-all build-webui test test-unit test-integration coverage lint clean run run-webui stop stop-webui restart restart-webui redeploy-webui-fresh logs logs-webui import generate-dashboards docker-build docker-build-webui docker-up docker-down docker-test integration-up integration-down integration-logs integration-shell help status network-clean backup backup-verify restore restore-help stack-capture stack-verify test-scripts lint-scripts test-toolchain print-golangci-version test-teardown test-integration-harness test-integration-guard vet vet-tags release-alpha release-candidate release release-verify release-notes test-release release-build release-build-fips check-build-module release-check-modules release-sbom release-checksums clean-dist image-scan
 
 # Variables
 BINARY_NAME=go-netmon
@@ -49,10 +49,15 @@ VERSION_LDFLAGS=-X main.version=$(VERSION) -X main.gitCommit=$(GIT_COMMIT) -X ma
 LDFLAGS=-ldflags "-s -w $(VERSION_LDFLAGS)"
 BUILD_FLAGS=-v
 
+# The Go Cryptographic Module of every FIPS build, and the name a binary built
+# with it records (go version -m): the version and the hash of the module's source.
+FIPS_MODULE := v1.26.0
+FIPS_MODULE_RECORDED := v1.26.0-cd900eea
+
 # FIPS=1 builds the FIPS 140-3 variant (GOFIPS140 and the fips tag); see docs/fips/engineering.md.
 FIPS ?= 0
 ifeq ($(FIPS),1)
-export GOFIPS140 := latest
+export GOFIPS140 := $(FIPS_MODULE)
 FIPS_TAGS := -tags fips
 endif
 
@@ -557,13 +562,16 @@ RELEASE_CMDS = go-netmon webui netmon netmon-backup mib-importer
 RELEASE_DOCS = LICENSE README.md config.example.yaml
 RELEASE_UNITS = $(wildcard deploy/*.service)
 RELEASE_SUFFIX = $(if $(FIPS_TAGS),_fips)
+# A standard release binary is built with the module of the Go toolchain itself.
+RELEASE_MODULE = $(if $(FIPS_TAGS),$(FIPS_MODULE),latest)
+RELEASE_MODULE_RECORDED = $(if $(FIPS_TAGS),$(FIPS_MODULE_RECORDED),latest)
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
 
 # The SBOM generator, pinned and verified through the module proxy.
 CYCLONEDX_GOMOD_VERSION := v1.12.0
 CYCLONEDX_GOMOD ?= $(GOCMD) run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@$(CYCLONEDX_GOMOD_VERSION)
 
-release-build: ## Build the linux amd64/arm64 release archives into dist/ (FIPS=1 for the FIPS variant)
+release-build: ## Build the linux amd64/arm64 release archives into dist/ (GOFIPS140=latest; FIPS=1 for the FIPS variant)
 	@set -e; \
 	for arch in $(RELEASE_ARCHES); do \
 		name="go-netmon_$(RELEASE_VERSION)_linux_$${arch}$(RELEASE_SUFFIX)"; \
@@ -572,7 +580,7 @@ release-build: ## Build the linux amd64/arm64 release archives into dist/ (FIPS=
 		mkdir -p "$$stage/deploy"; \
 		for cmd in $(RELEASE_CMDS); do \
 			echo "Building $$name/$$cmd"; \
-			CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" \
+			CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" GOFIPS140=$(RELEASE_MODULE) \
 				$(GOBUILD) -trimpath $(FIPS_TAGS) $(LDFLAGS) -o "$$stage/$$cmd" "./cmd/$$cmd"; \
 		done; \
 		cp $(RELEASE_DOCS) "$$stage/"; \
@@ -583,8 +591,18 @@ release-build: ## Build the linux amd64/arm64 release archives into dist/ (FIPS=
 	done; \
 	rm -rf "$(DIST_DIR)/stage"
 
-release-build-fips: ## Build the FIPS 140-3 release archives into dist/ (GOFIPS140=latest, -tags fips)
+release-build-fips: ## Build the FIPS 140-3 release archives into dist/ (GOFIPS140=v1.26.0, -tags fips)
 	@$(MAKE) --no-print-directory release-build FIPS=1
+
+# The image builds run this on what they built, before anything is pushed.
+check-build-module: ## Check the module recorded by the binaries in bin/, built as for a release (FIPS=1 for the FIPS variant)
+	@./scripts/check-fips-module.sh $(RELEASE_MODULE_RECORDED) $(BUILD_DIR)/*
+
+release-check-modules: ## Check the module recorded by every binary in this version's release archives in dist/
+	@./scripts/check-fips-module.sh latest \
+		$(foreach arch,$(RELEASE_ARCHES),"$(DIST_DIR)/go-netmon_$(RELEASE_VERSION)_linux_$(arch).tar.gz")
+	@./scripts/check-fips-module.sh $(FIPS_MODULE_RECORDED) \
+		$(foreach arch,$(RELEASE_ARCHES),"$(DIST_DIR)/go-netmon_$(RELEASE_VERSION)_linux_$(arch)_fips.tar.gz")
 
 release-sbom: ## Write the CycloneDX SBOM of the module's dependencies into dist/
 	@mkdir -p $(DIST_DIR)

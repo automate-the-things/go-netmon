@@ -11,6 +11,10 @@ on:
     types: [checks_requested]
   workflow_dispatch:
 
+# No job writes with the token.
+permissions:
+  contents: read
+
 # Two tiers. There is no `schedule:` trigger: a full-tier run on demand
 # is a `workflow_dispatch`.
 #
@@ -313,21 +317,27 @@ jobs:
         run: make lint-scripts
 
   fips:
-    name: FIPS
+    name: FIPS (${{ matrix.module }})
     runs-on: ubuntu-latest
     # Full tier. The same condition is repeated in CI Passed.
     if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || contains(github.event.pull_request.labels.*.name, 'ci:full')
     # No `needs`: every job starts at once, so a run takes
     # as long as its slowest job. CI Passed needs them all and fails closed.
     timeout-minutes: 30
+    # v1.26.0 is the module a FIPS build is made with (FIPS_MODULE in the
+    # Makefile). latest is only tested, so that a change in the coming module
+    # is seen early. CI Passed needs both: one failed leg fails the job.
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [v1.26.0, latest]
     env:
-      GOFIPS140: latest
+      GOFIPS140: ${{ matrix.module }}
       # STRICT mode, not `on`. `fips140=on` loads the Go Cryptographic Module
       # but still PERMITS non-approved algorithms, so a path using MD5 or
-      # SHA-1 succeeds and this job reports green -- a compliance gate that
-      # cannot fail on the thing it exists to catch. `fips140=only` makes
-      # those operations error or panic, which is what a FedRAMP / PCI DSS /
-      # HIPAA gate has to do.
+      # SHA-1 succeeds and this job reports green -- a gate that cannot fail
+      # on the thing it exists to catch. `fips140=only` makes those operations
+      # error or panic.
       #
       # If this job fails, that failure IS the finding. Do not weaken it back
       # to `on` to make it pass.
@@ -338,7 +348,7 @@ jobs:
       # left one job in the workflow on a different major -- so a breaking
       # change in either action would land here and nowhere else, which is the
       # hardest version of that failure to recognise. The missing cache was not
-      # free either: this job builds and tests the whole module twice over, and
+      # free either: each leg builds and tests the whole module, and
       # without it that starts from an empty module and build cache every run.
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
