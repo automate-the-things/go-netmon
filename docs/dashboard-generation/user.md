@@ -1,6 +1,6 @@
 # Using generated dashboards
 
-> **Status: NORMATIVE** · Scope: dashboards in the web UI and Grafana · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: dashboards in the web UI and Grafana · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## In the web UI
@@ -25,8 +25,10 @@ Charts without names or units mean the metric catalog is missing. Set
 Generate again after you import MIBs. Generating replaces any edits, so save an
 edited copy under another name.
 
-To write files for selected modules, use
-[the command](cli.md).
+To write files for selected modules, use [the command](cli.md). The command and the
+endpoint name some files differently, for example `IF-MIB.json` and `if-mib.json`.
+Grafana takes both for the same dashboard, so keep only one of them in the
+directory.
 
 ## See all interfaces
 
