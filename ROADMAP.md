@@ -57,4 +57,6 @@ None.
 
 ## Dependencies
 
-- [go-enclave](https://github.com/jeremyhahn/go-enclave), for protected memory holding SNMP credentials.
+- Up: [go-enclave](https://github.com/jeremyhahn/go-enclave), pinned v0.13.38-alpha, for protected memory holding SNMP credentials.
+- Down: none; no project imports it.
+- Standards watch: none; no draft standard is pinned.
