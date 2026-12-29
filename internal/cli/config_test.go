@@ -261,6 +261,29 @@ func TestConfigImportIsADryRunByDefault(t *testing.T) {
 	}
 }
 
+func TestConfigImportPlanPrintsARedactedChange(t *testing.T) {
+	// The field is not a community: the plan is printed from the mark.
+	const response = `{"changed":true,"devices":[{"action":"update","name":"core-01","id":1,"fields":[
+		{"field":"address","from":"","to":"192.0.2.253"},
+		{"field":"some_secret","from":"","to":"","redacted":true}]}]}`
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/config/import", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(response))
+	})
+
+	env, out := newFakeEnv(t, mux)
+	path := writeTempFile(t, configBundleBytes)
+	if err := runCommand(t, newConfigCommand(env), "import", path); err != nil {
+		t.Fatalf("config import: %v", err)
+	}
+	for _, want := range []string{"some_secret: changed\n", "address: (none) -> 192.0.2.253\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestConfigImportAppliesWhenAsked(t *testing.T) {
 	report := client.ImportReport{
 		Applied:      true,

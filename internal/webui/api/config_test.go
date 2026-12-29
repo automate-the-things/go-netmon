@@ -448,6 +448,57 @@ func TestImportWithApplyReplacesTheConfiguration(t *testing.T) {
 	}
 }
 
+func TestImportResponseCarriesNoCommunity(t *testing.T) {
+	const oldCommunity, newCommunity = "zq-old-community", "zq-new-community"
+
+	for _, tt := range []struct {
+		name, query, stored string
+	}{
+		{"dry run", "", oldCommunity},
+		{"apply", "?apply=true", newCommunity},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newConfigFixture(t)
+			device := &webuistorage.Device{
+				Name: "core-01", Address: "192.0.2.252", SNMPVersion: pollableVersion,
+				Community: oldCommunity, Port: 161,
+			}
+			if err := f.records.CreateDevice(t.Context(), device); err != nil {
+				t.Fatalf("CreateDevice: %v", err)
+			}
+			doc := f.currentDocument(t)
+			doc.Devices[0].Community = newCommunity
+
+			rec := f.postJSON(t, doc, tt.query)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+			}
+			for _, secret := range []string{oldCommunity, newCommunity} {
+				if strings.Contains(rec.Body.String(), secret) {
+					t.Errorf("the response carries a community: %s", rec.Body.String())
+				}
+			}
+
+			report := decodeReport(t, rec)
+			if report.Counts.DevicesUpdated != 1 || len(report.Devices) != 1 {
+				t.Fatalf("report = %+v, want one device updated", report)
+			}
+			want := []webuistorage.ConfigFieldChange{{Field: "community", Redacted: true}}
+			if got := report.Devices[0].Fields; !reflect.DeepEqual(got, want) {
+				t.Errorf("fields = %+v, want %+v", got, want)
+			}
+
+			after, err := f.records.GetDeviceByName(t.Context(), "core-01")
+			if err != nil {
+				t.Fatalf("GetDeviceByName: %v", err)
+			}
+			if after.Community != tt.stored {
+				t.Errorf("stored community = %q, want %q", after.Community, tt.stored)
+			}
+		})
+	}
+}
+
 func TestImportSavesTheSafetyExportForItsOwnerOnly(t *testing.T) {
 	f := newConfigFixture(t)
 	f.seed(t)

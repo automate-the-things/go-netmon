@@ -229,6 +229,9 @@ it in from the device record.
 | `ConfigImportOptions` | `Apply` |
 | `ImportReport`, `ImportCounts`, `ConfigChange`, `ConfigFieldChange`, `ConfigMIBChange` | What an import did, or would do |
 
+A `ConfigFieldChange` with `Redacted` set, as for a community, names a field that
+changes and has empty `From` and `To`.
+
 `ConfigDevice` has no SNMPv3 fields and no `Enabled` field. Sending a document
 through `ExportConfig` and `ImportConfig` loses a device's disabled flag. Use the
 bundle methods to preserve it.

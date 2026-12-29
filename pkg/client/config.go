@@ -119,11 +119,14 @@ type ConfigChange struct {
 	Fields []ConfigFieldChange `json:"fields,omitempty"`
 }
 
-// ConfigFieldChange is one field moving from one value to another.
+// ConfigFieldChange is one field moving from one value to another. When Redacted
+// is set the field differs, and From and To are empty because its values are not
+// shown.
 type ConfigFieldChange struct {
-	Field string `json:"field"`
-	From  string `json:"from"`
-	To    string `json:"to"`
+	Field    string `json:"field"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Redacted bool   `json:"redacted,omitempty"`
 }
 
 // ConfigMIBChange is what an import does about one MIB module.

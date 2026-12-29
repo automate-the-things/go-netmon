@@ -286,6 +286,24 @@ test('a refused save shows the reason the server gave', async () => {
     assert.deepStrictEqual(notices, ['Failed to update device: credentials missing']);
 });
 
+test('the import plan names a redacted change by its mark, without a value', () => {
+    const app = loadWithElement(null);
+    const report = {
+        counts: { devices_updated: 1 },
+        devices: [{
+            action: 'update', name: 'core-01', fields: [
+                { field: 'address', from: 'a', to: 'b' },
+                { field: 'some_secret', from: '', to: '', redacted: true },
+            ],
+        }],
+    };
+    assert.strictEqual(app.describeImportPlan(report), '1 device changed. some_secret: changed on 1 device.');
+
+    // A create carries no fields, and a plan without redacted changes is its counts.
+    report.devices = [{ action: 'create', name: 'edge-01', detail: 'c' }];
+    assert.strictEqual(app.describeImportPlan(report), '1 device changed.');
+});
+
 // neededFor asks what max_oids the object picker raises the cap to for one
 // object. A row is [oid, kind, reason, table_oid], in the server's order.
 function neededFor(rows, oid) {
