@@ -175,7 +175,8 @@ Report a vulnerability privately as described in
 ## 7. What this feature does not do
 
 - **No TLS.** Not between the poller and Prometheus (loopback), and not on the
-  web UI. Terminate TLS in front of the appliance.
+  web UI. Terminate TLS in front of the appliance. Planned: each program serves
+  TLS 1.3 itself ([SPEC](../SPEC.md), row `tls13-only`).
 - **No clustering and no high availability.** One appliance, one TSDB.
 - **No rollback.** `install.sh` replaces binaries and units in place and keeps
   no copy of the old ones. A failed deploy reports the failure and stops. To go
